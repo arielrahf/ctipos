@@ -898,6 +898,18 @@ td input.note {
   background: #e8e8e8;
 }
 
+.schedule-shift-select {
+  width: 100%;
+  min-width: 76px;
+  padding: 6px;
+  text-align: center;
+}
+
+.schedule-edit-hint {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+
 .schedule-table .schedule-date {
   min-width: 145px;
   white-space: nowrap;
@@ -1108,6 +1120,8 @@ let db = { records: [] };
 let activeStorageKey = STORAGE_KEY;
 let pendingSchedule = null;
 let scheduleTableRequestId = 0;
+let displayedScheduleRecord = null;
+let scheduleShiftSaveInProgress = false;
 let sessionLogoutTimer = null;
 let restoringSession = false;
 let todayShiftRequestId = 0;
@@ -3342,6 +3356,8 @@ function renderScheduleTable(record) {
     return;
   }
 
+  displayedScheduleRecord = record;
+  const canEditShifts = isAdmin() || isTester();
   const weekdays = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
   const dayHeaders = weekdays.map(day => `<th>${day}</th>`).join("");
   const dateHeaders = dates.map(date =>
@@ -3350,7 +3366,7 @@ function renderScheduleTable(record) {
   const rows = [];
   let previousDivision = "";
 
-  employees.forEach(employee => {
+  employees.forEach((employee, employeeIndex) => {
     if (!employee || typeof employee.name !== "string") return;
     const division = String(employee.division || "");
     const normalizedDivision = normalizeScheduleName(division);
@@ -3362,18 +3378,121 @@ function renderScheduleTable(record) {
     const cells = dates.map(date => {
       const code = String(employee.shifts?.[date] || "");
       const className = code === "OFF" ? ' class="off-shift"' : "";
-      return `<td${className}>${escapeHTML(code)}</td>`;
+      if (!canEditShifts) return `<td${className}>${escapeHTML(code)}</td>`;
+
+      const options = [
+        ["", "—"],
+        ["M", "M - Morning"],
+        ["E", "E - Evening"],
+        ["MD", "MD - Middle"],
+        ["MS", "MS - Morning Split"],
+        ["OFF", "OFF"]
+      ].map(([value, label]) =>
+        `<option value="${value}" ${code === value ? "selected" : ""}>${label}</option>`
+      ).join("");
+      const isSunday = new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
+      const disabled = isSunday || scheduleShiftSaveInProgress ? " disabled" : "";
+      const title = isSunday ? ' title="Hari Minggu tetap OFF dan tidak dapat diubah."' : "";
+      return `<td${className}><select class="schedule-shift-select" data-schedule-employee="${employeeIndex}" data-schedule-date="${date}" aria-label="Shift ${escapeHTML(employee.name)} ${date}" onchange="saveScheduleShiftChange(this)"${disabled}${title}>${options}</select></td>`;
     }).join("");
     rows.push(
       `<tr><td>${escapeHTML(employee.name)}</td><td>${escapeHTML(division)}</td>${cells}</tr>`
     );
   });
 
+  const editHint = canEditShifts
+    ? '<p class="muted schedule-edit-hint">Admin: pilih shift pada tanggal yang ingin ditukar. Perubahan langsung disimpan dan memperbarui akses inventory sesuai jadwal; hari Minggu tetap OFF.</p>'
+    : "";
   container.innerHTML =
-    `<div class="schedule-table-scroll"><table class="schedule-table">` +
+    `${editHint}<div class="schedule-table-scroll"><table class="schedule-table">` +
     `<thead><tr><th rowspan="2">Nama</th><th rowspan="2">Divisi</th>${dayHeaders}</tr>` +
     `<tr>${dateHeaders}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   container.classList.remove("hidden");
+}
+
+async function saveScheduleShiftChange(select) {
+  if (!select || scheduleShiftSaveInProgress) return;
+  if (!isAdmin() && !isTester()) {
+    return alert("Hanya admin yang dapat mengubah shift jadwal.");
+  }
+
+  const employeeIndex = Number(select.dataset.scheduleEmployee);
+  const date = select.dataset.scheduleDate;
+  const employee = displayedScheduleRecord?.schedule?.employees?.[employeeIndex];
+  if (!employee || !date) {
+    showScheduleUploadStatus("Data pegawai atau tanggal shift tidak valid.");
+    return;
+  }
+  if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) {
+    renderScheduleTable(displayedScheduleRecord);
+    return showScheduleUploadStatus("Hari Minggu tetap OFF dan tidak dapat diubah.");
+  }
+
+  const newCode = String(select.value || "").trim().toUpperCase();
+  const allowedShifts = new Set(["", "M", "E", "MD", "MS", "OFF"]);
+  if (!allowedShifts.has(newCode)) {
+    renderScheduleTable(displayedScheduleRecord);
+    return showScheduleUploadStatus("Kode shift tidak dikenali.");
+  }
+  const oldCode = String(employee.shifts?.[date] || "");
+  if (newCode === oldCode) return;
+
+  scheduleShiftSaveInProgress = true;
+  const previousSchedule = displayedScheduleRecord;
+  renderScheduleTable(previousSchedule);
+  showScheduleUploadStatus(`Menyimpan shift ${employee.name}...`, "good");
+
+  try {
+    const employees = previousSchedule.schedule.employees.map((person, index) => {
+      if (index !== employeeIndex) return person;
+      return { ...person, shifts: { ...(person.shifts || {}), [date]: newCode } };
+    });
+    const updatedSchedule = {
+      ...previousSchedule,
+      schedule: { ...previousSchedule.schedule, employees }
+    };
+
+    if (isTester()) {
+      const schedules = loadTestingSchedules();
+      const scheduleIndex = schedules.findIndex(item =>
+        item.week_start === previousSchedule.week_start
+      );
+      if (scheduleIndex < 0) throw new Error("Jadwal Testing tidak ditemukan lagi.");
+      schedules[scheduleIndex] = updatedSchedule;
+      localStorage.setItem(TEST_SCHEDULE_STORAGE_KEY, JSON.stringify(schedules));
+    } else {
+      if (!sbReady) throw new Error("Koneksi Supabase diperlukan untuk menyimpan perubahan shift.");
+      const { data, error } = await sb
+        .from("work_schedules")
+        .update({
+          schedule: updatedSchedule.schedule,
+          uploaded_by: currentAuthUser.id,
+          uploaded_by_name: who
+        })
+        .eq("week_start", previousSchedule.week_start)
+        .select("week_start")
+        .maybeSingle();
+
+      if (error) throw new Error(error.message);
+      if (!data) throw new Error("Jadwal tidak tersimpan. Periksa akses admin atau muat ulang jadwal.");
+    }
+
+    displayedScheduleRecord = updatedSchedule;
+    scheduleShiftSaveInProgress = false;
+    renderScheduleTable(updatedSchedule);
+    showScheduleUploadStatus(
+      `Shift ${employee.name}, ${formatScheduleDate(date)} berhasil diubah dari ${oldCode || "kosong"} menjadi ${newCode || "kosong"}.`,
+      "good"
+    );
+    if (date === today() || date === previousISODate(today())) {
+      await loadTodayShift();
+    }
+  } catch (error) {
+    console.error("Gagal mengubah shift jadwal:", error);
+    scheduleShiftSaveInProgress = false;
+    renderScheduleTable(previousSchedule);
+    showScheduleUploadStatus("Gagal menyimpan perubahan shift: " + scheduleErrorMessage(error));
+  }
 }
 
 function scheduleErrorMessage(error) {
@@ -3409,6 +3528,7 @@ async function loadSavedScheduleTable() {
 
     if (requestId !== scheduleTableRequestId) return;
     if (!schedule) {
+      displayedScheduleRecord = null;
       container.innerHTML = '<p class="muted">Belum ada jadwal tersimpan.</p>';
       return;
     }
