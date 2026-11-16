@@ -7,7 +7,7 @@
 - File SQL Supabase disertakan.
 - Branding aplikasi menggunakan nama KoPinisi Hub dengan subtitle "Ruang Kerja Tim KoPinisi"; sertakan `Kopinis Hub trans.webp` bersama `index.html` saat deploy.
 - Pesan peringatan, status, dan konfirmasi ditampilkan dengan dialog kustom KoPinisi Hub, bukan dialog bawaan browser.
-- Token Listrik tetap manual dan dikecualikan dari perhitungan/carry-forward.
+- Stok awal/akhir Token Listrik tetap diisi manual dan tidak di-carry-forward; saat Closing, In/Out dihitung otomatis dari selisih stok awal dan akhir agar ikut tercatat di grafik pergerakan Excel. Aturan ini berlaku untuk semua nama barang yang mengandung "token".
 - Menu Export Excel dan tombol export History per halaman hanya ditampilkan untuk admin/testing.
 - Ekspor Excel menyertakan chart batang asli yang dapat diedit di Excel, membandingkan total In dan Out per barang pada rentang tanggal yang dipilih.
 - Admin mengelola daftar barang dan satuan per area melalui Kelola Barang; katalog bersama tersimpan di Supabase dan otomatis dimuat oleh role terkait. Satuan default dikosongkan, perubahan nama/satuan yang sudah ada dapat disimpan sekaligus, dan satuan ikut ditampilkan pada Daily Inventory, Request Order, serta kolom Satuan di Export Excel.

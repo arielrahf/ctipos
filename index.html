@@ -2809,6 +2809,18 @@ function calc(x) {
   );
 }
 
+function updateTokenMovementFromManualStock(item) {
+  if (item.ending === "" || item.ending == null) {
+    item.in = "";
+    item.out = "";
+    return;
+  }
+
+  const movement = Number(item.ending) - (Number(item.opening) || 0);
+  item.in = Math.max(0, movement);
+  item.out = Math.max(0, -movement);
+}
+
 /* =====================================================
    MEMBUAT FORM INVENTORY
 ===================================================== */
@@ -2941,7 +2953,7 @@ function draw() {
         ${columns.map(({ key }) => {
           if (key === "name") {
             const unit = inventoryUnit(x.name, area);
-            return `<td class="column-${key}">${escapeHTML(x[key] || "")}${unit ? `<span class="inventory-unit">${escapeHTML(unit)}</span>` : ""}${isToken(i) ? '<br><span class="pill">Manual</span>' : ""}</td>`;
+            return `<td class="column-${key}">${escapeHTML(x[key] || "")}${unit ? `<span class="inventory-unit">${escapeHTML(unit)}</span>` : ""}${isToken(i) ? '<br><span class="pill">Stok manual · In/Out otomatis</span>' : ""}</td>`;
           }
           const readonly =
             !access.shifts.includes(shift) ||
@@ -3065,11 +3077,15 @@ function edit(i, field, value) {
     ["note", "order"].includes(field) ? value :
     value === "" ? "" : Number(value);
 
-  if (field === "ending" && activeShift === "Closing" && !isToken(i) && value !== "") {
-    const movement = Number(value) - (Number(draft[i].opening) || 0) +
-      (Number(draft[i].spoiled) || 0);
-    draft[i].in = Math.max(0, movement);
-    draft[i].out = Math.max(0, -movement);
+  if (field === "ending" && activeShift === "Closing") {
+    if (isToken(i)) {
+      updateTokenMovementFromManualStock(draft[i]);
+    } else if (value !== "") {
+      const movement = Number(value) - (Number(draft[i].opening) || 0) +
+        (Number(draft[i].spoiled) || 0);
+      draft[i].in = Math.max(0, movement);
+      draft[i].out = Math.max(0, -movement);
+    }
     day.items[i].in = draft[i].in;
     day.items[i].out = draft[i].out;
   }
@@ -3107,8 +3123,14 @@ function autoFill() {
   const day = ensureDaily(date);
 
   draft.forEach((x, i) => {
-    x.ending = calc(x);
+    if (isToken(i)) {
+      updateTokenMovementFromManualStock(x);
+    } else {
+      x.ending = calc(x);
+    }
     day.items[i].ending = x.ending;
+    day.items[i].in = x.in;
+    day.items[i].out = x.out;
   });
 
   save();
