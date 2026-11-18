@@ -1,0 +1,1028 @@
+<script setup>
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
+import logoUrl from "../../Kopinis Hub trans.webp";
+import { supabase, supabaseConfigMissing } from "./supabase";
+
+const ExportPage = defineAsyncComponent(() => import("./components/ExportPage.vue"));
+const HistoryPage = defineAsyncComponent(() => import("./components/HistoryPage.vue"));
+const InventoryPage = defineAsyncComponent(() => import("./components/InventoryPage.vue"));
+const RecipesSalesPage = defineAsyncComponent(() => import("./components/RecipesSalesPage.vue"));
+const RequestOrderPage = defineAsyncComponent(() => import("./components/RequestOrderPage.vue"));
+const SchedulePage = defineAsyncComponent(() => import("./components/SchedulePage.vue"));
+const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"));
+
+const roleLabels = {
+  admin: "Admin",
+  waiter: "Waiter",
+  kitchen: "Kitchen",
+  barista: "Barista",
+  tester: "Testing"
+};
+const areas = ["waiter", "kitchen", "barista"];
+const areaLabels = {
+  waiter: "Waiter",
+  kitchen: "Kitchen",
+  barista: "Barista"
+};
+const pages = [
+  { id: "dashboard", label: "Dashboard" },
+  { id: "inventory", label: "Daily Inventory" },
+  { id: "requestOrder", label: "Request Order" },
+  { id: "recipes", label: "Resep", roles: ["tester"] },
+  { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
+  { id: "history", label: "History" },
+  { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
+  { id: "users", label: "Kelola akun", roles: ["admin"] },
+  { id: "schedule", label: "Jadwal Shift" },
+  { id: "export", label: "Export Excel", roles: ["admin", "tester"] }
+];
+const testingCatalogKey = "diw_v02_testing_catalog";
+
+const email = ref("");
+const password = ref("");
+const user = ref(null);
+const activePage = ref("dashboard");
+const loginPending = ref(false);
+const sessionPending = ref(true);
+const pagePending = ref(false);
+const loginError = ref("");
+const pageError = ref("");
+const selectedArea = ref("waiter");
+const catalogArea = ref("waiter");
+const catalogRows = ref([]);
+const catalogOriginalRows = ref([]);
+const newItemName = ref("");
+const newItemUnit = ref("");
+const catalogPending = ref(false);
+const deletedCatalogIds = ref(new Map());
+const dashboardRows = ref([]);
+const dashboardDate = ref(todayJakarta());
+const dashboardOpeningSubmitted = ref(false);
+const dashboardClosingSubmitted = ref(false);
+const dashboardCatalogCount = ref(0);
+const dashboardShift = ref("");
+const dashboardShiftError = ref("");
+const bootstrapAvailable = ref(false);
+const bootstrapPending = ref(false);
+const bootstrapError = ref("");
+
+let authSubscription;
+let realtimeChannel;
+
+const role = computed(() => user.value?.app_metadata?.role || "waiter");
+const displayName = computed(() =>
+  user.value?.user_metadata?.full_name ||
+  user.value?.user_metadata?.name ||
+  user.value?.email ||
+  "Pengguna"
+);
+const visiblePages = computed(() => pages.filter(page =>
+  !page.roles || page.roles.includes(role.value)
+));
+const isAdmin = computed(() => role.value === "admin");
+const isTester = computed(() => role.value === "tester");
+const canSelectArea = computed(() => isAdmin.value || isTester.value);
+
+function todayJakarta() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function normalizeCatalogItems(items, area) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter(item => item && typeof item.name === "string" && item.name.trim())
+    .map((item, index) => ({
+      id: item.id ?? null,
+      area,
+      name: item.name.trim(),
+      unit: String(item.unit || "").trim(),
+      sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : index
+    }));
+}
+
+function setCatalogRows(items) {
+  catalogRows.value = items;
+  catalogOriginalRows.value = items.map(item => ({ ...item }));
+}
+
+function loadTestingCatalogOverride() {
+  const saved = localStorage.getItem(testingCatalogKey);
+  if (saved === null) {
+    const sourceCatalog = window.inventoryCatalog || {};
+    return areas.reduce((result, area) => {
+      result[area] = normalizeCatalogItems(
+        (sourceCatalog[area] || []).map((name, index) => ({
+          id: `testing-${area}-${index}`,
+          name,
+          unit: "",
+          sort_order: index
+        })),
+        area
+      );
+      return result;
+    }, {});
+  }
+
+  const parsed = JSON.parse(saved);
+  return areas.reduce((result, area) => {
+    result[area] = normalizeCatalogItems(parsed[area], area);
+    return result;
+  }, {});
+}
+
+async function loadCatalog(area = catalogArea.value) {
+  pageError.value = "";
+  pagePending.value = true;
+  try {
+    if (isTester.value) {
+      const saved = localStorage.getItem(testingCatalogKey);
+      if (saved !== null) {
+        setCatalogRows(loadTestingCatalogOverride()[area]);
+      } else {
+        const { data, error } = await supabase
+          .from("inventory_catalog_items")
+          .select("id, area, name, unit, sort_order")
+          .eq("area", area)
+          .order("sort_order", { ascending: true })
+          .order("name", { ascending: true });
+
+        if (error) throw error;
+        const normalized = normalizeCatalogItems(data, area);
+        catalogRows.value = normalized;
+        if (!catalogRows.value.length) {
+          setCatalogRows(loadTestingCatalogOverride()[area]);
+        } else {
+          setCatalogRows(normalized);
+        }
+      }
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from("inventory_catalog_items")
+      .select("id, area, name, unit, sort_order")
+      .eq("area", area)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true });
+
+    if (error) throw error;
+    setCatalogRows(normalizeCatalogItems(data, area));
+  } catch (error) {
+    console.error("Gagal memuat katalog Supabase:", error);
+    pageError.value = `Katalog gagal dimuat: ${error.message}`;
+  } finally {
+    pagePending.value = false;
+  }
+}
+
+async function loadDashboard() {
+  pageError.value = "";
+  pagePending.value = true;
+  dashboardRows.value = [];
+  dashboardOpeningSubmitted.value = false;
+  dashboardClosingSubmitted.value = false;
+  dashboardCatalogCount.value = 0;
+  dashboardShift.value = "";
+  dashboardShiftError.value = "";
+  try {
+    const date = isTester.value
+      ? localStorage.getItem("diw_v02_inventory_operational_date") || todayJakarta()
+      : todayJakarta();
+    dashboardDate.value = date;
+    const area = selectedArea.value;
+    if (isTester.value) {
+      const database = JSON.parse(localStorage.getItem("diw_v02_testing") || '{"records":[]}');
+      if (!Array.isArray(database.records)) throw new Error("Penyimpanan Testing inventory tidak valid.");
+      const day = database.records.find(record =>
+        record.type === "daily" &&
+        record.date === date &&
+        (record.area || "waiter") === area
+      );
+      dashboardOpeningSubmitted.value = Boolean(day?.openingSubmittedAt);
+      dashboardClosingSubmitted.value = Boolean(day?.closingSubmittedAt);
+      dashboardRows.value = [
+        day?.openingSubmittedAt && {
+          area,
+          shift: "Opening",
+          submitted_by_name: day.openingBy,
+          submitted_by_role: day.openingRole,
+          submitted_at: day.openingSubmittedAt
+        },
+        day?.closingSubmittedAt && {
+          area,
+          shift: "Closing",
+          submitted_by_name: day.closingBy,
+          submitted_by_role: day.closingRole,
+          submitted_at: day.closingSubmittedAt
+        }
+      ].filter(Boolean);
+
+      const localCatalog = localStorage.getItem(testingCatalogKey);
+      const catalog = localCatalog
+        ? JSON.parse(localCatalog)[area]
+        : (window.inventoryCatalog?.[area] || []).map(name => ({ name }));
+      dashboardCatalogCount.value = Array.isArray(catalog) ? catalog.length : 0;
+    } else {
+      let sessionsQuery = supabase
+        .from("inventory_sessions")
+        .select("area, shift, submitted_by_name, submitted_by_role, submitted_at, is_submitted")
+        .eq("operational_date", date)
+        .eq("is_submitted", true)
+        .order("submitted_at", { ascending: false });
+      if (!isAdmin.value) sessionsQuery = sessionsQuery.eq("area", role.value);
+      const [sessionsResult, catalogResult] = await Promise.all([
+        sessionsQuery,
+        supabase
+          .from("inventory_catalog_items")
+          .select("name")
+          .eq("area", area)
+      ]);
+      if (sessionsResult.error) throw sessionsResult.error;
+      if (catalogResult.error) throw catalogResult.error;
+      dashboardRows.value = sessionsResult.data || [];
+      dashboardCatalogCount.value = catalogResult.data?.length || 0;
+      dashboardOpeningSubmitted.value = dashboardRows.value.some(row =>
+        row.area === area && row.shift === "Opening"
+      );
+      dashboardClosingSubmitted.value = dashboardRows.value.some(row =>
+        row.area === area && row.shift === "Closing"
+      );
+    }
+
+    await loadDashboardShift(date);
+  } catch (error) {
+    console.error("Gagal memuat dashboard:", error);
+    pageError.value = `Dashboard gagal dimuat: ${error.message}`;
+  } finally {
+    pagePending.value = false;
+  }
+}
+
+function normalizeScheduleName(value) {
+  return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+}
+
+function normalizedScheduleIdentity(value) {
+  const normalized = normalizeScheduleName(value);
+  return new Map([
+    ["risky", "riki"],
+    ["candra", "chandra"],
+    ["rizky b", "rizki"],
+    ["hazriel", "ariel"]
+  ]).get(normalized) || normalized;
+}
+
+async function loadDashboardShift(date) {
+  if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) {
+    dashboardShift.value = "OFF";
+    return;
+  }
+  try {
+    let schedule;
+    if (isTester.value) {
+      const stored = localStorage.getItem("diw_v02_testing_schedules");
+      const schedules = stored ? JSON.parse(stored) : [];
+      if (!Array.isArray(schedules)) throw new Error("Penyimpanan jadwal Testing tidak valid.");
+      schedule = schedules
+        .filter(row => row.week_start <= date && row.week_end >= date)
+        .sort((a, b) => b.week_start.localeCompare(a.week_start))[0];
+    } else {
+      const { data, error } = await supabase
+        .from("work_schedules")
+        .select("week_start, week_end, schedule")
+        .lte("week_start", date)
+        .gte("week_end", date)
+        .order("week_start", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      schedule = data;
+    }
+    if (!schedule) {
+      dashboardShiftError.value = "Jadwal shift minggu ini belum diupload.";
+      return;
+    }
+    const name = user.value?.user_metadata?.full_name ||
+      user.value?.user_metadata?.name || "";
+    const divisionByRole = { waiter: "server", barista: "barista", kitchen: "kitchen" };
+    const expectedDivision = divisionByRole[role.value] || "";
+    const employee = schedule.schedule?.employees?.find(person =>
+      normalizedScheduleIdentity(person.name) === normalizedScheduleIdentity(name) &&
+      (!expectedDivision || normalizeScheduleName(person.division) === expectedDivision)
+    );
+    dashboardShift.value = employee?.shifts?.[date] || "";
+    if (!dashboardShift.value) dashboardShiftError.value = "Jadwal shift kamu hari ini belum tersedia.";
+  } catch (error) {
+    console.error("Gagal memuat shift dashboard:", error);
+    dashboardShiftError.value = `Jadwal shift gagal dimuat: ${error.message}`;
+  }
+}
+
+async function loadActivePage() {
+  if (!user.value) return;
+  if (activePage.value === "catalog") {
+    await loadCatalog();
+  } else if (activePage.value === "dashboard") {
+    await loadDashboard();
+  } else {
+    pageError.value = "";
+  }
+}
+
+async function setAuthenticatedUser(nextUser) {
+  user.value = nextUser;
+  if (!nextUser) {
+    activePage.value = "dashboard";
+    dashboardRows.value = [];
+    catalogRows.value = [];
+    bootstrapAvailable.value = false;
+    return;
+  }
+
+  const nextRole = nextUser.app_metadata?.role;
+  if (nextRole && !Object.hasOwn(roleLabels, nextRole)) {
+    await supabase.auth.signOut();
+    user.value = null;
+    loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
+    return;
+  }
+  selectedArea.value = canSelectArea.value ? "waiter" : role.value;
+  await refreshBootstrapAvailability();
+}
+
+async function restoreSession() {
+  if (!supabase) {
+    sessionPending.value = false;
+    return;
+  }
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    if (data.session?.user) {
+      await setAuthenticatedUser(data.session.user);
+    }
+  } catch (error) {
+    console.error("Gagal memulihkan sesi Supabase:", error);
+    loginError.value = `Sesi tidak dapat dipulihkan: ${error.message}`;
+  } finally {
+    sessionPending.value = false;
+  }
+}
+
+async function login() {
+  if (!supabase || loginPending.value) return;
+  loginPending.value = true;
+  loginError.value = "";
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.value.trim(),
+      password: password.value
+    });
+    if (error) throw error;
+    await setAuthenticatedUser(data.user);
+  } catch (error) {
+    console.error("Login Supabase gagal:", error);
+    loginError.value = `Gagal masuk: ${error.message}`;
+  } finally {
+    loginPending.value = false;
+  }
+}
+
+async function logout() {
+  if (!supabase) return;
+  const { error } = await supabase.auth.signOut();
+  if (error) {
+    console.error("Logout Supabase gagal:", error);
+    pageError.value = `Gagal keluar: ${error.message}`;
+    return;
+  }
+  user.value = null;
+}
+
+function navigateTo(pageId) {
+  if (!visiblePages.value.some(page => page.id === pageId)) return;
+  activePage.value = pageId;
+  void loadActivePage();
+}
+
+async function edgeFunctionErrorMessage(error) {
+  const response = error?.context;
+  if (response && typeof response.clone === "function") {
+    const body = await response.clone().text();
+    if (body) {
+      try {
+        const parsed = JSON.parse(body);
+        if (typeof parsed.error === "string") return parsed.error;
+      } catch {
+        return body;
+      }
+    }
+  }
+  return error?.message || "Permintaan backend gagal.";
+}
+
+async function refreshBootstrapAvailability() {
+  bootstrapAvailable.value = false;
+  bootstrapError.value = "";
+  if (!user.value || isAdmin.value || isTester.value) return;
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-users", {
+      body: { action: "bootstrap_status" }
+    });
+    if (error) throw new Error(await edgeFunctionErrorMessage(error));
+    if (typeof data?.available !== "boolean") {
+      throw new Error(data?.error || "Status bootstrap admin tidak valid.");
+    }
+    bootstrapAvailable.value = data.available;
+  } catch (error) {
+    console.error("Gagal memeriksa bootstrap admin:", error);
+    bootstrapError.value = `Status aktivasi admin pertama gagal dimuat: ${error.message}`;
+  }
+}
+
+async function bootstrapAdmin() {
+  if (!user.value || bootstrapPending.value || !bootstrapAvailable.value) return;
+  if (!window.confirm("Aktifkan akun yang sedang login sebagai admin pertama?")) return;
+  bootstrapPending.value = true;
+  bootstrapError.value = "";
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-users", {
+      body: { action: "bootstrap" }
+    });
+    if (error) throw new Error(await edgeFunctionErrorMessage(error));
+    if (!data?.success) throw new Error(data?.error || "Gagal mengaktifkan admin.");
+
+    bootstrapAvailable.value = false;
+    const { data: sessionData, error: refreshError } = await supabase.auth.refreshSession();
+    if (refreshError) {
+      throw new Error("Role Admin sudah ditetapkan, tetapi sesi belum diperbarui. Keluar lalu masuk kembali.");
+    }
+    const refreshedUser = sessionData.session?.user || sessionData.user;
+    if (!refreshedUser) throw new Error("Sesi akun tidak tersedia setelah aktivasi Admin.");
+    await setAuthenticatedUser(refreshedUser);
+    await loadActivePage();
+  } catch (error) {
+    console.error("Bootstrap admin gagal:", error);
+    bootstrapError.value = `Gagal mengaktifkan Admin: ${error.message}`;
+  } finally {
+    bootstrapPending.value = false;
+  }
+}
+
+async function changeCatalogArea(area) {
+  if (!areas.includes(area)) return;
+  catalogArea.value = area;
+  await loadCatalog(area);
+}
+
+function changeInventoryArea(area) {
+  if (!areas.includes(area)) return;
+  selectedArea.value = area;
+}
+
+function handleLoggedOut() {
+  user.value = null;
+  activePage.value = "dashboard";
+}
+
+function startRealtime() {
+  if (!supabase || !user.value || isTester.value || realtimeChannel) return;
+  realtimeChannel = supabase
+    .channel("kopinisihub-vue-live-updates")
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "inventory_catalog_items"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "inventory_catalog_items" }
+      }));
+      if (activePage.value === "catalog") void loadCatalog();
+      if (activePage.value === "dashboard") void loadDashboard();
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "inventory_sessions"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "inventory_sessions" }
+      }));
+      if (activePage.value === "dashboard") void loadDashboard();
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "inventory_daily_movements"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "inventory_daily_movements" }
+      }));
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "work_schedules"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "work_schedules" }
+      }));
+      if (activePage.value === "dashboard") void loadDashboard();
+    })
+    .subscribe(status => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        console.error("Supabase Realtime gagal:", status);
+        pageError.value = `Sinkronisasi langsung Supabase gagal (${status}). Muat ulang halaman untuk mengambil data terbaru.`;
+      }
+    });
+}
+
+function stopRealtime() {
+  if (!realtimeChannel || !supabase) return;
+  void supabase.removeChannel(realtimeChannel);
+  realtimeChannel = null;
+}
+
+function addCatalogItem() {
+  const name = newItemName.value.trim();
+  const normalizedName = name.toLocaleLowerCase("id-ID");
+  if (!name) {
+    pageError.value = "Nama barang tidak boleh kosong.";
+    return;
+  }
+  if (catalogRows.value.some(item =>
+    item.name.toLocaleLowerCase("id-ID") === normalizedName
+  )) {
+    pageError.value = "Nama barang dalam area ini sudah ada.";
+    return;
+  }
+  catalogRows.value = [
+    ...catalogRows.value,
+    {
+      id: null,
+      area: catalogArea.value,
+      name,
+      unit: newItemUnit.value.trim(),
+      sort_order: catalogRows.value.length
+    }
+  ];
+  newItemName.value = "";
+  newItemUnit.value = "";
+  pageError.value = "";
+}
+
+function removeCatalogItem(index) {
+  const removedItem = catalogRows.value[index];
+  if (removedItem?.id) {
+    const deletedIds = new Set(deletedCatalogIds.value.get(catalogArea.value) || []);
+    deletedIds.add(removedItem.id);
+    deletedCatalogIds.value.set(catalogArea.value, deletedIds);
+  }
+  catalogRows.value = catalogRows.value.filter((_, itemIndex) => itemIndex !== index);
+  catalogRows.value = catalogRows.value.map((item, itemIndex) => ({
+    ...item,
+    sort_order: itemIndex
+  }));
+}
+
+function syncBaristaDraftNames(previousItems, updatedItems, testing) {
+  if (catalogArea.value !== "barista") return false;
+  const updatedNamesById = new Map(
+    updatedItems.filter(item => item.id != null).map(item => [String(item.id), item.name])
+  );
+  const renamedNames = new Map();
+  for (const item of previousItems) {
+    const updatedName = updatedNamesById.get(String(item.id));
+    if (updatedName && updatedName !== item.name) renamedNames.set(item.name, updatedName);
+  }
+  if (!renamedNames.size) return false;
+
+  const storageKey = testing ? "diw_v02_testing" : "diw_v02";
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return false;
+    const db = JSON.parse(raw);
+    if (!db || !Array.isArray(db.records)) {
+      throw new Error("Penyimpanan draft inventory tidak valid.");
+    }
+
+    let changed = false;
+    for (const record of db.records) {
+      if ((record.area || "waiter") !== "barista" || !Array.isArray(record.items)) continue;
+      if (!testing && record.closingSubmittedAt) continue;
+      let recordChanged = false;
+      record.items = record.items.map(item => {
+        const name = renamedNames.get(item.name);
+        if (!name) return item;
+        recordChanged = true;
+        return { ...item, name };
+      });
+      changed ||= recordChanged;
+    }
+    if (changed) localStorage.setItem(storageKey, JSON.stringify(db));
+    return changed;
+  } catch (error) {
+    console.error("Gagal menyinkronkan nama draft Barista:", error);
+    pageError.value = `Katalog tersimpan, tetapi draft Barista gagal disinkronkan: ${error.message}`;
+    return false;
+  }
+}
+
+async function saveCatalog() {
+  if (!user.value || catalogPending.value) return;
+  catalogPending.value = true;
+  pageError.value = "";
+  const normalizedNames = catalogRows.value.map(item =>
+    item.name.trim().toLocaleLowerCase("id-ID")
+  );
+  if (normalizedNames.some(name => !name) || new Set(normalizedNames).size !== normalizedNames.length) {
+    pageError.value = "Pastikan nama barang tidak kosong atau duplikat.";
+    catalogPending.value = false;
+    return;
+  }
+
+  const items = catalogRows.value.map((item, index) => ({
+    ...item,
+    name: item.name.trim(),
+    unit: item.unit.trim(),
+    sort_order: index
+  }));
+  const previousItems = catalogOriginalRows.value.map(item => ({ ...item }));
+
+  try {
+    if (isTester.value) {
+      const localCatalog = loadTestingCatalogOverride() ||
+        areas.reduce((result, area) => {
+          result[area] = [];
+          return result;
+        }, {});
+      localCatalog[catalogArea.value] = items.map((item, index) => ({
+        ...item,
+        id: item.id || `testing-${catalogArea.value}-${index}`
+      }));
+      localStorage.setItem(testingCatalogKey, JSON.stringify(localCatalog));
+      setCatalogRows(localCatalog[catalogArea.value]);
+      deletedCatalogIds.value.delete(catalogArea.value);
+      syncBaristaDraftNames(previousItems, catalogRows.value, true);
+      return;
+    }
+
+    const updates = items.filter(item => item.id);
+    const additions = items.filter(item => !item.id).map(item => ({
+      area: item.area,
+      name: item.name,
+      unit: item.unit,
+      sort_order: item.sort_order,
+      updated_by: user.value.id
+    }));
+    if (updates.length) {
+      const { error } = await supabase
+        .from("inventory_catalog_items")
+        .upsert(updates.map(item => ({
+          ...item,
+          updated_by: user.value.id
+        })), { onConflict: "id" });
+      if (error) throw error;
+    }
+    const idsToDelete = [...(deletedCatalogIds.value.get(catalogArea.value) || [])];
+    if (idsToDelete.length) {
+      const { error } = await supabase
+        .from("inventory_catalog_items")
+        .delete()
+        .in("id", idsToDelete);
+      if (error) throw error;
+    }
+    if (additions.length) {
+      const { error } = await supabase
+        .from("inventory_catalog_items")
+        .insert(additions);
+      if (error) throw error;
+    }
+    deletedCatalogIds.value.delete(catalogArea.value);
+    syncBaristaDraftNames(previousItems, items, false);
+    await loadCatalog(catalogArea.value);
+  } catch (error) {
+    console.error("Gagal menyimpan katalog:", error);
+    pageError.value = `Katalog gagal disimpan: ${error.message}`;
+  } finally {
+    catalogPending.value = false;
+  }
+}
+
+onMounted(async () => {
+  await restoreSession();
+  if (!supabase) return;
+
+  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    if (!session?.user) {
+      user.value = null;
+      stopRealtime();
+      return;
+    }
+    user.value = session.user;
+    startRealtime();
+  });
+  authSubscription = data.subscription;
+  if (user.value) startRealtime();
+  if (user.value) await loadActivePage();
+});
+
+onUnmounted(() => {
+  authSubscription?.unsubscribe();
+  stopRealtime();
+});
+</script>
+
+<template>
+  <main v-if="!user" class="login-page">
+    <section class="login-card">
+      <header class="brand">
+        <img :src="logoUrl" alt="KoPinisi Hub" class="brand-logo" />
+        <div>
+          <strong>KoPinisi Hub</strong>
+          <small>Ruang Kerja Tim KoPinisi</small>
+        </div>
+      </header>
+      <h1>Masuk</h1>
+      <p class="muted">Gunakan akun yang terdaftar untuk melanjutkan.</p>
+
+      <div v-if="supabaseConfigMissing" class="notice warning">
+        Supabase belum dikonfigurasi. Salin `.env.example` ke `.env.local`, lalu isi URL dan publishable key Supabase.
+      </div>
+
+      <form class="login-form" @submit.prevent="login">
+        <label>
+          Email akun
+          <input
+            v-model="email"
+            type="email"
+            autocomplete="username"
+            placeholder="nama@restoran.com"
+            required
+            :disabled="!supabase || sessionPending"
+          />
+        </label>
+        <label>
+          Password
+          <input
+            v-model="password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Password akun"
+            required
+            :disabled="!supabase || sessionPending"
+          />
+        </label>
+        <p v-if="loginError" class="notice error" role="alert">{{ loginError }}</p>
+        <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
+          {{ sessionPending ? "Memeriksa sesi..." : loginPending ? "Memproses..." : "Masuk" }}
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <div v-else class="app-shell">
+    <header class="app-header">
+      <a class="brand" href="#" @click.prevent="navigateTo('dashboard')">
+        <img :src="logoUrl" alt="" class="brand-logo" />
+        <span>
+          <strong>KoPinisi Hub</strong>
+          <small>Ruang Kerja Tim KoPinisi</small>
+        </span>
+      </a>
+      <div class="user-panel">
+        <span class="user-identity">
+          <strong>{{ displayName }}</strong>
+          <small>{{ roleLabels[role] || role }}</small>
+        </span>
+        <button class="secondary-button" type="button" @click="logout">Keluar</button>
+      </div>
+    </header>
+
+    <div class="app-layout">
+      <nav class="navigation" aria-label="Navigasi utama">
+        <button
+          v-for="page in visiblePages"
+          :key="page.id"
+          type="button"
+          :class="{ active: activePage === page.id }"
+          @click="navigateTo(page.id)"
+        >
+          {{ page.label }}
+        </button>
+      </nav>
+
+      <main class="content">
+        <p v-if="pageError" class="notice error" role="alert">{{ pageError }}</p>
+
+        <section v-if="activePage === 'dashboard'" class="page-section">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">RINGKASAN HARI INI</p>
+              <h1>Dashboard</h1>
+              <p class="muted">{{ dashboardDate }} · zona waktu Asia/Jakarta</p>
+            </div>
+            <button class="primary-button" type="button" @click="navigateTo('inventory')">
+              Isi inventory
+            </button>
+          </div>
+          <div v-if="isTester" class="notice">
+            Mode Testing: ringkasan operasional dan jadwal hanya memakai data lokal browser ini.
+          </div>
+          <p v-if="dashboardShift" class="notice">
+            Hari ini: <strong>{{ dashboardShift }}</strong>
+          </p>
+          <p v-else-if="dashboardShiftError" class="notice warning">{{ dashboardShiftError }}</p>
+          <section v-if="bootstrapAvailable" class="card bootstrap-card">
+            <h2>Aktivasi admin pertama</h2>
+            <p class="muted">Gunakan hanya pada akun yang sudah disiapkan sebagai admin di konfigurasi backend.</p>
+            <button class="primary-button" type="button" :disabled="bootstrapPending" @click="bootstrapAdmin">
+              {{ bootstrapPending ? "Mengaktifkan..." : "Jadikan akun ini admin pertama" }}
+            </button>
+          </section>
+          <p v-if="bootstrapError" class="notice warning" role="alert">{{ bootstrapError }}</p>
+          <p v-if="pagePending" class="muted">Memuat ringkasan...</p>
+          <div v-else class="dashboard-stats">
+            <section class="card dashboard-stat">
+              <small>Opening {{ isTester ? dashboardDate : "hari ini" }}</small>
+              <strong>{{ dashboardOpeningSubmitted ? "Submitted" : "Belum" }}</strong>
+            </section>
+            <section class="card dashboard-stat">
+              <small>Closing {{ isTester ? dashboardDate : "hari ini" }}</small>
+              <strong>{{ dashboardClosingSubmitted ? "Submitted" : "Belum" }}</strong>
+            </section>
+            <section class="card dashboard-stat">
+              <small>Total barang · {{ areaLabels[selectedArea] }}</small>
+              <strong>{{ dashboardCatalogCount }}</strong>
+            </section>
+          </div>
+          <section class="card dashboard-activity">
+            <div class="card-heading">
+              <h2>Aktivitas terbaru</h2>
+              <span v-if="pagePending" class="muted">Memuat...</span>
+            </div>
+            <p v-if="!pagePending && !dashboardRows.length" class="muted">Belum ada aktivitas.</p>
+            <ul v-else class="activity-list">
+              <li
+                v-for="(row, index) in dashboardRows.filter(item => item.submitted_by_role !== 'admin')"
+                :key="`${row.area}-${row.shift}-${index}`"
+              >
+                <span>
+                  <strong>{{ row.shift }}</strong> · {{ areaLabels[row.area] || row.area }}
+                  <small v-if="row.submitted_at"> · {{ new Date(row.submitted_at).toLocaleString("id-ID") }}</small>
+                </span>
+                <small>{{ row.submitted_by_name || "Pengguna" }}</small>
+              </li>
+            </ul>
+          </section>
+        </section>
+
+        <InventoryPage
+          v-else-if="activePage === 'inventory'"
+          :user="user"
+          :role="role"
+          :selected-area="selectedArea"
+          :areas="areas"
+          :area-labels="areaLabels"
+          :can-select-area="canSelectArea"
+          :is-tester="isTester"
+          @area-change="changeInventoryArea"
+          @submitted="loadDashboard"
+        />
+
+        <RequestOrderPage
+          v-else-if="activePage === 'requestOrder'"
+          :user="user"
+          :role="role"
+          :selected-area="selectedArea"
+          :areas="areas"
+          :area-labels="areaLabels"
+          :can-select-area="canSelectArea"
+          :is-tester="isTester"
+          @area-change="changeInventoryArea"
+        />
+
+        <RecipesSalesPage
+          v-else-if="activePage === 'recipes'"
+          :user="user"
+          :role="role"
+          mode="recipes"
+        />
+
+        <RecipesSalesPage
+          v-else-if="activePage === 'salesUpload'"
+          :user="user"
+          :role="role"
+          mode="salesUpload"
+        />
+
+        <HistoryPage
+          v-else-if="activePage === 'history'"
+          :user="user"
+          :role="role"
+          :selected-area="selectedArea"
+          :areas="areas"
+          :area-labels="areaLabels"
+          :can-select-area="canSelectArea"
+          :is-tester="isTester"
+          @area-change="changeInventoryArea"
+        />
+
+        <UsersPage
+          v-else-if="activePage === 'users'"
+          :user="user"
+          @logout="handleLoggedOut"
+        />
+
+        <SchedulePage
+          v-else-if="activePage === 'schedule'"
+          :user="user"
+          :role="role"
+          :is-tester="isTester"
+        />
+
+        <ExportPage
+          v-else-if="activePage === 'export'"
+          :user="user"
+          :role="role"
+          :selected-area="selectedArea"
+          :areas="areas"
+          :area-labels="areaLabels"
+          :can-select-area="canSelectArea"
+          :is-tester="isTester"
+          @area-change="changeInventoryArea"
+        />
+
+        <section v-else-if="activePage === 'catalog'" class="page-section">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">KATALOG INVENTORY</p>
+              <h1>Kelola Barang</h1>
+              <p class="muted">
+                {{ isTester ? "Tersimpan lokal di browser ini." : "Perubahan tersimpan ke katalog Supabase bersama." }}
+              </p>
+            </div>
+          </div>
+          <div class="area-tabs" role="group" aria-label="Pilih area katalog">
+            <button
+              v-for="area in areas"
+              :key="area"
+              type="button"
+              :class="{ active: catalogArea === area }"
+              @click="changeCatalogArea(area)"
+            >
+              {{ areaLabels[area] }}
+            </button>
+          </div>
+          <section class="card catalog-card">
+            <form class="catalog-add" @submit.prevent="addCatalogItem">
+              <input v-model="newItemName" aria-label="Nama barang baru" placeholder="Nama barang baru" maxlength="120" />
+              <input v-model="newItemUnit" aria-label="Satuan barang baru" placeholder="Satuan (boleh kosong)" maxlength="40" />
+              <button class="secondary-button" type="submit">Tambah barang</button>
+            </form>
+            <p v-if="pagePending" class="muted">Memuat katalog...</p>
+            <div v-else class="table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Nama Barang</th><th>Satuan</th><th>Aksi</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(item, index) in catalogRows" :key="item.id || `new-${index}`">
+                    <td><input v-model="item.name" :aria-label="`Nama barang ${index + 1}`" maxlength="120" /></td>
+                    <td><input v-model="item.unit" :aria-label="`Satuan barang ${index + 1}`" maxlength="40" /></td>
+                    <td><button class="text-button" type="button" @click="removeCatalogItem(index)">Hapus</button></td>
+                  </tr>
+                  <tr v-if="!catalogRows.length">
+                    <td colspan="3" class="empty-cell">Belum ada katalog lokal untuk area ini.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="save-row">
+              <span class="muted">{{ catalogRows.length }} barang</span>
+              <button class="primary-button" type="button" :disabled="catalogPending" @click="saveCatalog">
+                {{ catalogPending ? "Menyimpan..." : "Simpan perubahan" }}
+              </button>
+            </div>
+          </section>
+        </section>
+
+        <section v-else class="page-section">
+          <p class="eyebrow">DALAM PROSES MIGRASI</p>
+          <h1>{{ visiblePages.find(page => page.id === activePage)?.label }}</h1>
+          <div class="notice warning">
+            Halaman ini belum dipindahkan ke Vue. Versi lama tetap tersedia di aplikasi sebelumnya; jangan gunakan halaman ini untuk operasional dulu.
+          </div>
+        </section>
+      </main>
+    </div>
+    <footer class="app-footer">Versi Vue · tahap verifikasi sebelum cutover.</footer>
+  </div>
+</template>

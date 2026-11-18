@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.vite/
+.env
+.env.*
+!.env.example
+public/inventory_catalog.js
+public/barista_recipes.js

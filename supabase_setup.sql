@@ -47,6 +47,12 @@ create table if not exists public.inventory_catalog_items (
   constraint inventory_catalog_items_area_name_key unique (area, name)
 );
 
+create table if not exists public.inventory_catalog_source_state (
+  id text primary key check (id = 'inventory_catalog'),
+  source_signature text not null,
+  updated_by uuid references auth.users(id) on delete set null
+);
+
 -- Migrasi tabel dari versi waiter satu-area.
 alter table public.inventory_sessions
   add column if not exists area text not null default 'waiter';
@@ -312,6 +318,8 @@ alter table public.inventory_daily_movements enable row level security;
 grant select, insert, update, delete on public.inventory_daily_movements to authenticated;
 alter table public.inventory_catalog_items enable row level security;
 grant select, insert, update, delete on public.inventory_catalog_items to authenticated;
+alter table public.inventory_catalog_source_state enable row level security;
+grant select, insert, update on public.inventory_catalog_source_state to authenticated;
 
 -- Role admin harus diset pada app_metadata melalui jalur tepercaya
 -- (Supabase Admin API/server), bukan user_metadata yang dapat diubah user.
@@ -453,6 +461,32 @@ create policy "admin users can delete inventory catalog"
 on public.inventory_catalog_items for delete
 to authenticated using (
   coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+);
+
+drop policy if exists "admin users can read inventory catalog source state" on public.inventory_catalog_source_state;
+create policy "admin users can read inventory catalog source state"
+on public.inventory_catalog_source_state for select
+to authenticated using (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+);
+
+drop policy if exists "admin users can insert inventory catalog source state" on public.inventory_catalog_source_state;
+create policy "admin users can insert inventory catalog source state"
+on public.inventory_catalog_source_state for insert
+to authenticated with check (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  and updated_by = auth.uid()
+);
+
+drop policy if exists "admin users can update inventory catalog source state" on public.inventory_catalog_source_state;
+create policy "admin users can update inventory catalog source state"
+on public.inventory_catalog_source_state for update
+to authenticated using (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+)
+with check (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  and updated_by = auth.uid()
 );
 
 create or replace function public.delete_inventory_day(

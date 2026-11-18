@@ -7,6 +7,7 @@
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="inventory_catalog.js"></script>
+<script src="barista_recipes.js"></script>
 <style>
 :root{--bg:#f5f7fb;--panel:#fff;--ink:#172033;--muted:#6b7280;--line:#e5e9f0;--brand:#2457d6;--green:#16845b;--red:#c24141}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Arial;color:var(--ink)}button,input,select{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:10px 14px;font-weight:650;background:var(--brand);color:white}button.secondary{background:#eef2ff;color:#2449a5}button.ghost{background:white;color:var(--ink);border:1px solid var(--line)}.shell{max-width:1150px;margin:auto;padding:22px}.card,.nav{background:white;border:1px solid var(--line);border-radius:15px;padding:16px}.top,.heading,.toolbar,.brand,.user{display:flex;align-items:center;gap:12px}.top,.heading{justify-content:space-between}.brand h1{font-size:18px;margin:0}.brand p,.muted{color:var(--muted)}.brand p{margin:2px 0;font-size:12px}.logo{width:110px;height:46px;flex:0 0 110px;object-fit:contain;display:block}.layout{display:grid;grid-template-columns:210px 1fr;gap:16px;margin-top:20px}.nav{height:max-content;padding:9px}.nav button{display:block;width:100%;text-align:left;background:transparent;color:#596273;margin:3px 0}.nav button.active{background:#edf2ff;color:var(--brand)}.content{min-width:0}.heading{margin:4px 0 15px}.heading h2{margin:0;font-size:22px}.heading p{margin:4px 0;color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px}.stat small{color:var(--muted)}.stat strong{display:block;font-size:23px;margin-top:5px}.toolbar{flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:5px}.field label{font-size:12px;color:var(--muted)}input,select{padding:9px;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink)}.tablewrap{overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:13px}table{border-collapse:collapse;width:100%;min-width:780px;background:white}th,td{padding:9px;border-bottom:1px solid var(--line);text-align:left}th{background:#f8faff;color:#596273;font-size:12px}td input{width:75px}td input.note{width:130px}.notice{padding:11px 13px;border-radius:10px;background:#f1f6ff;color:#34508a;margin:12px 0;font-size:12px}.notice.warn{background:#fff7e6;color:#8b5c0a}.notice.good{background:#edfaf3;color:#16734f}.pill{font-size:11px;padding:4px 8px;border-radius:99px;background:#eef2ff;color:#2449a5}.inventory-table{border-collapse:separate;border-spacing:0}.inventory-table th:first-child,.inventory-table td:first-child{position:sticky;left:0;min-width:145px;max-width:190px;z-index:1;overflow-wrap:anywhere}.inventory-table th:first-child{z-index:2;background:#f8faff}.inventory-table td:first-child{background:white;box-shadow:1px 0 0 var(--line)}.hidden{display:none!important}.login{max-width:420px;margin:9vh auto}.login input{width:100%}.login h2{margin-top:24px}.sectiontitle{margin:0 0 12px}.footer{text-align:center;color:var(--muted);font-size:11px;padding:16px}@media(max-width:760px){.shell{padding:12px}.layout{grid-template-columns:1fr}.nav{display:flex;overflow:auto}.nav button{white-space:nowrap;width:auto}.cards{grid-template-columns:1fr 1fr}.heading,.top{align-items:flex-start;flex-direction:column}}
@@ -1040,6 +1041,203 @@ body.app-modal-open {
   box-shadow: none;
 }
 
+.recipe-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.recipe-toolbar .field {
+  min-width: 180px;
+}
+
+.recipe-table {
+  min-width: 760px;
+}
+
+.recipe-table .recipe-quantity {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.recipe-quantity-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.recipe-quantity-control button {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  font-size: 22px;
+  line-height: 1;
+  touch-action: manipulation;
+}
+
+.recipe-quantity-control button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.recipe-sold-label {
+  display: none;
+}
+
+.recipe-ingredients {
+  min-width: 280px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.recipe-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.recipe-summary .card {
+  min-width: 0;
+}
+
+.sales-import-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.sales-import-toolbar .field {
+  min-width: 190px;
+}
+
+.sales-import-preview {
+  min-width: 650px;
+}
+
+.sales-recipe-warnings {
+  margin-top: 12px;
+}
+
+.sales-import-preview .sales-matched {
+  color: var(--green);
+  font-weight: 650;
+}
+
+.sales-import-preview .sales-unmatched {
+  color: #8b5c0a;
+}
+
+.recipe-summary ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.recipe-unit-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+@media (max-width: 600px) {
+  .recipe-table {
+    min-width: 0;
+    display: block;
+  }
+
+  .recipe-table thead {
+    display: none;
+  }
+
+  .recipe-table tbody {
+    display: block;
+  }
+
+  .recipe-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 10px;
+    margin: 8px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .recipe-table tbody td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .recipe-table tbody td:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    overflow-wrap: anywhere;
+  }
+
+  .recipe-table tbody td:nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .recipe-table tbody td:nth-child(3) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .sales-import-preview {
+    min-width: 0;
+  }
+
+  .sales-import-preview thead {
+    display: table-header-group;
+  }
+
+  .sales-import-preview tbody tr {
+    display: table-row;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .sales-import-preview tbody td {
+    padding: 8px 6px;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
+  }
+
+  .sales-import-preview tbody td:nth-child(n) {
+    display: table-cell;
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .recipe-quantity-control {
+    gap: 5px;
+  }
+
+  .recipe-quantity-control button {
+    width: 42px;
+    min-width: 42px;
+    height: 44px;
+  }
+
+  .recipe-sold-label {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 10px;
+    text-align: center;
+  }
+}
+
 @keyframes app-modal-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -1056,12 +1254,30 @@ body.app-modal-open {
 <button id="loginButton" style="width:100%;margin-top:14px" onclick="login()">Masuk</button></div></div>
 <div id="appView" class="shell hidden">
 <header class="top"><div class="brand"><img class="logo" src="Kopinis%20Hub%20trans.webp" alt="Logo KoPinisi Hub"><div><h1 id="appTitle">KoPinisi Hub</h1><p>Ruang Kerja Tim KoPinisi</p></div></div><div class="user"><b id="userName"></b><button class="ghost" onclick="logout()">Keluar</button></div></header>
-<div class="layout"><aside class="nav"><button class="active" onclick="page('dashboard',this)">Dashboard</button><button onclick="page('inventory',this)">Daily Inventory</button><button onclick="page('requestOrder',this)">Request Order</button><button onclick="page('history',this)">History</button><button id="catalogNav" class="hidden" onclick="page('catalog',this)">Kelola Barang</button><button id="usersNav" class="hidden" onclick="page('users',this)">Kelola akun</button><button id="scheduleNav" class="hidden" onclick="page('schedule',this)">Jadwal Shift</button><button id="exportNav" class="hidden" onclick="page('export',this)">Export Excel</button></aside>
+<div class="layout"><aside class="nav"><button class="active" onclick="page('dashboard',this)">Dashboard</button><button onclick="page('inventory',this)">Daily Inventory</button><button onclick="page('requestOrder',this)">Request Order</button><button id="recipesNav" class="hidden" onclick="page('recipes',this)">Resep</button><button id="salesUploadNav" class="hidden" onclick="page('salesUpload',this)">Upload Penjualan</button><button onclick="page('history',this)">History</button><button id="catalogNav" class="hidden" onclick="page('catalog',this)">Kelola Barang</button><button id="usersNav" class="hidden" onclick="page('users',this)">Kelola akun</button><button id="scheduleNav" class="hidden" onclick="page('schedule',this)">Jadwal Shift</button><button id="exportNav" class="hidden" onclick="page('export',this)">Export Excel</button></aside>
 <main class="content">
 <div id="pageSyncStatus" class="notice page-sync-status hidden" role="status" aria-live="polite"></div>
 <section id="dashboard"><div class="heading"><div><h2>Dashboard</h2><p id="today"></p></div><button class="secondary" onclick="page('inventory')">+ Isi inventory</button></div><div id="connectionNotice" class="notice warn hidden"></div><div id="todayShift" class="notice hidden"></div><div id="bootstrapAdminCard" class="card hidden"><h3 class="sectiontitle">Aktivasi admin pertama</h3><p class="muted">Gunakan hanya pada akun yang sudah disiapkan sebagai admin di konfigurasi backend.</p><button onclick="bootstrapAdmin()">Jadikan akun ini admin pertama</button></div><div class="cards"><div class="card stat"><small id="opLabel">Opening hari ini</small><strong id="opStatus">Belum</strong></div><div id="closingStat" class="card stat"><small id="closingLabel">Closing hari ini</small><strong id="clStatus">Belum</strong></div><div class="card stat"><small id="countLabel">Total barang</small><strong id="count">24</strong></div></div><div class="card"><h3 class="sectiontitle">Aktivitas terbaru</h3><div id="recent" class="muted">Belum ada aktivitas.</div></div></section>
 <section id="inventory" class="hidden"><div class="heading"><div><h2 id="inventoryTitle">Daily Inventory</h2><p>Stock awal, pergerakan barang, dan stock akhir.</p></div></div><div class="card"><div class="toolbar"><div id="inventoryAreaPicker" class="field hidden"><label>Area inventory</label><select id="inventoryArea" onchange="changeArea(this.value)"><option value="waiter">Waiter</option><option value="kitchen">Kitchen</option><option value="barista">Barista</option></select></div><div class="field"><label>Tanggal operasional</label><input type="date" id="date"></div><div id="shiftField" class="field"><label>Shift</label><select id="shift" onchange="renderForm()"><option>Opening</option><option>Closing</option><option>Middle</option></select></div><button id="copyPreviousButton" class="secondary" onclick="copyPrevious()">Ambil closing sebelumnya</button><button id="autoFillButton" class="ghost" onclick="autoFill()">Auto Fill Stock Akhir</button></div><div id="formNote" class="notice"></div><div class="tablewrap"><table class="inventory-table"><thead id="inventoryHeaders"></thead><tbody id="rows"></tbody></table></div><div class="toolbar" style="justify-content:space-between;margin-top:14px"><span id="draftStatus" class="muted">Belum disimpan</span><button id="submitInventoryButton" onclick="submitForm()">Submit <span id="submitLabel">Opening</span></button></div></div></section>
 <section id="requestOrder" class="hidden"><div class="heading"><div><h2>Request Order</h2><p id="requestOrderDescription">Pilih jumlah item yang perlu dipesan.</p></div></div><div class="card"><div class="toolbar"><div id="requestOrderAreaPicker" class="field hidden"><label>Area inventory</label><select id="requestOrderArea" onchange="changeArea(this.value)"><option value="waiter">Waiter</option><option value="kitchen">Kitchen</option><option value="barista">Barista</option></select></div></div><div class="tablewrap"><table class="request-order-table"><thead><tr><th>Nama Barang</th><th>Satuan</th><th>Jumlah Item</th></tr></thead><tbody id="requestOrderRows"></tbody></table></div><div class="toolbar" style="justify-content:space-between;margin-top:14px"><span id="requestOrderStatus" class="muted">Isi jumlah untuk barang yang perlu dipesan.</span><button onclick="submitOrderRequest()">Submit Request</button></div></div></section>
+<section id="recipes" class="hidden">
+  <div class="heading"><div><h2>Resep Barista · Testing</h2><p>Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep.</p></div></div>
+  <div class="card">
+    <div class="recipe-toolbar">
+      <div class="field"><label>Tanggal simulasi</label><input id="recipeDate" type="date"></div>
+      <div class="field"><label>Kategori</label><select id="recipeCategory"></select></div>
+      <div class="field"><label>Cari menu</label><input id="recipeSearch" type="search" placeholder="Nama menu"></div>
+      <button id="recipeAddAllButton" class="secondary" type="button" onclick="incrementAllRecipeSales()" title="Tambah satu terjual ke setiap menu resep">+1 Semua Menu</button>
+    </div>
+    <div class="notice warn">Simulasi lokal untuk akun Testing saja. Takaran akan masuk sebagai kontribusi ke draft Out Barista; tidak dikirim ke Supabase. Bahan yang takarannya tidak lengkap atau belum cocok dengan katalog akan ditandai.</div>
+    <div id="recipeList" class="tablewrap"></div>
+  </div>
+  <div class="card" style="margin-top:14px">
+    <div class="heading"><div><h3 class="sectiontitle">Perkiraan pemakaian bahan</h3><p id="recipeSummaryStatus" class="muted">Masukkan jumlah menu untuk menghitung bahan.</p></div><button id="applyRecipeOutButton" type="button" onclick="applyRecipeUsageToOut()" disabled>Terapkan ke draft Out Barista</button></div>
+    <div id="recipeSummary" class="recipe-summary"></div>
+  </div>
+</section>
+<section id="salesUpload" class="hidden"><div class="heading"><div><h2>Upload Penjualan</h2><p>Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan.</p></div></div><div class="card"><div class="sales-import-toolbar"><div class="field"><label>File penjualan (.xlsx)</label><input id="salesFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div><div class="field"><label>Tanggal operasional</label><input id="salesDate" type="date"></div><button id="readSalesFileButton" type="button" onclick="readSalesImportFile()">Baca Excel</button></div><div id="salesImportStatus" class="notice">Pilih file Excel. Tanggal akan diambil dari nama file jika tersedia dan dapat dikoreksi.</div></div><div id="salesPreviewCard" class="card hidden" style="margin-top:14px"><div class="heading"><div><h3 class="sectiontitle">Preview penjualan</h3><p id="salesPreviewSummary" class="muted"></p></div><button id="applySalesImportButton" type="button" onclick="applySalesImportToOut()" disabled>Terapkan ke draft Out Barista</button></div><div class="notice warn">Dipakai: Total Sold − Total Refunded. Hanya menu yang cocok dengan nama resep dihitung; item lain ditampilkan sebagai belum cocok dan tidak dibebankan. Impor hanya memengaruhi draft lokal akun Testing, tidak menyimpan ke Supabase.</div><div id="salesPreviewTable" class="tablewrap"></div><div id="salesRecipeCalculation" class="sales-recipe-warnings"></div></div></section>
 <section id="history" class="hidden"><div class="heading"><div><h2>History</h2><p>Riwayat submit beserta pengisi dan timestamp, dikelompokkan per minggu.</p></div><div class="toolbar"><div id="historyAreaPicker" class="field hidden"><label>Area inventory</label><select id="historyArea" onchange="changeArea(this.value)"><option value="waiter">Waiter</option><option value="kitchen">Kitchen</option><option value="barista">Barista</option></select></div><button id="historyExport" class="secondary hidden" onclick="exportHistoryPage()">Export halaman ini</button></div></div><div class="card" id="historyList"></div></section>
 <section id="catalog" class="hidden"><div class="heading"><div><h2>Kelola Barang</h2><p>Kelola nama barang dan satuannya untuk setiap area.</p></div></div><div class="card"><div class="catalog-area-tabs" role="group" aria-label="Pilih area katalog"><button type="button" data-catalog-area="waiter" onclick="selectCatalogArea('waiter')">Waiter</button><button type="button" data-catalog-area="barista" onclick="selectCatalogArea('barista')">Barista</button><button type="button" data-catalog-area="kitchen" onclick="selectCatalogArea('kitchen')">Kitchen</button></div><div class="catalog-add-row"><input id="catalogNewName" type="text" maxlength="120" placeholder="Nama barang baru"><input id="catalogNewUnit" type="text" maxlength="40" placeholder="Satuan (boleh kosong)"><button type="button" onclick="addCatalogItem()">Tambah barang</button></div><div id="catalogStatus" class="notice hidden"></div><div id="catalogEditor" class="catalog-editor"></div><div class="catalog-save-row"><button type="button" onclick="saveAllCatalogItems()">Simpan semua perubahan</button></div></div></section>
 <section id="users" class="hidden"><div class="heading"><div><h2>Kelola akun</h2><p>Ubah role akun Supabase yang sudah dibuat.</p></div></div><div class="card"><div id="userListStatus" class="muted">Memuat daftar akun...</div><div id="userList"></div></div></section>
@@ -1111,10 +1327,20 @@ const sb = sbReady
 /* DATA DAN STATE */
 const STORAGE_KEY = "diw_v02";
 const TEST_STORAGE_KEY = "diw_v02_testing";
+const TEST_CATALOG_STORAGE_KEY = "diw_v02_testing_catalog";
 const TEST_SCHEDULE_STORAGE_KEY = "diw_v02_testing_schedules";
+const TEST_RECIPE_SALES_KEY = "diw_v02_testing_recipe_sales";
 const SESSION_STARTED_AT_KEY = "diw_v02_session_started_at";
 const CURRENT_PAGE_STORAGE_KEY = "diw_v02_current_page";
 const SESSION_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+const SOURCE_INVENTORY_CATALOG = Object.fromEntries(
+  ["waiter", "kitchen", "barista"].map(area => [
+    area,
+    Array.isArray(window.inventoryCatalog[area])
+      ? [...window.inventoryCatalog[area]]
+      : window.inventoryCatalog[area]
+  ])
+);
 
 let db = { records: [] };
 let activeStorageKey = STORAGE_KEY;
@@ -1127,6 +1353,8 @@ let restoringSession = false;
 let todayShiftRequestId = 0;
 let who = "";
 let draft = [];
+let recipeSalesByDate = {};
+let pendingSalesImport = null;
 let currentAuthUser = null;
 let bootstrapAvailable = false;
 let selectedArea = "waiter";
@@ -1253,6 +1481,233 @@ function inventoryCatalogRows(area = inventoryArea()) {
   return inventoryCatalogItems[area] || [];
 }
 
+function normalizeTestingCatalog(catalog) {
+  const areas = ["waiter", "kitchen", "barista"];
+  if (!catalog || typeof catalog !== "object") {
+    throw new Error("Data katalog Testing harus berupa objek.");
+  }
+
+  return Object.fromEntries(areas.map(area => {
+    if (!Array.isArray(catalog[area])) {
+      throw new Error(`Data katalog Testing untuk ${areaLabels[area]} tidak valid.`);
+    }
+
+    return [area, catalog[area].map((item, index) => {
+      if (!item || typeof item.name !== "string" || !item.name.trim()) {
+        throw new Error(`Nama barang katalog Testing ${areaLabels[area]} pada baris ${index + 1} tidak valid.`);
+      }
+      const sortOrder = Number(item.sort_order);
+      return {
+        id: String(item.id || `testing-${area}-${index}`),
+        area,
+        name: item.name.trim(),
+        unit: String(item.unit || "").trim(),
+        sort_order: Number.isFinite(sortOrder) ? sortOrder : index
+      };
+    })];
+  }));
+}
+
+function applyTestingCatalogOverride() {
+  const stored = localStorage.getItem(TEST_CATALOG_STORAGE_KEY);
+  if (stored === null) {
+    inventoryCatalogItems = normalizeTestingCatalog(inventoryCatalogItems);
+  } else {
+    let catalog;
+    try {
+      catalog = JSON.parse(stored);
+    } catch (error) {
+      throw new Error("Data katalog lokal Testing tidak dapat dibaca: " + error.message);
+    }
+    inventoryCatalogItems = normalizeTestingCatalog(catalog);
+  }
+
+  window.inventoryCatalog = Object.fromEntries(
+    Object.keys(inventoryCatalogItems).map(area => [
+      area,
+      inventoryCatalogItems[area].map(item => item.name)
+    ])
+  );
+}
+
+function buildCatalogSyncChanges(rows, sourceCatalog, userId) {
+  const changes = [];
+  for (const area of ["waiter", "kitchen", "barista"]) {
+    const sourceNames = sourceCatalog[area];
+    if (!Array.isArray(sourceNames)) {
+      throw new Error(`Daftar katalog ${areaLabels[area]} di inventory_catalog.js tidak valid.`);
+    }
+
+    const normalizedNames = sourceNames.map(name => String(name || "").trim());
+    if (
+      normalizedNames.some(name => !name) ||
+      new Set(normalizedNames.map(name => name.toLocaleLowerCase("id-ID"))).size !== normalizedNames.length
+    ) {
+      throw new Error(`Nama katalog ${areaLabels[area]} di inventory_catalog.js kosong atau duplikat.`);
+    }
+
+    const areaRows = rows.filter(row => row.area === area);
+    const rowsBySourcePosition = areaRows.filter(row =>
+      Number.isInteger(Number(row.sort_order)) &&
+      Number(row.sort_order) >= 0 &&
+      Number(row.sort_order) < normalizedNames.length
+    );
+    const existingPositions = new Set(rowsBySourcePosition.map(row => Number(row.sort_order)));
+    const canRenameByPosition =
+      rowsBySourcePosition.length === normalizedNames.length &&
+      normalizedNames.every((_, index) => existingPositions.has(index));
+    const usedIds = new Set();
+
+    normalizedNames.forEach((name, index) => {
+      let existing = areaRows.find(row =>
+        !usedIds.has(String(row.id)) &&
+        row.name === name
+      );
+      if (!existing && canRenameByPosition) {
+        existing = areaRows.find(row =>
+          !usedIds.has(String(row.id)) &&
+          Number(row.sort_order) === index &&
+          !normalizedNames.includes(row.name)
+        );
+      }
+
+      if (existing) {
+        usedIds.add(String(existing.id));
+        if (existing.name !== name || Number(existing.sort_order) !== index) {
+          changes.push({
+            id: existing.id,
+            area,
+            name,
+            unit: existing.unit || "",
+            sort_order: index,
+            updated_by: userId
+          });
+        }
+      } else {
+        const addition = {
+          area,
+          name,
+          unit: "",
+          sort_order: index
+        };
+        if (userId) addition.updated_by = userId;
+        changes.push(addition);
+      }
+    });
+  }
+
+  return changes;
+}
+
+async function syncCatalogWithSource(rows) {
+  let changes;
+  try {
+    changes = buildCatalogSyncChanges(
+      rows,
+      SOURCE_INVENTORY_CATALOG,
+      currentAuthUser?.id
+    );
+  } catch (error) {
+    if (isAdmin()) throw error;
+    console.error("Sumber inventory_catalog.js tidak dapat diperiksa:", error);
+    showNotice("Sumber katalog inventory_catalog.js tidak valid. Minta Admin memeriksanya sebelum sinkronisasi.", "warn");
+    return rows;
+  }
+
+  if (!changes.length) return rows;
+  if (!isAdmin()) {
+    showNotice("Katalog inventory_catalog.js belum tersinkron. Login dengan akun Admin untuk menerapkan perubahan ke semua akun.", "warn");
+    return rows;
+  }
+
+  const updates = changes.filter(change => change.id != null);
+  const additions = changes.filter(change => change.id == null);
+
+  if (updates.length) {
+    const { error: updateError } = await sb
+      .from("inventory_catalog_items")
+      .upsert(updates, { onConflict: "id" });
+    if (updateError) {
+      throw new Error("Gagal memperbarui katalog Supabase dari inventory_catalog.js: " + updateError.message);
+    }
+  }
+
+  if (additions.length) {
+    const { error: insertError } = await sb
+      .from("inventory_catalog_items")
+      .upsert(additions, {
+        onConflict: "area,name",
+        ignoreDuplicates: true
+      });
+    if (insertError) {
+      throw new Error("Gagal menambahkan barang dari inventory_catalog.js ke katalog Supabase: " + insertError.message);
+    }
+  }
+
+  const { data, error } = await sb
+    .from("inventory_catalog_items")
+    .select("id, area, name, unit, sort_order")
+    .order("area", { ascending: true })
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true });
+  if (error) {
+    throw new Error("Gagal membaca katalog Supabase setelah sinkronisasi: " + error.message);
+  }
+
+  console.info(`Katalog Supabase disinkronkan dari inventory_catalog.js (${changes.length} perubahan).`);
+  return data || [];
+}
+
+function catalogSourceSignature() {
+  return JSON.stringify(
+    ["waiter", "kitchen", "barista"].map(area => [
+      area,
+      SOURCE_INVENTORY_CATALOG[area]
+    ])
+  );
+}
+
+async function saveCatalogSourceSignature(signature) {
+  const { error } = await sb
+    .from("inventory_catalog_source_state")
+    .upsert({
+      id: "inventory_catalog",
+      source_signature: signature,
+      updated_by: currentAuthUser.id
+    }, { onConflict: "id" });
+  if (error) {
+    throw new Error("Gagal menyimpan versi sumber inventory_catalog.js: " + error.message);
+  }
+}
+
+async function syncCatalogSourceIfChanged(rows) {
+  if (!isAdmin()) return syncCatalogWithSource(rows);
+
+  const signature = catalogSourceSignature();
+  buildCatalogSyncChanges(rows, SOURCE_INVENTORY_CATALOG, currentAuthUser.id);
+
+  const { data, error } = await sb
+    .from("inventory_catalog_source_state")
+    .select("source_signature")
+    .eq("id", "inventory_catalog")
+    .maybeSingle();
+  if (error) {
+    throw new Error("Gagal membaca status sinkronisasi inventory_catalog.js: " + error.message);
+  }
+
+  if (data?.source_signature === signature) return rows;
+
+  if (!data && rows.length) {
+    await saveCatalogSourceSignature(signature);
+    console.info("Versi awal inventory_catalog.js dicatat; katalog Supabase yang sudah ada dipertahankan.");
+    return rows;
+  }
+
+  const syncedRows = await syncCatalogWithSource(rows);
+  await saveCatalogSourceSignature(signature);
+  return syncedRows;
+}
+
 async function loadSharedCatalog() {
   if (!sbReady) return;
 
@@ -1274,7 +1729,7 @@ async function loadSharedCatalog() {
       const { error: seedError } = await sb
         .from("inventory_catalog_items")
         .upsert(
-          (window.inventoryCatalog[area] || []).map((name, index) => ({
+          (SOURCE_INVENTORY_CATALOG[area] || []).map((name, index) => ({
             area,
             name,
             unit: "",
@@ -1302,6 +1757,8 @@ async function loadSharedCatalog() {
     }
   }
 
+  rows = await syncCatalogSourceIfChanged(rows);
+
   inventoryCatalogItems = {
     waiter: [],
     kitchen: [],
@@ -1326,6 +1783,7 @@ async function loadSharedCatalog() {
     ])
   );
   sharedCatalogLoaded = true;
+  if (isTester()) applyTestingCatalogOverride();
 }
 
 function refreshCatalogViews() {
@@ -1462,6 +1920,10 @@ function isTester() {
   );
 }
 
+function canManageCatalog() {
+  return isAdmin() || isTester();
+}
+
 function hasAdminInventoryAccess() {
   return isAdmin() || isTester();
 }
@@ -1543,7 +2005,11 @@ function inventoryShiftAccess(date) {
     (shift === "Closing" && closingGraceOperationalDate() === date);
   const day = getDaily(date);
 
-  if (isAdmin() || isTester()) {
+  if (isTester()) {
+    return { shifts: allShifts, message: "" };
+  }
+
+  if (isAdmin()) {
     const shifts = day?.closingSubmittedAt
       ? allShifts.filter(shift => shift !== "Middle")
       : allShifts;
@@ -1662,9 +2128,11 @@ function accountDisplayName(user) {
 function updateRoleUI() {
   const admin = isAdmin();
   const inventoryAdmin = hasAdminInventoryAccess();
+  document.getElementById("recipesNav").classList.toggle("hidden", !isTester());
+  document.getElementById("salesUploadNav").classList.toggle("hidden", !isTester());
   document.getElementById("exportNav").classList.toggle("hidden", !inventoryAdmin);
   document.getElementById("historyExport").classList.toggle("hidden", !inventoryAdmin);
-  document.getElementById("catalogNav").classList.toggle("hidden", !admin);
+  document.getElementById("catalogNav").classList.toggle("hidden", !canManageCatalog());
   document.getElementById("usersNav").classList.toggle("hidden", !admin);
   document.getElementById("scheduleNav").classList.toggle("hidden", !canViewSchedule());
   document.getElementById("scheduleUploadCard").classList.toggle("hidden", !canManageSchedule());
@@ -1705,7 +2173,7 @@ async function changeArea(area) {
 }
 
 function selectCatalogArea(area) {
-  if (!isAdmin() || !["waiter", "kitchen", "barista"].includes(area)) return;
+  if (!canManageCatalog() || !["waiter", "kitchen", "barista"].includes(area)) return;
   selectedCatalogArea = area;
   renderCatalogManager();
 }
@@ -1717,7 +2185,7 @@ function setCatalogStatus(message, type = "notice") {
 }
 
 function renderCatalogManager() {
-  if (!isAdmin()) return;
+  if (!canManageCatalog()) return;
 
   document.querySelectorAll("[data-catalog-area]").forEach(button => {
     button.setAttribute(
@@ -1738,14 +2206,40 @@ function renderCatalogManager() {
   document.getElementById("catalogNewName").value = "";
   document.getElementById("catalogNewUnit").value = "";
   setCatalogStatus(
-    sharedCatalogLoaded
-      ? `Mengelola katalog ${areaLabels[selectedCatalogArea]}. Perubahan tersinkron untuk semua role.`
-      : "Katalog belum tersinkron ke Supabase.",
-    sharedCatalogLoaded ? "good" : "warn"
+    isTester()
+      ? `Katalog ${areaLabels[selectedCatalogArea]} Testing. Perubahan tersimpan hanya di browser ini.`
+      : sharedCatalogLoaded
+        ? `Mengelola katalog ${areaLabels[selectedCatalogArea]}. Perubahan tersinkron untuk semua role.`
+        : "Katalog belum tersinkron ke Supabase.",
+    isTester() || sharedCatalogLoaded ? "good" : "warn"
   );
 }
 
-async function persistCatalogChanges() {
+async function persistCatalogChanges(testingCatalog = null) {
+  if (isTester()) {
+    let nextCatalog;
+    try {
+      nextCatalog = normalizeTestingCatalog(testingCatalog || inventoryCatalogItems);
+      localStorage.setItem(TEST_CATALOG_STORAGE_KEY, JSON.stringify(nextCatalog));
+    } catch (error) {
+      console.error("Gagal menyimpan katalog lokal Testing:", error);
+      setCatalogStatus("Gagal menyimpan katalog lokal Testing: " + error.message, "warn");
+      await showAppAlert("Gagal menyimpan katalog lokal Testing: " + error.message);
+      return false;
+    }
+
+    inventoryCatalogItems = nextCatalog;
+    window.inventoryCatalog = Object.fromEntries(
+      Object.keys(inventoryCatalogItems).map(area => [
+        area,
+        inventoryCatalogItems[area].map(item => item.name)
+      ])
+    );
+    refreshCatalogViews();
+    renderCatalogManager();
+    return true;
+  }
+
   try {
     await loadSharedCatalog();
     refreshCatalogViews();
@@ -1760,15 +2254,35 @@ async function persistCatalogChanges() {
 }
 
 async function addCatalogItem() {
-  if (!isAdmin()) return alert("Hanya admin yang dapat mengubah katalog barang.");
+  if (!canManageCatalog()) return alert("Kelola Barang hanya tersedia untuk admin atau akun Testing.");
   const nameInput = document.getElementById("catalogNewName");
   const unitInput = document.getElementById("catalogNewUnit");
   const name = nameInput.value.trim();
   const unit = unitInput.value.trim();
   if (!name) return alert("Nama barang tidak boleh kosong.");
 
-  const sortOrder = inventoryCatalogRows(selectedCatalogArea)
+  const currentItems = inventoryCatalogRows(selectedCatalogArea);
+  const sortOrder = currentItems
     .reduce((maximum, item) => Math.max(maximum, Number(item.sort_order) || 0), -1) + 1;
+  if (isTester()) {
+    if (currentItems.some(item => item.name.toLocaleLowerCase("id-ID") === name.toLocaleLowerCase("id-ID"))) {
+      return alert("Nama barang dalam area ini sudah ada.");
+    }
+    const ids = new Set(currentItems.map(item => String(item.id)));
+    let id = `testing-${selectedCatalogArea}-${currentItems.length}`;
+    while (ids.has(id)) id += "-new";
+    const testingCatalog = {
+      ...inventoryCatalogItems,
+      [selectedCatalogArea]: [
+        ...currentItems,
+        { id, area: selectedCatalogArea, name, unit, sort_order: sortOrder }
+      ]
+    };
+    if (!await persistCatalogChanges(testingCatalog)) return;
+    alert(`Barang "${name}" berhasil ditambahkan ke katalog Testing lokal.`);
+    return;
+  }
+
   const { error } = await sb
     .from("inventory_catalog_items")
     .insert({
@@ -1787,8 +2301,94 @@ async function addCatalogItem() {
   alert(`Barang "${name}" berhasil ditambahkan.`);
 }
 
+function syncActiveBaristaDraftNames(previousItems, updatedItems) {
+  if (selectedCatalogArea !== "barista") return false;
+
+  const updatedNamesById = new Map(
+    updatedItems.map(item => [String(item.id), item.name])
+  );
+  const renamedNames = new Map();
+  for (const item of previousItems) {
+    const updatedName = updatedNamesById.get(String(item.id));
+    if (updatedName && updatedName !== item.name) {
+      renamedNames.set(item.name, updatedName);
+    }
+  }
+  if (!renamedNames.size) return false;
+
+  const date = document.getElementById("date").value || today();
+  const draftKey = `barista:${date}`;
+  let changed = false;
+  let activeDraftAvailable = false;
+  const renameItems = items => {
+    if (!Array.isArray(items)) return { items, changed: false };
+    let itemsChanged = false;
+    const renamedItems = items.map(item => {
+      const name = renamedNames.get(item.name);
+      if (!name) return item;
+      itemsChanged = true;
+      return { ...item, name };
+    });
+    return { items: renamedItems, changed: itemsChanged };
+  };
+
+  const day = db.records.find(record =>
+    record.type === "daily" &&
+    record.date === date &&
+    (record.area || "waiter") === "barista"
+  );
+  if (day && (!day.closingSubmittedAt || isTester())) {
+    activeDraftAvailable = true;
+    const updated = renameItems(day.items);
+    if (updated.changed) {
+      day.items = updated.items;
+      const items = day.items.map(item => ({ ...item }));
+      pendingInventoryDrafts.set(draftKey, {
+        area: "barista",
+        date,
+        record: { ...day, items: items.map(item => ({ ...item })) },
+        items
+      });
+      changed = true;
+    }
+  }
+
+  const pendingDraft = pendingInventoryDrafts.get(draftKey);
+  if (pendingDraft) {
+    activeDraftAvailable = true;
+    const updatedItems = renameItems(pendingDraft.items);
+    const updatedRecordItems = renameItems(pendingDraft.record.items);
+    if (updatedItems.changed || updatedRecordItems.changed) {
+      pendingInventoryDrafts.set(draftKey, {
+        ...pendingDraft,
+        items: updatedItems.items,
+        record: {
+          ...pendingDraft.record,
+          items: updatedRecordItems.items
+        }
+      });
+      changed = true;
+    }
+  }
+
+  if (
+    activeDraftAvailable &&
+    inventoryArea() === "barista" &&
+    document.getElementById("date").value === date
+  ) {
+    const updatedDraft = renameItems(draft);
+    if (updatedDraft.changed) {
+      draft = updatedDraft.items;
+      changed = true;
+    }
+  }
+
+  if (changed) save();
+  return changed;
+}
+
 async function saveAllCatalogItems() {
-  if (!isAdmin()) return alert("Hanya admin yang dapat mengubah katalog barang.");
+  if (!canManageCatalog()) return alert("Kelola Barang hanya tersedia untuk admin atau akun Testing.");
   const rows = [...document.querySelectorAll("#catalogEditor [data-catalog-id]")];
   const catalogItems = inventoryCatalogRows(selectedCatalogArea);
   const items = [];
@@ -1812,6 +2412,20 @@ async function saveAllCatalogItems() {
     return alert("Nama barang dalam satu area tidak boleh duplikat.");
   }
   if (!items.length) return alert("Tidak ada barang yang dapat disimpan di area ini.");
+  if (isTester()) {
+    const testingCatalog = {
+      ...inventoryCatalogItems,
+      [selectedCatalogArea]: items.map(({ updated_by, ...item }) => item)
+    };
+    if (!await persistCatalogChanges(testingCatalog)) return;
+    const draftRenamed = syncActiveBaristaDraftNames(catalogItems, items);
+    alert(
+      `Perubahan katalog ${areaLabels[selectedCatalogArea]} Testing berhasil disimpan lokal.` +
+      (draftRenamed ? "\nNama pada draft Barista aktif ikut diperbarui; History yang sudah disubmit tetap." : "")
+    );
+    return;
+  }
+
   const { error } = await sb
     .from("inventory_catalog_items")
     .upsert(items, { onConflict: "id" });
@@ -1821,14 +2435,29 @@ async function saveAllCatalogItems() {
   }
 
   if (!await persistCatalogChanges()) return;
-  alert(`Semua perubahan katalog ${areaLabels[selectedCatalogArea]} berhasil disimpan.`);
+  const draftRenamed = syncActiveBaristaDraftNames(catalogItems, items);
+  alert(
+    `Semua perubahan katalog ${areaLabels[selectedCatalogArea]} berhasil disimpan.` +
+    (draftRenamed ? "\nNama pada draft Barista aktif ikut diperbarui; History yang sudah disubmit tetap." : "")
+  );
 }
 
 async function deleteCatalogItem(itemId) {
-  if (!isAdmin()) return alert("Hanya admin yang dapat mengubah katalog barang.");
+  if (!canManageCatalog()) return alert("Kelola Barang hanya tersedia untuk admin atau akun Testing.");
   const item = inventoryCatalogRows(selectedCatalogArea).find(entry => entry.id === itemId);
   if (!item) return alert("Barang tidak ditemukan di katalog area ini.");
   if (!(await showAppConfirm(`Hapus "${item.name}" dari katalog ${areaLabels[selectedCatalogArea]}? Data History yang sudah disimpan tidak ikut dihapus.`))) {
+    return;
+  }
+
+  if (isTester()) {
+    const testingCatalog = {
+      ...inventoryCatalogItems,
+      [selectedCatalogArea]: inventoryCatalogRows(selectedCatalogArea)
+        .filter(entry => String(entry.id) !== String(itemId))
+    };
+    if (!await persistCatalogChanges(testingCatalog)) return;
+    alert(`Barang "${item.name}" dihapus dari katalog Testing lokal.`);
     return;
   }
 
@@ -2319,6 +2948,16 @@ async function enterAuthenticatedApp(authUser) {
   }
 
   const loadWarnings = [];
+  recipeSalesByDate = {};
+  if (isTester()) {
+    try {
+      recipeSalesByDate = loadTestingRecipeSales();
+    } catch (error) {
+      console.error("Gagal membaca data penjualan resep Testing:", error);
+      loadWarnings.push("data penjualan resep lokal");
+    }
+  }
+  pendingSalesImport = null;
   if (sbReady) {
     try {
       await loadSharedCatalog();
@@ -2516,6 +3155,8 @@ function logout() {
   }
   pendingSharedRealtimeTables.clear();
   pendingInventoryDrafts.clear();
+  recipeSalesByDate = {};
+  pendingSalesImport = null;
 
   if (sbReady && currentAuthUser) {
     sb.auth.signOut().catch(console.error);
@@ -2582,15 +3223,26 @@ function getRestoredAppPage() {
   if (!currentAuthUser) return "dashboard";
 
   const savedPage = localStorage.getItem(`${CURRENT_PAGE_STORAGE_KEY}:${currentAuthUser.id}`);
-  const availablePages = ["dashboard", "inventory", "requestOrder", "history", "catalog", "users", "schedule", "export"];
+  const availablePages = ["dashboard", "inventory", "requestOrder", "recipes", "salesUpload", "history", "catalog", "users", "schedule", "export"];
   if (!availablePages.includes(savedPage)) return "dashboard";
+  if (savedPage === "recipes" && !isTester()) return "dashboard";
+  if (savedPage === "salesUpload" && !isTester()) return "dashboard";
   if (savedPage === "export" && !hasAdminInventoryAccess()) return "dashboard";
-  if (["users", "catalog"].includes(savedPage) && !isAdmin()) return "dashboard";
+  if (savedPage === "users" && !isAdmin()) return "dashboard";
+  if (savedPage === "catalog" && !canManageCatalog()) return "dashboard";
   if (savedPage === "schedule" && !canViewSchedule()) return "dashboard";
   return savedPage;
 }
 
 function page(pageName, button, skipServerRefresh = false) {
+  if (pageName === "recipes" && !isTester()) {
+    alert("Menu Resep hanya tersedia untuk akun Testing.");
+    return;
+  }
+  if (pageName === "salesUpload" && !isTester()) {
+    alert("Upload Penjualan hanya tersedia untuk akun Testing.");
+    return;
+  }
   if (pageName === "export" && !hasAdminInventoryAccess()) {
     alert("Menu Export Excel hanya tersedia untuk admin atau akun testing.");
     return;
@@ -2599,12 +3251,22 @@ function page(pageName, button, skipServerRefresh = false) {
     alert("Kelola akun hanya tersedia untuk admin.");
     return;
   }
-  if (pageName === "catalog" && !isAdmin()) {
-    alert("Kelola Barang hanya tersedia untuk admin.");
+  if (pageName === "catalog" && !canManageCatalog()) {
+    alert("Kelola Barang hanya tersedia untuk admin atau akun Testing.");
     return;
   }
   if (pageName === "schedule" && !canViewSchedule()) {
     alert("Jadwal shift hanya tersedia untuk akun yang sudah login.");
+    return;
+  }
+
+  if (
+    activePageName === "recipes" &&
+    pageName !== "recipes" &&
+    !resetRecipeSalesForDate(
+      document.getElementById("recipeDate").value || today()
+    )
+  ) {
     return;
   }
 
@@ -2613,7 +3275,7 @@ function page(pageName, button, skipServerRefresh = false) {
     localStorage.setItem(`${CURRENT_PAGE_STORAGE_KEY}:${currentAuthUser.id}`, pageName);
   }
 
-  const pages = ["dashboard", "inventory", "requestOrder", "history", "catalog", "users", "schedule", "export"];
+  const pages = ["dashboard", "inventory", "requestOrder", "recipes", "salesUpload", "history", "catalog", "users", "schedule", "export"];
 
   pages.forEach(name => {
     const section = document.getElementById(name);
@@ -2696,6 +3358,8 @@ function renderPageContent(pageName) {
     if (!isAdmin() && !isTester()) return loadTodayShift();
   }
   if (pageName === "requestOrder") renderRequestOrder();
+  if (pageName === "recipes") return renderRecipeMenu();
+  if (pageName === "salesUpload") return renderSalesUploadPage();
   if (pageName === "history") history();
   if (pageName === "catalog") renderCatalogManager();
   if (pageName === "users") return loadUsers();
@@ -2809,6 +3473,27 @@ function calc(x) {
   );
 }
 
+function baristaClosingVariance(item) {
+  if (item.ending === "" || item.ending === null || item.ending === undefined) {
+    return "";
+  }
+  const actualEnding = Number(item.ending);
+  if (!Number.isFinite(actualEnding)) return "";
+  const expectedEnding =
+    (Number(item.opening) || 0) +
+    (Number(item.in) || 0) -
+    (Number(item.out) || 0);
+  return actualEnding - expectedEnding;
+}
+
+function formatSignedVariance(value) {
+  if (value === "" || value === null || value === undefined) return "";
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount === 0) return "";
+  const formatted = String(amount);
+  return amount > 0 ? `+${formatted}` : formatted;
+}
+
 function updateTokenMovementFromManualStock(item) {
   if (item.ending === "" || item.ending == null) {
     item.in = "";
@@ -2860,11 +3545,12 @@ function renderForm() {
   draft = day.items.map(x => ({ ...x }));
 
   document.getElementById("inventoryTitle").textContent = areaTitle();
+  const formColumns = inventoryColumns().filter(column =>
+    !(shift === "Middle" && ["opening", "ending", "spoiled", "note"].includes(column.key)) &&
+    !(inventoryArea() === "barista" && shift !== "Closing" && ["spoiled", "note"].includes(column.key))
+  );
   document.getElementById("inventoryHeaders").innerHTML =
-    `<tr>${(shift === "Middle"
-      ? inventoryColumns().filter(column => !["opening", "ending"].includes(column.key))
-      : inventoryColumns()
-    ).map(column => `<th class="column-${column.key}">${column.label}</th>`).join("")}</tr>`;
+    `<tr>${formColumns.map(column => `<th class="column-${column.key}">${column.label}</th>`).join("")}</tr>`;
   document.getElementById("submitLabel").textContent = shift || "—";
 
   const barista = inventoryArea() === "barista";
@@ -2880,7 +3566,9 @@ function renderForm() {
   } else {
     formNote.textContent = shift === "Opening"
       ? `Opening mengisi Stock Awal. In dan Out${barista ? "" : ", serta Spoiled"} bisa terus diedit selama operasional.`
-      : `Closing mengisi Stock Akhir. In/Out otomatis menyesuaikan selisih dari Stock Awal${barista ? "" : " setelah Spoiled"} dan tetap bisa diedit.${closingGraceOperationalDate() === date ? " Waktu tambahan Evening Shift tersedia sampai pukul 01.00 WIB." : ""}`;
+      : barista
+        ? `Closing mengisi Stock Akhir dari hasil timbang fisik. Spoiled menampilkan selisih bertanda: Stock Akhir − (Stock Awal + In − Out); Keterangan dapat diisi manual.${closingGraceOperationalDate() === date ? " Waktu tambahan Evening Shift tersedia sampai pukul 01.00 WIB." : ""}`
+        : `Closing mengisi Stock Akhir. In/Out otomatis menyesuaikan selisih dari Stock Awal setelah Spoiled dan tetap bisa diedit.${closingGraceOperationalDate() === date ? " Waktu tambahan Evening Shift tersedia sampai pukul 01.00 WIB." : ""}`;
     formNote.className = "notice";
   }
 
@@ -2895,7 +3583,8 @@ function renderForm() {
 
   document.getElementById("submitInventoryButton").disabled = !shift;
   document.getElementById("copyPreviousButton").disabled = !shift || shift === "Middle";
-  document.getElementById("autoFillButton").disabled = shift !== "Closing";
+  document.getElementById("autoFillButton").disabled =
+    shift !== "Closing" || barista;
 
   draw();
 }
@@ -2919,7 +3608,9 @@ function inventoryColumns(area = inventoryArea()) {
       { key: "opening", label: "Stock Awal" },
       { key: "in", label: "In" },
       { key: "out", label: "Out" },
-      { key: "ending", label: "Stock Akhir" }
+      { key: "ending", label: "Stock Akhir" },
+      { key: "spoiled", label: "Spoiled" },
+      { key: "note", label: "Keterangan" }
     ];
   }
   return [
@@ -2942,9 +3633,10 @@ function draw() {
   const area = inventoryArea();
   const date = document.getElementById("date").value || today();
   const access = inventoryShiftAccess(date);
-  const columns = shift === "Middle"
-    ? inventoryColumns(area).filter(column => !["opening", "ending"].includes(column.key))
-    : inventoryColumns(area);
+  const columns = inventoryColumns(area).filter(column =>
+    !(shift === "Middle" && ["opening", "ending", "spoiled", "note"].includes(column.key)) &&
+    !(area === "barista" && shift !== "Closing" && ["spoiled", "note"].includes(column.key))
+  );
 
   document.querySelector(".inventory-table").className = `inventory-table area-${area}`;
   document.getElementById("rows").innerHTML = draft.map((x, i) => {
@@ -2952,8 +3644,14 @@ function draw() {
       <tr>
         ${columns.map(({ key }) => {
           if (key === "name") {
-            const unit = inventoryUnit(x.name, area);
-            return `<td class="column-${key}">${escapeHTML(x[key] || "")}${unit ? `<span class="inventory-unit">${escapeHTML(unit)}</span>` : ""}${isToken(i) ? '<br><span class="pill">Stok manual · In/Out otomatis</span>' : ""}</td>`;
+            const unit = inventoryUnit(x.name, area) || x.recipeOutUnit || "";
+            const recipeUnitNote = isTester() && area === "barista" && !inventoryUnit(x.name, area) && x.recipeOutUnit
+              ? '<span class="recipe-unit-note">Satuan dari resep</span>'
+              : "";
+            return `<td class="column-${key}">${escapeHTML(x[key] || "")}${unit ? `<span class="inventory-unit">${escapeHTML(unit)}</span>` : ""}${recipeUnitNote}${isToken(i) ? '<br><span class="pill">Stok manual · In/Out otomatis</span>' : ""}</td>`;
+          }
+          if (area === "barista" && shift === "Closing" && key === "spoiled") {
+            return `<td class="column-${key}" aria-label="Selisih stock aktual terhadap teori">${escapeHTML(formatSignedVariance(x.spoiled) || "—")}</td>`;
           }
           const readonly =
             !access.shifts.includes(shift) ||
@@ -2962,7 +3660,8 @@ function draw() {
             (isToken(i) && ["in", "out", "spoiled"].includes(key));
           const numeric = ["opening", "in", "out", "spoiled", "ending"].includes(key);
           const value = numeric && Number(x[key]) === 0 ? "" : x[key] ?? "";
-          return `<td class="column-${key}"><input ${numeric ? 'type="number" inputmode="decimal" min="0" step="any"' : 'type="text"'}
+          const signedVariance = area === "barista" && key === "spoiled";
+          return `<td class="column-${key}"><input ${numeric ? 'type="number" inputmode="decimal" step="any"' : 'type="text"'}${numeric && !signedVariance ? ' min="0"' : ""}
             value="${escapeHTML(value)}" data-index="${i}" data-field="${key}" ${readonly ? "readonly" : ""} ${!access.shifts.includes(shift) ? "disabled" : ""}></td>`;
         }).join("")}
       </tr>
@@ -3058,6 +3757,827 @@ function submitOrderRequest() {
     "Template terbuka di WhatsApp. Pilih grup lalu tekan kirim.";
 }
 
+function loadTestingRecipeSales() {
+  const stored = localStorage.getItem(TEST_RECIPE_SALES_KEY);
+  if (!stored) return {};
+
+  const parsed = JSON.parse(stored);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Format data penjualan resep Testing tidak valid.");
+  }
+  for (const [date, sales] of Object.entries(parsed)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !sales || typeof sales !== "object" || Array.isArray(sales)) {
+      throw new Error("Isi data penjualan resep Testing tidak valid.");
+    }
+    for (const quantity of Object.values(sales)) {
+      if (!Number.isFinite(Number(quantity)) || Number(quantity) < 0) {
+        throw new Error("Jumlah penjualan resep Testing tidak valid.");
+      }
+    }
+  }
+  return parsed;
+}
+
+function saveTestingRecipeSales(salesByDate) {
+  if (!isTester()) {
+    throw new Error("Data penjualan resep hanya dapat disimpan oleh akun Testing.");
+  }
+  localStorage.setItem(TEST_RECIPE_SALES_KEY, JSON.stringify(salesByDate));
+}
+
+function resetRecipeSalesForDate(date) {
+  if (!isTester() || !Object.prototype.hasOwnProperty.call(recipeSalesByDate, date)) {
+    return true;
+  }
+
+  const updatedSales = { ...recipeSalesByDate };
+  delete updatedSales[date];
+  try {
+    saveTestingRecipeSales(updatedSales);
+  } catch (error) {
+    console.error("Gagal mereset jumlah menu Testing:", error);
+    alert("Gagal mereset jumlah menu untuk tanggal ini: " + error.message);
+    return false;
+  }
+
+  recipeSalesByDate = updatedSales;
+  return true;
+}
+
+function normalizeSalesHeader(value) {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function parseSalesQuantity(value, label, rowNumber) {
+  if (value === null || value === undefined || String(value).trim() === "" || String(value).trim() === "-") {
+    return 0;
+  }
+  const quantity = typeof value === "number"
+    ? value
+    : Number(String(value).trim().replace(",", "."));
+  if (!Number.isFinite(quantity) || quantity < 0) {
+    throw new Error(`Nilai ${label} pada baris ${rowNumber} harus berupa angka nol atau lebih.`);
+  }
+  return quantity;
+}
+
+function salesDateFromFileName(fileName) {
+  const match = String(fileName || "").match(/(?:^|[^0-9])(\d{1,2})-(\d{1,2})-(\d{4})(?=[^0-9]|$)/);
+  if (!match) return "";
+  const [, dayText, monthText, yearText] = match;
+  const day = Number(dayText);
+  const month = Number(monthText);
+  const year = Number(yearText);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return "";
+  }
+  return `${yearText}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function isValidRecipeSalesDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day;
+}
+
+function findRecipeBySalesName(itemName) {
+  const name = recipeKey(itemName);
+  return (window.baristaRecipes || []).find(recipe =>
+    recipeKey(recipe.name) === name
+  ) || null;
+}
+
+function setSalesImportStatus(message, type = "notice") {
+  const status = document.getElementById("salesImportStatus");
+  status.textContent = message;
+  status.className = `notice ${type}`;
+}
+
+function renderSalesUploadPage() {
+  if (!isTester()) return;
+  const dateInput = document.getElementById("salesDate");
+  if (!dateInput.value) dateInput.value = today();
+  dateInput.onchange = renderSalesImportPreview;
+  document.getElementById("salesFile").onchange = readSalesImportFile;
+  if (pendingSalesImport) {
+    renderSalesImportPreview();
+  } else {
+    setSalesImportStatus(
+      "Pilih file Excel (.xlsx). Tanggal akan diambil dari nama file jika tersedia dan dapat dikoreksi."
+    );
+  }
+}
+
+async function readSalesImportFile() {
+  if (!isTester()) {
+    return alert("Upload Penjualan hanya tersedia untuk akun Testing.");
+  }
+  const input = document.getElementById("salesFile");
+  const file = input.files?.[0];
+  if (!file) {
+    setSalesImportStatus("Pilih file penjualan Excel terlebih dahulu.", "warn");
+    return;
+  }
+  if (!/\.xlsx$/i.test(file.name)) {
+    setSalesImportStatus("Format file belum didukung. Pilih file .xlsx dari laporan penjualan.", "warn");
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    setSalesImportStatus("Ukuran file melebihi batas 10 MB.", "warn");
+    return;
+  }
+
+  const button = document.getElementById("readSalesFileButton");
+  button.disabled = true;
+  pendingSalesImport = null;
+  document.getElementById("salesPreviewCard").classList.add("hidden");
+  setSalesImportStatus("Membaca file Excel...");
+  try {
+    const detectedDate = salesDateFromFileName(file.name);
+    if (detectedDate) document.getElementById("salesDate").value = detectedDate;
+    if (!document.getElementById("salesDate").value) {
+      document.getElementById("salesDate").value = today();
+    }
+
+    const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
+    let selectedSheet = null;
+    let headerRowIndex = -1;
+    let columnIndexes = null;
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        raw: true,
+        defval: ""
+      });
+      const foundIndex = rows.findIndex(row => {
+        const headers = row.map(normalizeSalesHeader);
+        const item = headers.indexOf("itemname");
+        const sold = headers.indexOf("totalsold");
+        const refunded = headers.indexOf("totalrefunded");
+        if (item < 0 || sold < 0 || refunded < 0) return false;
+        columnIndexes = {
+          item,
+          sku: headers.indexOf("sku"),
+          sold,
+          refunded
+        };
+        return true;
+      });
+      if (foundIndex >= 0) {
+        selectedSheet = { name: sheetName, rows };
+        headerRowIndex = foundIndex;
+        break;
+      }
+    }
+    if (!selectedSheet || !columnIndexes) {
+      throw new Error("Kolom Item Name, Total Sold, dan Total Refunded tidak ditemukan pada sheet Excel.");
+    }
+
+    const rowsByName = new Map();
+    for (let index = headerRowIndex + 1; index < selectedSheet.rows.length; index += 1) {
+      const row = selectedSheet.rows[index];
+      const itemName = String(row[columnIndexes.item] || "").trim();
+      if (!itemName || /^totals?:?$/i.test(itemName)) continue;
+      const rowNumber = index + 1;
+      const totalSold = parseSalesQuantity(row[columnIndexes.sold], "Total Sold", rowNumber);
+      const totalRefunded = parseSalesQuantity(row[columnIndexes.refunded], "Total Refunded", rowNumber);
+      if (totalRefunded > totalSold) {
+        throw new Error(`Total Refunded melebihi Total Sold untuk "${itemName}" pada baris ${rowNumber}.`);
+      }
+      const key = recipeKey(itemName);
+      const existing = rowsByName.get(key) || {
+        itemName,
+        sku: "",
+        totalSold: 0,
+        totalRefunded: 0
+      };
+      existing.totalSold += totalSold;
+      existing.totalRefunded += totalRefunded;
+      if (!existing.sku && columnIndexes.sku >= 0) {
+        existing.sku = String(row[columnIndexes.sku] || "").trim();
+      }
+      rowsByName.set(key, existing);
+    }
+    if (!rowsByName.size) {
+      throw new Error("Tidak ada baris item penjualan yang dapat dibaca.");
+    }
+
+    const rows = [...rowsByName.values()].map(item => {
+      const recipe = findRecipeBySalesName(item.itemName);
+      return {
+        ...item,
+        netSold: item.totalSold - item.totalRefunded,
+        recipeId: recipe?.id || "",
+        recipeName: recipe?.name || ""
+      };
+    });
+    pendingSalesImport = {
+      fileName: file.name,
+      sheetName: selectedSheet.name,
+      rows
+    };
+    renderSalesImportPreview();
+    const unmatchedCount = rows.filter(row => row.netSold > 0 && !row.recipeId).length;
+    setSalesImportStatus(
+      `${file.name} berhasil dibaca dari sheet "${selectedSheet.name}". Tanggal: ${document.getElementById("salesDate").value}${detectedDate ? " (terdeteksi dari nama file)" : " (pilih manual)"}.`,
+      "good"
+    );
+    if (unmatchedCount) {
+      document.getElementById("salesPreviewSummary").textContent +=
+        ` · ${unmatchedCount} item terjual belum memiliki resep yang cocok`;
+    }
+  } catch (error) {
+    console.error("Gagal membaca laporan penjualan:", error);
+    pendingSalesImport = null;
+    document.getElementById("salesPreviewCard").classList.add("hidden");
+    setSalesImportStatus("Gagal membaca laporan penjualan: " + error.message, "warn");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderSalesImportPreview() {
+  if (!isTester() || !pendingSalesImport) return;
+  const date = document.getElementById("salesDate").value;
+  const matchedRows = pendingSalesImport.rows.filter(row =>
+    row.recipeId && row.netSold > 0
+  );
+  const unmatchedRows = pendingSalesImport.rows.filter(row =>
+    !row.recipeId && row.netSold > 0
+  );
+  const totalSold = pendingSalesImport.rows.reduce((sum, row) => sum + row.totalSold, 0);
+  const totalRefunded = pendingSalesImport.rows.reduce((sum, row) => sum + row.totalRefunded, 0);
+  const recipeCounts = {};
+  for (const row of pendingSalesImport.rows) {
+    if (row.recipeId && row.netSold > 0) {
+      recipeCounts[row.recipeId] = (recipeCounts[row.recipeId] || 0) + row.netSold;
+    }
+  }
+  const recipeUsage = calculateRecipeUsageFromSales(recipeCounts);
+  document.getElementById("salesPreviewSummary").textContent =
+    `${pendingSalesImport.rows.length} item · ${matchedRows.length} menu cocok · Total Sold ${totalSold} · Refund ${totalRefunded} · Bersih ${totalSold - totalRefunded}${date ? ` · Tanggal ${date}` : ""}`;
+  document.getElementById("salesPreviewTable").innerHTML = `
+    <table class="sales-import-preview">
+      <thead><tr><th>Nama item</th><th>SKU</th><th>Total Sold</th><th>Refund</th><th>Bersih</th><th>Resep</th></tr></thead>
+      <tbody>${pendingSalesImport.rows.map(row => `
+        <tr>
+          <td>${escapeHTML(row.itemName)}</td>
+          <td>${escapeHTML(row.sku || "—")}</td>
+          <td>${row.totalSold.toLocaleString("id-ID")}</td>
+          <td>${row.totalRefunded.toLocaleString("id-ID")}</td>
+          <td>${row.netSold.toLocaleString("id-ID")}</td>
+          <td class="${row.recipeId ? "sales-matched" : "sales-unmatched"}">${escapeHTML(row.recipeName || (row.netSold > 0 ? "Belum cocok — tidak dihitung" : "Tidak ada penjualan bersih"))}</td>
+        </tr>
+      `).join("")}</tbody>
+    </table>`;
+  const recipeWarnings = [
+    ...[...recipeUsage.unmatched.values()].map(item =>
+      `${item.name}: ${item.amount.toLocaleString("id-ID", { maximumFractionDigits: 3 })} ${item.unit} — belum cocok dengan katalog Barista`
+    ),
+    ...[...recipeUsage.unitIssues.values()].map(item =>
+      `${item.name}: satuan resep ${item.sourceUnit} tidak cocok dengan satuan katalog ${item.targetUnit}`
+    ),
+    ...recipeUsage.incomplete.map(item =>
+      `${item.recipe}: ${item.ingredient} (${item.note})`
+    )
+  ];
+  document.getElementById("salesRecipeCalculation").innerHTML =
+    recipeWarnings.length
+      ? `<div class="notice warn"><strong>Bahan resep yang belum dapat dihitung dan tidak akan masuk ke Out:</strong><ul>${recipeWarnings.map(item => `<li>${escapeHTML(item)}</li>`).join("")}</ul></div>`
+      : `<div class="notice good">Semua bahan dari menu yang cocok dapat dihitung dengan satuan katalog.</div>`;
+  document.getElementById("salesPreviewCard").classList.remove("hidden");
+  document.getElementById("applySalesImportButton").disabled =
+    !isValidRecipeSalesDate(date) ||
+    !matchedRows.length ||
+    !inventoryShiftAccess(date).shifts.includes("Middle");
+}
+
+async function applySalesImportToOut() {
+  if (!isTester()) {
+    return alert("Upload Penjualan hanya tersedia untuk akun Testing.");
+  }
+  if (!pendingSalesImport) {
+    return alert("Baca file Excel terlebih dahulu.");
+  }
+  const date = document.getElementById("salesDate").value;
+  if (!isValidRecipeSalesDate(date)) {
+    return alert("Tanggal operasional tidak valid.");
+  }
+  const recipeCounts = {};
+  for (const row of pendingSalesImport.rows) {
+    if (row.recipeId && row.netSold > 0) {
+      recipeCounts[row.recipeId] = (recipeCounts[row.recipeId] || 0) + row.netSold;
+    }
+  }
+  if (!Object.keys(recipeCounts).length) {
+    return alert("Tidak ada menu dengan resep yang cocok untuk diterapkan.");
+  }
+  if (!inventoryShiftAccess(date).shifts.includes("Middle")) {
+    return alert("Draft Out Barista tidak dapat diubah setelah Closing disubmit.");
+  }
+
+  const unmatchedCount = pendingSalesImport.rows.filter(row =>
+    !row.recipeId && row.netSold > 0
+  ).length;
+  const recipeUsage = calculateRecipeUsageFromSales(recipeCounts);
+  const incompleteCount =
+    recipeUsage.unmatched.size +
+    recipeUsage.unitIssues.size +
+    recipeUsage.incomplete.length;
+  const message =
+    `Terapkan ${Object.keys(recipeCounts).length} menu yang cocok dari ${pendingSalesImport.fileName} ke draft Out Barista tanggal ${date}?\n` +
+    `Penjualan menggunakan Total Sold dikurangi Total Refunded. Angka penjualan tersimpan lokal dan menggantikan angka resep yang sebelumnya digunakan pada tanggal ini; penghitungan ulang tidak menggandakan Out.` +
+    (unmatchedCount ? `\n${unmatchedCount} item tanpa resep akan dilewati.` : "") +
+    (incompleteCount
+      ? `\n${incompleteCount} bahan atau takaran belum dapat dihitung dan akan dilewati (lihat daftar di preview).`
+      : "");
+  if (!(await showAppConfirm(message))) return;
+
+  const updatedSales = { ...recipeSalesByDate, [date]: recipeCounts };
+  try {
+    saveTestingRecipeSales(updatedSales);
+  } catch (error) {
+    console.error("Gagal menyimpan data penjualan resep Testing:", error);
+    setSalesImportStatus("Gagal menyimpan data lokal: " + error.message, "warn");
+    return;
+  }
+  recipeSalesByDate = updatedSales;
+  document.getElementById("recipeDate").value = date;
+  const applied = await applyRecipeUsageToOut(true);
+  if (!applied) {
+    setSalesImportStatus(
+      "Jumlah penjualan disimpan lokal, tetapi pemakaian belum diterapkan ke Out. Periksa akses shift dan bahan resep yang dapat dihitung.",
+      "warn"
+    );
+    return;
+  }
+
+  setSalesImportStatus(
+    `Berhasil: pemakaian dari ${pendingSalesImport.fileName} diterapkan ke draft Out Barista tanggal ${date}. Data hanya di browser Testing; belum disubmit.`,
+    "good"
+  );
+  document.getElementById("date").value = date;
+  document.getElementById("shift").value = "Middle";
+  selectedArea = "barista";
+  updateRoleUI();
+  page("inventory");
+  return true;
+}
+
+function recipeKey(value) {
+  return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function findBaristaRecipeInventoryItem(ingredientName) {
+  const aliases = {
+    "air mineral": "AIR MINERAL",
+    "avocado": "ALPUKAT",
+    "butterscotch syrup": "BUTERSCOTT SYRUP",
+    "es krim coklat": "CHOCOLATE ICE CREAM",
+    "es krim vanilla": "VANILLA ICE CREAM",
+    "evaporasi": "EVAPORATED",
+    "ice cream chocolate": "CHOCOLATE ICE CREAM",
+    "manggo": "MANGGA",
+    "mineral water": "AIR MINERAL",
+    "monalisa": "MONALISA WHIP CREAM",
+    "paper filter": "V60 PAPER FILTER 01",
+    "red velvet": "REDVELVET POWDER",
+    "sunkist slice": "SUNKIST",
+    "sunkist slice (garnish)": "SUNKIST",
+    "sunkist slce": "SUNKIST",
+    "uht": "UHT FULL CREAM",
+    "uht (shake)": "UHT FULL CREAM",
+    "vanilla ice cream (topping)": "VANILLA ICE CREAM",
+    "watermelon": "BUAH SEMANGKA",
+    "melon": "BUAH MELON",
+    "skm": "CONDENSEND ( SKM )",
+    "strawberry": "FRESH STRAWBERRY",
+    "buah strawberry (memarkan)": "FRESH STRAWBERRY"
+  };
+  const key = recipeKey(ingredientName);
+  const exactName = aliases[key] || ingredientName;
+  return inventoryCatalogRows("barista").find(item =>
+    recipeKey(item.name) === recipeKey(exactName)
+  ) || null;
+}
+
+function normalizeRecipeUnit(unit) {
+  const value = recipeKey(unit).replace(/\./g, "");
+  const aliases = {
+    g: "g",
+    gr: "g",
+    gram: "g",
+    grams: "g",
+    kg: "kg",
+    kilogram: "kg",
+    kilograms: "kg",
+    l: "l",
+    liter: "l",
+    litre: "l",
+    liters: "l",
+    litres: "l",
+    ml: "ml",
+    milliliter: "ml",
+    milliliters: "ml",
+    millilitre: "ml",
+    millilitres: "ml",
+    pc: "pcs",
+    pcs: "pcs",
+    piece: "pcs",
+    pieces: "pcs"
+  };
+  return aliases[value] || value;
+}
+
+function convertRecipeQuantity(amount, sourceUnit, targetUnit) {
+  const source = normalizeRecipeUnit(sourceUnit);
+  const target = normalizeRecipeUnit(targetUnit);
+  if (source === target) return amount;
+
+  const conversions = {
+    g: { family: "weight", factor: 1 },
+    kg: { family: "weight", factor: 1000 },
+    ml: { family: "volume", factor: 1 },
+    l: { family: "volume", factor: 1000 }
+  };
+  const sourceConversion = conversions[source];
+  const targetConversion = conversions[target];
+  if (
+    !sourceConversion ||
+    !targetConversion ||
+    sourceConversion.family !== targetConversion.family
+  ) {
+    return null;
+  }
+  return amount * sourceConversion.factor / targetConversion.factor;
+}
+
+function getRecipeSalesForDate(date) {
+  return recipeSalesByDate[date] || {};
+}
+
+function hasAppliedRecipeOut(date) {
+  const day = db.records.find(record =>
+    record.type === "daily" &&
+    record.date === date &&
+    record.area === "barista"
+  );
+  return Object.values(day?.recipeOutApplied || {}).some(value =>
+    Number(value) > 0
+  );
+}
+
+function recipeAdjustedOutValue(currentOut, previousRecipeOut, nextRecipeOut) {
+  const current = Number(currentOut) || 0;
+  const previous = Number(previousRecipeOut) || 0;
+  return Math.max(0, current - previous) + (Number(nextRecipeOut) || 0);
+}
+
+function calculateRecipeUsage(date) {
+  return calculateRecipeUsageFromSales(getRecipeSalesForDate(date));
+}
+
+function calculateRecipeUsageFromSales(sales) {
+  const totals = new Map();
+  const unmatched = new Map();
+  const incomplete = [];
+  const unitIssues = new Map();
+
+  for (const recipe of window.baristaRecipes || []) {
+    const quantitySold = Number(sales[recipe.id]) || 0;
+    if (quantitySold <= 0) continue;
+
+    for (const [ingredientName, amount, unit, sourceNote] of recipe.ingredients) {
+      if (!Number.isFinite(amount) || !unit) {
+        incomplete.push({
+          recipe: recipe.name,
+          quantitySold,
+          ingredient: ingredientName,
+          note: `${Number.isFinite(amount) ? `${amount} ` : ""}${sourceNote || "Takaran atau satuan tidak tercantum."}`
+        });
+        continue;
+      }
+
+      const totalAmount = amount * quantitySold;
+      const inventoryItem = findBaristaRecipeInventoryItem(ingredientName);
+      if (!inventoryItem) {
+        const key = `${recipeKey(ingredientName)}|${normalizeRecipeUnit(unit)}`;
+        const entry = unmatched.get(key) || {
+          name: ingredientName,
+          amount: 0,
+          unit: normalizeRecipeUnit(unit)
+        };
+        entry.amount += totalAmount;
+        unmatched.set(key, entry);
+        continue;
+      }
+
+      if (unitIssues.has(inventoryItem.name)) continue;
+      const existing = totals.get(inventoryItem.name);
+      const catalogUnit = String(inventoryItem.unit || "").trim();
+      const targetUnit = catalogUnit || existing?.unit || normalizeRecipeUnit(unit);
+      const convertedAmount = convertRecipeQuantity(totalAmount, unit, targetUnit);
+      if (convertedAmount === null) {
+        totals.delete(inventoryItem.name);
+        unitIssues.set(inventoryItem.name, {
+          name: inventoryItem.name,
+          sourceUnit: normalizeRecipeUnit(unit),
+          targetUnit: normalizeRecipeUnit(targetUnit)
+        });
+        continue;
+      }
+
+      totals.set(inventoryItem.name, {
+        name: inventoryItem.name,
+        amount: (existing?.amount || 0) + convertedAmount,
+        unit: targetUnit
+      });
+    }
+  }
+
+  return { totals, unmatched, incomplete, unitIssues };
+}
+
+function renderRecipeMenu() {
+  if (!isTester()) return;
+
+  const dateInput = document.getElementById("recipeDate");
+  const categorySelect = document.getElementById("recipeCategory");
+  const categories = [...new Set((window.baristaRecipes || []).map(recipe => recipe.category))];
+  categorySelect.innerHTML =
+    `<option value="">Semua kategori</option>` +
+    categories.map(category =>
+      `<option value="${escapeHTML(category)}">${escapeHTML(category)}</option>`
+    ).join("");
+
+  if (!dateInput.value) dateInput.value = today();
+  dateInput.onchange = renderRecipeList;
+  categorySelect.onchange = renderRecipeList;
+  document.getElementById("recipeSearch").oninput = renderRecipeList;
+  renderRecipeList();
+}
+
+function renderRecipeList() {
+  if (!isTester()) return;
+  const date = document.getElementById("recipeDate").value || today();
+  const category = document.getElementById("recipeCategory").value;
+  const search = recipeKey(document.getElementById("recipeSearch").value);
+  const sales = getRecipeSalesForDate(date);
+  const recipes = (window.baristaRecipes || []).filter(recipe =>
+    (!category || recipe.category === category) &&
+    (!search || recipeKey(recipe.name).includes(search))
+  );
+
+  document.getElementById("recipeList").innerHTML = `
+    <table class="recipe-table">
+      <thead><tr><th>Menu</th><th>Takaran resep per menu</th><th>Terjual</th></tr></thead>
+      <tbody>${recipes.map(recipe => `
+        <tr>
+          <td><strong>${escapeHTML(recipe.name)}</strong><span class="recipe-unit-note">${escapeHTML(recipe.category)}</span></td>
+          <td class="recipe-ingredients">${recipe.ingredients.map(([name, amount, unit, note]) =>
+            `${escapeHTML(name)}: ${Number.isFinite(amount) && unit
+              ? `${amount} ${escapeHTML(unit)}`
+              : `<span class="pill">${Number.isFinite(amount) ? `${amount} ` : ""}${escapeHTML(note || "Takaran belum lengkap")}</span>`}`
+          ).join("<br>")}</td>
+          <td>
+            <span class="recipe-sold-label">Terjual</span>
+            <div class="recipe-quantity-control" role="group" aria-label="Jumlah ${escapeHTML(recipe.name)} terjual">
+              <button type="button" class="secondary" data-recipe-action="decrease"
+                data-recipe-id="${escapeHTML(recipe.id)}"
+                aria-label="Kurangi ${escapeHTML(recipe.name)} terjual"
+                ${Number(sales[recipe.id]) > 0 ? "" : "disabled"}>&minus;</button>
+              <output class="recipe-quantity" data-recipe-id="${escapeHTML(recipe.id)}"
+                data-recipe-quantity="${escapeHTML(recipe.id)}"
+                aria-live="polite">${escapeHTML(sales[recipe.id] || 0)}</output>
+              <button type="button" data-recipe-action="increase"
+                data-recipe-id="${escapeHTML(recipe.id)}"
+                aria-label="Tambah ${escapeHTML(recipe.name)} terjual">+</button>
+            </div>
+          </td>
+        </tr>
+      `).join("")}</tbody>
+    </table>`;
+
+  document.querySelectorAll("#recipeList button[data-recipe-action]").forEach(button => {
+    button.addEventListener("click", () => {
+      const current = Number(
+        getRecipeSalesForDate(date)[button.dataset.recipeId]
+      ) || 0;
+      const delta = button.dataset.recipeAction === "increase" ? 1 : -1;
+      updateRecipeSaleQuantity(button.dataset.recipeId, Math.max(0, current + delta));
+    });
+  });
+  renderRecipeSummary();
+}
+
+function updateRecipeSaleQuantity(recipeId, quantity) {
+  const date = document.getElementById("recipeDate").value || today();
+  const sales = { ...getRecipeSalesForDate(date) };
+  if (quantity === 0) {
+    delete sales[recipeId];
+  } else {
+    sales[recipeId] = quantity;
+  }
+  const updatedSales = { ...recipeSalesByDate, [date]: sales };
+  try {
+    saveTestingRecipeSales(updatedSales);
+  } catch (error) {
+    console.error("Gagal menyimpan jumlah menu Testing:", error);
+    document.getElementById("recipeSummaryStatus").textContent =
+      "Gagal menyimpan jumlah lokal: " + error.message;
+    return;
+  }
+  recipeSalesByDate = updatedSales;
+  const controls = [...document.querySelectorAll("#recipeList [data-recipe-id]")]
+    .filter(element => element.dataset.recipeId === recipeId);
+  const quantityOutput = controls.find(element =>
+    element.hasAttribute("data-recipe-quantity")
+  );
+  if (quantityOutput) quantityOutput.textContent = String(quantity);
+  const decreaseButton = controls.find(element =>
+    element.dataset.recipeAction === "decrease"
+  );
+  if (decreaseButton) decreaseButton.disabled = quantity === 0;
+  renderRecipeSummary();
+}
+
+function incrementAllRecipeSales() {
+  if (!isTester()) {
+    alert("Simulasi resep hanya tersedia untuk akun Testing.");
+    return false;
+  }
+
+  const recipes = window.baristaRecipes || [];
+  if (!recipes.length) {
+    document.getElementById("recipeSummaryStatus").textContent =
+      "Tidak ada menu resep untuk ditambahkan.";
+    return false;
+  }
+
+  const date = document.getElementById("recipeDate").value || today();
+  const sales = { ...getRecipeSalesForDate(date) };
+  for (const recipe of recipes) {
+    sales[recipe.id] = Math.max(0, Number(sales[recipe.id]) || 0) + 1;
+  }
+
+  const updatedSales = { ...recipeSalesByDate, [date]: sales };
+  try {
+    saveTestingRecipeSales(updatedSales);
+  } catch (error) {
+    console.error("Gagal menambahkan jumlah semua menu Testing:", error);
+    document.getElementById("recipeSummaryStatus").textContent =
+      "Gagal menyimpan jumlah lokal: " + error.message;
+    return false;
+  }
+
+  recipeSalesByDate = updatedSales;
+  renderRecipeList();
+  renderRecipeSummary(
+    `Jumlah terjual ditambah 1 untuk semua ${recipes.length} menu pada ${date}.`
+  );
+  return true;
+}
+
+function renderRecipeSummary(statusMessage = "") {
+  if (!isTester()) return;
+  const date = document.getElementById("recipeDate").value || today();
+  const sales = getRecipeSalesForDate(date);
+  const soldRecipes = (window.baristaRecipes || []).filter(recipe =>
+    Number(sales[recipe.id]) > 0
+  );
+  const saleCount = soldRecipes.reduce((sum, recipe) =>
+    sum + Number(sales[recipe.id]), 0
+  );
+  const result = calculateRecipeUsage(date);
+  const totals = [...result.totals.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const issuesExist =
+    result.unmatched.size > 0 ||
+    result.incomplete.length > 0 ||
+    result.unitIssues.size > 0;
+
+  document.getElementById("recipeSummaryStatus").textContent =
+    statusMessage ||
+    (saleCount
+      ? `${soldRecipes.length} menu · ${saleCount} porsi · hasil hanya perkiraan dari takaran PDF`
+      : "Masukkan jumlah menu untuk menghitung bahan.");
+  document.getElementById("applyRecipeOutButton").disabled =
+    (totals.length === 0 && !hasAppliedRecipeOut(date));
+
+  const cards = [];
+  cards.push(`
+    <div class="card">
+      <h4>Bahan yang cocok ke katalog Barista</h4>
+      ${totals.length
+        ? `<ul>${totals.map(item =>
+          `<li>${escapeHTML(item.name)}: ${item.amount.toLocaleString("id-ID", { maximumFractionDigits: 3 })} ${escapeHTML(item.unit)}</li>`
+        ).join("")}</ul>`
+        : '<p class="muted">Belum ada bahan yang dapat dipetakan.</p>'}
+    </div>`);
+
+  if (issuesExist) {
+    const issueItems = [
+      ...[...result.unmatched.values()].map(item =>
+        `Belum cocok dengan katalog: ${item.name} (${item.amount.toLocaleString("id-ID", { maximumFractionDigits: 3 })} ${item.unit})`
+      ),
+      ...[...result.unitIssues.values()].map(item =>
+        `Satuan ${item.name} tidak cocok: resep ${item.sourceUnit}, katalog ${item.targetUnit}`
+      ),
+      ...result.incomplete.map(item =>
+        `${item.recipe} × ${item.quantitySold}: ${item.ingredient} (${item.note})`
+      )
+    ];
+    cards.push(`
+      <div class="card">
+        <h4>Perlu ditinjau</h4>
+        <ul>${issueItems.map(item => `<li>${escapeHTML(item)}</li>`).join("")}</ul>
+      </div>`);
+  }
+
+  document.getElementById("recipeSummary").innerHTML = cards.join("");
+}
+
+async function applyRecipeUsageToOut(warningsConfirmed = false) {
+  if (!isTester()) {
+    alert("Simulasi resep hanya tersedia untuk akun Testing.");
+    return false;
+  }
+
+  const date = document.getElementById("recipeDate").value || today();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    alert("Tanggal simulasi tidak valid.");
+    return false;
+  }
+  if (!inventoryShiftAccess(date).shifts.includes("Middle")) {
+    alert("Draft Out Barista tidak dapat diubah setelah Closing disubmit.");
+    return false;
+  }
+
+  const result = calculateRecipeUsage(date);
+  const previousApplied = hasAppliedRecipeOut(date);
+  if (result.totals.size === 0 && !previousApplied) {
+    alert("Belum ada bahan yang dapat diterapkan ke Out. Periksa jumlah menu dan bahan yang cocok dengan katalog.");
+    return false;
+  }
+
+  const issueCount =
+    result.unmatched.size +
+    result.unitIssues.size +
+    result.incomplete.length;
+  if (issueCount && !warningsConfirmed && !(await showAppConfirm(
+    `${issueCount} bahan atau takaran belum dapat dihitung dengan aman. Bahan yang cocok saja akan diterapkan ke draft Out Barista. Lanjutkan?`
+  ))) {
+    return false;
+  }
+
+  selectedArea = "barista";
+  updateRoleUI();
+  document.getElementById("date").value = date;
+  document.getElementById("shift").value = "Middle";
+  renderForm();
+  const day = ensureDaily(date);
+  const oldApplied = day.recipeOutApplied || {};
+  const totalByName = result.totals;
+  const draftByName = new Map(draft.map(item => [item.name, item]));
+
+  for (const name of totalByName.keys()) {
+    if (!draftByName.has(name)) {
+      alert(`Barang "${name}" tidak ditemukan pada draft Barista. Muat ulang katalog lalu coba lagi.`);
+      return false;
+    }
+  }
+
+  const newApplied = {};
+  draft = draft.map(item => {
+    const previousAmount = Number(oldApplied[item.name]) || 0;
+    const recipeTotal = totalByName.get(item.name);
+    const newAmount = recipeTotal?.amount || 0;
+    item.out = recipeAdjustedOutValue(item.out, previousAmount, newAmount);
+    item.recipeOutUnit = newAmount > 0 ? recipeTotal.unit : "";
+    if (newAmount > 0) newApplied[item.name] = newAmount;
+    return item;
+  });
+
+  day.items = draft.map(item => ({ ...item }));
+  day.recipeOutApplied = newApplied;
+  save();
+  rememberInventoryDraft();
+  draw();
+
+  renderRecipeSummary(
+    "Kontribusi resep diperbarui pada draft Out Barista Testing. Nilai sebelumnya tidak digandakan; data belum disubmit."
+  );
+  return true;
+}
+
 /* =====================================================
    EDIT DATA
 ===================================================== */
@@ -3078,7 +4598,10 @@ function edit(i, field, value) {
     value === "" ? "" : Number(value);
 
   if (field === "ending" && activeShift === "Closing") {
-    if (isToken(i)) {
+    if (inventoryArea() === "barista") {
+      if (isToken(i)) updateTokenMovementFromManualStock(draft[i]);
+      draft[i].spoiled = baristaClosingVariance(draft[i]);
+    } else if (isToken(i)) {
       updateTokenMovementFromManualStock(draft[i]);
     } else if (value !== "") {
       const movement = Number(value) - (Number(draft[i].opening) || 0) +
@@ -3086,11 +4609,19 @@ function edit(i, field, value) {
       draft[i].in = Math.max(0, movement);
       draft[i].out = Math.max(0, -movement);
     }
-    day.items[i].in = draft[i].in;
-    day.items[i].out = draft[i].out;
+    if (inventoryArea() !== "barista") {
+      day.items[i].in = draft[i].in;
+      day.items[i].out = draft[i].out;
+    }
+  } else if (
+    inventoryArea() === "barista" &&
+    activeShift === "Closing" &&
+    ["in", "out"].includes(field)
+  ) {
+    draft[i].spoiled = baristaClosingVariance(draft[i]);
   }
 
-  day.items[i][field] = draft[i][field];
+  day.items[i] = { ...draft[i] };
 
   save();
   rememberInventoryDraft();
@@ -3116,6 +4647,9 @@ function autoFill() {
 
   if (shift !== "Closing") {
     return alert("Auto Fill Stock Akhir hanya tersedia di Closing.");
+  }
+  if (inventoryArea() === "barista") {
+    return alert("Stock Akhir Barista harus diisi dari hasil timbang fisik.");
   }
 
   const date = document.getElementById("date").value;
@@ -4100,7 +5634,12 @@ function history() {
             <tbody>${(Array.isArray(shift.items) ? shift.items : []).map(item => `
               <tr>${columns.map(column => {
                 const value = item[column.key];
-                return `<td>${value === "" || value === null || value === undefined ? "—" : escapeHTML(value)}</td>`;
+                const displayValue = area === "barista" &&
+                  shift.label === "Closing" &&
+                  column.key === "spoiled"
+                  ? formatSignedVariance(value)
+                  : value;
+                return `<td>${displayValue === "" || displayValue === null || displayValue === undefined ? "—" : escapeHTML(displayValue)}</td>`;
               }).join("")}</tr>
             `).join("")}</tbody>
           </table>
@@ -4433,7 +5972,7 @@ function exportDepartmentExcel(area, records, from, to) {
   const inventoryHeaders = kitchen
     ? ["NO", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "SPOILED", "KETERANGAN", "STOCK AKHIR", "ORDER"]
     : barista
-      ? ["NO", "TANGGAL", "SHIFT", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR"]
+      ? ["NO", "TANGGAL", "SHIFT", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR", "SPOILED", "KETERANGAN"]
       : ["NO", "TANGGAL", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR"];
   const headers = [
     ...inventoryHeaders,
@@ -4477,7 +6016,7 @@ function exportDepartmentExcel(area, records, from, to) {
       const inventoryRow = kitchen
         ? [index + 1, item.name, inventoryUnit(item.name, area), item.opening ?? "", item.in ?? "", item.out ?? "", item.spoiled ?? "", item.note || "", item.ending ?? "", item.order || ""]
         : barista
-          ? [index + 1, day.date, shift, item.name, inventoryUnit(item.name, area), item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? ""]
+          ? [index + 1, day.date, shift, item.name, inventoryUnit(item.name, area), item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? "", item.spoiled ?? "", item.note || ""]
           : [index + 1, day.date, item.name, inventoryUnit(item.name, area), item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? ""];
       rows.push([
         ...inventoryRow,
