@@ -1,7 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
-import { formatSignedVariance } from "../domain/inventory.js";
+import {
+  formatSignedVariance,
+  inventoryExportColumnDescriptors,
+  normalizeInventoryColumnLayout
+} from "../domain/inventory.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -305,20 +309,6 @@ function normalizeExportCatalog(items) {
 }
 
 async function loadExportCatalog() {
-  if (props.isTester) {
-    const saved = localStorage.getItem("diw_v02_testing_catalog");
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Data katalog lokal Testing tidak valid.");
-      }
-      if (Array.isArray(parsed[area.value])) return normalizeExportCatalog(parsed[area.value]);
-    }
-    return normalizeExportCatalog(
-      (window.inventoryCatalog?.[area.value] || []).map(name => ({ name, unit: "" }))
-    );
-  }
-
   if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
   const { data, error } = await supabase
     .from("inventory_catalog_items")
@@ -327,9 +317,19 @@ async function loadExportCatalog() {
     .order("sort_order", { ascending: true })
     .order("name", { ascending: true });
   if (error) throw error;
-  return normalizeExportCatalog(data?.length
-    ? data
-    : (window.inventoryCatalog?.[area.value] || []).map(name => ({ name, unit: "" })));
+  return normalizeExportCatalog(data);
+}
+
+async function loadInventoryColumnLayout() {
+  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  const { data, error } = await supabase
+    .from("inventory_area_columns")
+    .select("columns")
+    .eq("area", area.value)
+    .maybeSingle();
+  if (error) throw error;
+  const savedColumns = data?.columns || [];
+  return normalizeInventoryColumnLayout(area.value, savedColumns);
 }
 
 function getLocalExportRecords(from, to) {
@@ -431,6 +431,9 @@ async function getProductionExportRecords(from, to) {
       for (const field of ["in", "out", "spoiled", "note"]) {
         if (Object.prototype.hasOwnProperty.call(item, field)) target[field] = item[field];
       }
+      for (const [field, value] of Object.entries(item)) {
+        if (/^custom_[0-9a-f-]{36}$/i.test(field)) target[field] = value;
+      }
     }
   }
 
@@ -510,31 +513,40 @@ function addExportSection(sheet, title, headers, items, createRow, options = {})
   sheet.addRow([]);
 }
 
-function buildHistoryWorkbook(records, catalog, ExcelJS) {
+function historyExportCellValue(column, item, day, shift, index, catalogByName, openingMissing) {
+  if (column.key === "row_number") return index + 1;
+  if (column.key === "date") return day.date;
+  if (column.key === "shift") return shift;
+  if (column.key === "unit") return catalogByName.get(item.name)?.unit || item.unit || "";
+  if (column.key === "opening_by") return day.openingBy ? displayName(day.openingBy) : "";
+  if (column.key === "closing_by") return day.closingBy ? displayName(day.closingBy) : "";
+  if (column.key === "opening_time") return formatExportTimestamp(day.openingSubmittedAt);
+  if (column.key === "closing_time") return formatExportTimestamp(day.closingSubmittedAt);
+  if (column.key === "opening_status") return openingMissing ? "OPENING BELUM DIISI" : "LENGKAP";
+  if (column.key === "closing_status") return day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING";
+  if (column.key === "note" || column.key === "order") return item[column.key] || "";
+  return formatExportValue(item[column.key]);
+}
+
+function buildHistoryWorkbook(records, catalog, columnLayout, ExcelJS) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Daily Inventory";
   workbook.created = new Date();
   const catalogByName = new Map(catalog.map(item => [item.name, item]));
+  const descriptors = inventoryExportColumnDescriptors(area.value, areaLabel.value, columnLayout);
+  const headers = descriptors.map(column => column.label);
 
   if (area.value === "waiter") {
-    const headers = [
-      "Nama Barang", "Satuan", "Stock Awal", "In", "Out", "Spoiled",
-      "Stock Akhir", "Keterangan", "Waiter Opening", "Waiter Closing",
-      "Waktu Opening", "Waktu Closing", "Status Opening", "Status Closing"
-    ];
     const sheet = workbook.addWorksheet("Daily Inventory");
-    sheet.columns = [
-      { width: 23 }, { width: 14 }, { width: 14 }, { width: 10 }, { width: 10 },
-      { width: 12 }, { width: 14 }, { width: 25 }, { width: 18 }, { width: 18 },
-      { width: 23 }, { width: 23 }, { width: 23 }, { width: 23 }
-    ];
+    sheet.columns = descriptors.map(column => ({ width: column.width }));
     for (const day of records) {
       const items = day.items?.length
         ? day.items
         : day.closingItems || day.openingItems || day.dailyItems || [];
       const openingMissing = !day.openingSubmittedAt;
-      const rows = items.map(item => ({
+      const rows = items.map((item, index) => ({
         item,
+        index,
         openingMissing,
         day
       }));
@@ -543,47 +555,27 @@ function buildHistoryWorkbook(records, catalog, ExcelJS) {
       styleExportTitle(titleRow, headers.length);
       const headerRow = sheet.addRow(headers);
       styleExportHeader(headerRow, headers.length);
-      for (const { item } of rows) {
-        const row = sheet.addRow([
-          item.name,
-          catalogByName.get(item.name)?.unit || item.unit || "",
-          formatExportValue(item.opening),
-          formatExportValue(item.in),
-          formatExportValue(item.out),
-          formatExportValue(item.spoiled),
-          formatExportValue(item.ending),
-          item.note || "",
-          day.openingBy ? displayName(day.openingBy) : "",
-          day.closingBy ? displayName(day.closingBy) : "",
-          formatExportTimestamp(day.openingSubmittedAt),
-          formatExportTimestamp(day.closingSubmittedAt),
-          openingMissing ? "OPENING BELUM DIISI" : "LENGKAP",
-          day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING"
-        ]);
-        styleExportData(row, headers.length, 1, openingMissing ? 13 : null, !day.closingSubmittedAt);
+      for (const { item, index } of rows) {
+        const row = sheet.addRow(descriptors.map(column =>
+          historyExportCellValue(column, item, day, "", index, catalogByName, openingMissing)
+        ));
+        const nameColumn = descriptors.findIndex(column => column.key === "name") + 1;
+        const openingStatusColumn = descriptors.findIndex(column => column.key === "opening_status") + 1;
+        styleExportData(
+          row,
+          headers.length,
+          nameColumn,
+          openingMissing ? openingStatusColumn : null,
+          !day.closingSubmittedAt
+        );
       }
       sheet.addRow([]);
       sheet.addRow([]);
     }
   } else {
-    const kitchen = area.value === "kitchen";
     const barista = area.value === "barista";
-    const inventoryHeaders = kitchen
-      ? ["NO", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "SPOILED", "KETERANGAN", "STOCK AKHIR", "ORDER"]
-      : barista
-        ? ["NO", "TANGGAL", "SHIFT", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR", "SPOILED", "KETERANGAN"]
-        : ["NO", "TANGGAL", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR"];
-    const headers = [
-      ...inventoryHeaders,
-      `${areaLabel.value} Opening`, `${areaLabel.value} Closing`,
-      "Waktu Opening", "Waktu Closing", "Status Opening", "Status Closing"
-    ];
     const sheet = workbook.addWorksheet(areaLabel.value);
-    sheet.columns = headers.map((header, index) => ({
-      width: header.includes("Waktu") ? 23 :
-        header.includes(" Opening") || header.includes(" Closing") || header.startsWith("Status ") ? 22 :
-          index === 1 && kitchen ? 34 : 19
-    }));
+    sheet.columns = descriptors.map(column => ({ width: column.width }));
     const exportRecords = barista
       ? records.flatMap(day => {
           const shifts = [];
@@ -608,21 +600,18 @@ function buildHistoryWorkbook(records, catalog, ExcelJS) {
       const headerRow = sheet.addRow(headers);
       styleExportHeader(headerRow, headers.length);
       for (const [index, item] of (items || []).entries()) {
-        const inventoryRow = kitchen
-          ? [index + 1, item.name, catalogByName.get(item.name)?.unit || item.unit || "", item.opening ?? "", item.in ?? "", item.out ?? "", item.spoiled ?? "", item.note || "", item.ending ?? "", item.order || ""]
-          : barista
-            ? [index + 1, day.date, shift, item.name, catalogByName.get(item.name)?.unit || item.unit || "", item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? "", item.spoiled ?? "", item.note || ""]
-            : [index + 1, day.date, item.name, catalogByName.get(item.name)?.unit || item.unit || "", item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? ""];
-        const row = sheet.addRow([
-          ...inventoryRow,
-          day.openingBy ? displayName(day.openingBy) : "",
-          day.closingBy ? displayName(day.closingBy) : "",
-          formatExportTimestamp(day.openingSubmittedAt),
-          formatExportTimestamp(day.closingSubmittedAt),
-          day.openingSubmittedAt ? "LENGKAP" : "OPENING BELUM DIISI",
-          day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING"
-        ]);
-        styleExportData(row, headers.length, kitchen ? 2 : barista ? 4 : 3, null, !day.closingSubmittedAt);
+        const row = sheet.addRow(descriptors.map(column =>
+          historyExportCellValue(column, item, day, shift, index, catalogByName, !day.openingSubmittedAt)
+        ));
+        const nameColumn = descriptors.findIndex(column => column.key === "name") + 1;
+        const openingStatusColumn = descriptors.findIndex(column => column.key === "opening_status") + 1;
+        styleExportData(
+          row,
+          headers.length,
+          nameColumn,
+          !day.openingSubmittedAt ? openingStatusColumn : null,
+          !day.closingSubmittedAt
+        );
       }
       sheet.addRow([]);
     }
@@ -647,8 +636,9 @@ async function exportCurrentWeek() {
   const to = addDays(week.monday, 5);
   exporting.value = true;
   try {
-    const [catalog, reportRecords] = await Promise.all([
+    const [catalog, columnLayout, reportRecords] = await Promise.all([
       loadExportCatalog(),
+      loadInventoryColumnLayout(),
       props.isTester
         ? Promise.resolve(getLocalExportRecords(from, to))
         : getProductionExportRecords(from, to)
@@ -662,7 +652,7 @@ async function exportCurrentWeek() {
     if (!filtered.length) throw new Error("Tidak ada data pada minggu yang dipilih.");
 
     const ExcelJS = (await import("exceljs")).default;
-    const workbook = buildHistoryWorkbook(filtered, catalog, ExcelJS);
+    const workbook = buildHistoryWorkbook(filtered, catalog, columnLayout, ExcelJS);
     const buffer = await workbook.xlsx.writeBuffer();
     const blob = new Blob([buffer], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -684,9 +674,10 @@ async function exportCurrentWeek() {
 }
 
 function onSharedDataUpdated(event) {
+  const table = event.detail?.table;
   if (
-    !props.isTester &&
-    ["inventory_sessions", "inventory_daily_movements"].includes(event.detail?.table)
+    (!props.isTester && ["inventory_sessions", "inventory_daily_movements"].includes(table)) ||
+    ["inventory_catalog_items", "inventory_area_columns"].includes(table)
   ) {
     void loadHistory();
   }

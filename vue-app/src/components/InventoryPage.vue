@@ -9,9 +9,12 @@ import {
   getInventoryShiftAccess,
   inventoryColumns,
   jakartaMinuteOfDay,
+  normalizeInventoryColumnLayout,
+  orderInventoryColumns,
   previousISODate,
   todayJakarta
 } from "../domain/inventory.js";
+import { recipeOutIsLocked } from "../domain/recipes.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -33,6 +36,11 @@ const selectedShift = ref("Opening");
 const catalog = ref([]);
 const items = ref([]);
 const previousItems = ref([]);
+const columnLayout = ref([]);
+const recipeOutApplied = ref({});
+const newColumnLabel = ref("");
+const newColumnType = ref("text");
+const columnSaving = ref(false);
 const scheduleByDate = ref({});
 const closingSubmitted = ref(false);
 const submittedAt = ref("");
@@ -52,7 +60,15 @@ const shiftsAccess = computed(() => getInventoryShiftAccess({
   previousShift: scheduleByDate.value[previousISODate(selectedDate.value)] || null,
   closingSubmitted: closingSubmitted.value
 }));
-const columns = computed(() => inventoryColumns(props.selectedArea, selectedShift.value));
+const customColumns = computed(() => columnLayout.value.filter(column => column.custom));
+const canManageColumns = computed(() => props.role !== "tester");
+const columns = computed(() => {
+  const builtIn = inventoryColumns(props.selectedArea, selectedShift.value);
+  return orderInventoryColumns(
+    [...builtIn, ...customColumns.value],
+    columnLayout.value.map(column => column.key)
+  );
+});
 const isReadOnly = computed(() =>
   !props.isTester &&
   (!isOperationalDate.value ||
@@ -76,6 +92,68 @@ const canSubmit = computed(() =>
 );
 const localKey = computed(() => props.isTester ? "diw_v02_testing" : "diw_v02");
 const dateLabel = computed(() => selectedDate.value);
+async function loadColumnLayout() {
+  const { data, error } = await supabase
+    .from("inventory_area_columns")
+    .select("columns")
+    .eq("area", props.selectedArea)
+    .maybeSingle();
+  if (error) throw error;
+  const savedColumns = data?.columns || [];
+  columnLayout.value = normalizeInventoryColumnLayout(props.selectedArea, savedColumns);
+}
+
+async function saveColumnLayout(nextLayout) {
+  if (!canManageColumns.value) {
+    loadError.value = "Testing membaca tata kolom bersama; hanya Admin dan role operasional yang dapat mengubahnya.";
+    return false;
+  }
+  columnSaving.value = true;
+  loadError.value = "";
+  try {
+    const { error } = await supabase
+      .from("inventory_area_columns")
+      .upsert({
+        area: props.selectedArea,
+        columns: nextLayout,
+        updated_by: props.user.id
+      }, { onConflict: "area" });
+    if (error) throw error;
+    columnLayout.value = nextLayout;
+    return true;
+  } catch (error) {
+    console.error("Gagal menyimpan susunan kolom inventory:", error);
+    loadError.value = `Gagal menyimpan susunan kolom: ${error.message}`;
+    return false;
+  } finally {
+    columnSaving.value = false;
+  }
+}
+
+function ensureCustomFields(rows) {
+  return rows.map(item => {
+    const result = { ...item };
+    for (const column of customColumns.value) {
+      if (result[column.key] === undefined || result[column.key] === null) {
+        result[column.key] = "";
+      }
+    }
+    return result;
+  });
+}
+
+function cleanRemovedCustomFields(rows) {
+  const activeKeys = new Set(customColumns.value.map(column => column.key));
+  return rows.map(item => {
+    const result = { ...item };
+    for (const key of Object.keys(result)) {
+      if (/^custom_[0-9a-f-]{36}$/i.test(key) && !activeKeys.has(key)) {
+        delete result[key];
+      }
+    }
+    return result;
+  });
+}
 
 function normalizeScheduleName(value) {
   return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
@@ -124,10 +202,14 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
     String(b.submitted_at || "").localeCompare(String(a.submitted_at || ""))
   )[0];
   const baseItems = closing?.items || movement?.items || latest?.items || local?.items || [];
-  const currentItems = createInventoryItems(catalog.value, baseItems, previousItems.value);
+  const currentItems = ensureCustomFields(
+    createInventoryItems(catalog.value, baseItems, previousItems.value)
+  );
   const localIsDraft = local && !closing;
   const finalItems = localIsDraft
-    ? createInventoryItems(catalog.value, local.items || [], opening?.items || currentItems)
+    ? ensureCustomFields(
+      createInventoryItems(catalog.value, local.items || [], opening?.items || currentItems)
+    )
     : currentItems;
   const day = {
     type: "daily",
@@ -154,28 +236,17 @@ async function loadSchedules(date) {
   const previousDate = previousISODate(date);
   const dates = [date, previousDate];
   const results = {};
-  if (props.isTester) {
-    const raw = localStorage.getItem("diw_v02_testing_schedules");
-    const schedules = raw ? JSON.parse(raw) : [];
-    for (const scheduleDate of dates) {
-      const schedule = schedules
-        .filter(row => row.week_start <= scheduleDate && row.week_end >= scheduleDate)
-        .sort((a, b) => b.week_start.localeCompare(a.week_start))[0];
-      results[scheduleDate] = findCurrentUserShift(schedule, scheduleDate);
-    }
-  } else {
-    for (const scheduleDate of dates) {
-      const { data, error } = await supabase
-        .from("work_schedules")
-        .select("week_start, week_end, schedule")
-        .lte("week_start", scheduleDate)
-        .gte("week_end", scheduleDate)
-        .order("week_start", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      results[scheduleDate] = findCurrentUserShift(data, scheduleDate);
-    }
+  for (const scheduleDate of dates) {
+    const { data, error } = await supabase
+      .from("work_schedules")
+      .select("week_start, week_end, schedule")
+      .lte("week_start", scheduleDate)
+      .gte("week_end", scheduleDate)
+      .order("week_start", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    results[scheduleDate] = findCurrentUserShift(data, scheduleDate);
   }
   scheduleByDate.value = results;
 }
@@ -198,6 +269,7 @@ async function loadInventory() {
   pending.value = true;
   loadError.value = "";
   statusMessage.value = "";
+  recipeOutApplied.value = {};
   try {
     await loadSchedules(selectedDate.value);
     const currentDate = todayJakarta();
@@ -214,19 +286,15 @@ async function loadInventory() {
       await loadSchedules(graceDate);
     }
 
-    if (props.isTester && localStorage.getItem("diw_v02_testing_catalog")) {
-      const localCatalog = JSON.parse(localStorage.getItem("diw_v02_testing_catalog"));
-      catalog.value = localCatalog[props.selectedArea] || [];
-    } else {
-      const { data, error } = await supabase
-        .from("inventory_catalog_items")
-        .select("id, area, name, unit, sort_order")
-        .eq("area", props.selectedArea)
-        .order("sort_order", { ascending: true })
-        .order("name", { ascending: true });
-      if (error) throw error;
-      catalog.value = data || [];
-    }
+    const { data, error } = await supabase
+      .from("inventory_catalog_items")
+      .select("id, area, name, unit, sort_order")
+      .eq("area", props.selectedArea)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true });
+    if (error) throw error;
+    catalog.value = data || [];
+    await loadColumnLayout();
 
     let remoteSessions = [];
     let movement = null;
@@ -276,6 +344,7 @@ async function loadInventory() {
 
     if (requestId !== loadRequestId) return;
     const local = getLocalRecord(selectedDate.value, props.selectedArea);
+    recipeOutApplied.value = props.isTester ? local?.recipeOutApplied || {} : {};
     const day = makeDay({
       date: selectedDate.value,
       area: props.selectedArea,
@@ -332,12 +401,22 @@ function isToken(item) {
   return /token/i.test(item.name);
 }
 
+function isRecipeOutLocked(item) {
+  return props.isTester && recipeOutIsLocked(recipeOutApplied.value, item.name);
+}
+
 function editItem(index, field, value) {
   const item = items.value[index];
+  if (field === "out" && isRecipeOutLocked(item)) {
+    statusMessage.value = "Out ini dikelola otomatis dari jumlah menu terjual dan tidak dapat diubah manual.";
+    return;
+  }
+  const column = columnLayout.value.find(entry => entry.key === field);
   applyInventoryEdit(item, field, value, {
     area: props.selectedArea,
     shift: selectedShift.value,
-    isToken: isToken(item)
+    isToken: isToken(item),
+    fieldType: column?.type
   });
   items.value = [...items.value];
   persistDraft();
@@ -383,6 +462,84 @@ function copyPrevious() {
   persistDraft();
 }
 
+async function addCustomColumn() {
+  const label = newColumnLabel.value.trim();
+  if (!canManageColumns.value || !label || columnSaving.value) return;
+  const key = `custom_${crypto.randomUUID()}`;
+  const nextLayout = [
+    ...columnLayout.value,
+    { key, label: label.slice(0, 40), type: newColumnType.value, custom: true }
+  ];
+  if (!await saveColumnLayout(nextLayout)) return;
+  items.value = items.value.map(item => ({ ...item, [key]: "" }));
+  newColumnLabel.value = "";
+  persistDraft();
+  statusMessage.value = `Kolom "${label}" ditambahkan dan dibagikan ke area ${props.areaLabels[props.selectedArea]}.`;
+}
+
+function moveColumn(draggedKey, targetKey) {
+  if (!draggedKey || draggedKey === "name" || draggedKey === targetKey || columnSaving.value) return;
+  const keys = columnLayout.value.map(column => column.key);
+  const from = keys.indexOf(draggedKey);
+  const to = keys.indexOf(targetKey);
+  if (from < 0 || to < 0) return;
+  keys.splice(from, 1);
+  keys.splice(to, 0, draggedKey);
+  void saveColumnLayout(orderInventoryColumns(columnLayout.value, keys));
+}
+
+async function moveColumnByStep(key, step) {
+  const movable = columns.value.filter(column => column.key !== "name").map(column => column.key);
+  const index = movable.indexOf(key);
+  const nextIndex = index + step;
+  if (index < 0 || nextIndex < 0 || nextIndex >= movable.length) return;
+  moveColumn(key, movable[nextIndex]);
+}
+
+async function deleteCustomColumn(column) {
+  if (!canManageColumns.value || !column?.custom || columnSaving.value) return;
+  const confirmed = window.confirm(
+    `Hapus kolom "${column.label}" beserta nilainya dari seluruh inventory tersimpan untuk area ${props.areaLabels[props.selectedArea]}? Tindakan ini tidak dapat dibatalkan.`
+  );
+  if (!confirmed) return;
+
+  columnSaving.value = true;
+  loadError.value = "";
+  try {
+    const { error } = await supabase.rpc("remove_inventory_custom_column", {
+      p_area: props.selectedArea,
+      p_column_key: column.key
+    });
+    if (error) throw error;
+    columnLayout.value = columnLayout.value.filter(entry => entry.key !== column.key);
+    items.value = items.value.map(item => {
+      const next = { ...item };
+      delete next[column.key];
+      return next;
+    });
+    statusMessage.value = `Kolom "${column.label}" dan nilainya sudah dihapus dari inventory tersimpan.`;
+  } catch (error) {
+    console.error("Gagal menghapus kolom inventory:", error);
+    loadError.value = `Gagal menghapus kolom: ${error.message}`;
+  } finally {
+    columnSaving.value = false;
+  }
+}
+
+function handleColumnDragStart(event, column) {
+  if (column.key === "name") {
+    event.preventDefault();
+    return;
+  }
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", column.key);
+}
+
+function handleColumnDrop(event, column) {
+  event.preventDefault();
+  moveColumn(event.dataTransfer.getData("text/plain"), column.key);
+}
+
 function validateOperationalDate() {
   if (isOperationalDate.value) return true;
   loadError.value = "Tanggal inventory harus tanggal operasional hari ini.";
@@ -407,11 +564,14 @@ async function submitInventory() {
           .upsert({
             operational_date: selectedDate.value,
             area: props.selectedArea,
-            items: items.value.map(item => {
+            items: cleanRemovedCustomFields(items.value).map(item => {
               const movement = { name: item.name, in: item.in ?? "", out: item.out ?? "" };
               if (props.selectedArea !== "barista") {
                 movement.spoiled = item.spoiled ?? "";
                 movement.note = item.note ?? "";
+              }
+              for (const column of customColumns.value) {
+                movement[column.key] = item[column.key] ?? "";
               }
               return movement;
             }),
@@ -436,7 +596,7 @@ async function submitInventory() {
             submitted_by: props.user.id,
             submitted_by_name: props.user.user_metadata?.full_name ||
               props.user.user_metadata?.name || props.user.email,
-            items: items.value.map(item => ({ ...item })),
+            items: cleanRemovedCustomFields(items.value),
             is_submitted: true
           }, { onConflict: "operational_date,area,shift" });
         if (error) throw error;
@@ -478,9 +638,15 @@ function onDateChange() {
 }
 
 function onSharedDataUpdated(event) {
-  if (props.isTester) return;
   const table = event.detail?.table;
-  if (["inventory_catalog_items", "inventory_sessions", "inventory_daily_movements", "work_schedules"].includes(table)) {
+  const sharedConfiguration = [
+    "inventory_catalog_items",
+    "inventory_area_columns",
+    "work_schedules"
+  ].includes(table);
+  const productionInventory = !props.isTester &&
+    ["inventory_sessions", "inventory_daily_movements"].includes(table);
+  if (sharedConfiguration || productionInventory) {
     void loadInventory();
   }
 }
@@ -579,11 +745,74 @@ onUnmounted(() => {
     <p v-if="pending" class="muted">Memuat inventory...</p>
 
     <section v-else class="card inventory-card">
+      <div v-if="canManageColumns" class="column-controls">
+        <div>
+          <strong>Atur kolom {{ areaLabels[selectedArea] }}</strong>
+          <p class="muted">Perubahan berlaku untuk semua akun di area ini. Nama Barang tetap di posisi pertama.</p>
+        </div>
+        <form class="column-add-form" @submit.prevent="addCustomColumn">
+          <input
+            v-model="newColumnLabel"
+            aria-label="Nama kolom baru"
+            maxlength="40"
+            placeholder="Nama kolom baru"
+            :disabled="columnSaving"
+            required
+          />
+          <select v-model="newColumnType" aria-label="Tipe kolom baru" :disabled="columnSaving">
+            <option value="text">Teks</option>
+            <option value="number">Angka</option>
+          </select>
+          <button class="secondary-button" type="submit" :disabled="columnSaving || !newColumnLabel.trim()">
+            Tambah kolom
+          </button>
+        </form>
+      </div>
+      <p v-else class="muted">
+        Tata kolom dibagikan oleh Admin dan role operasional. Mode Testing hanya membaca konfigurasi ini.
+      </p>
       <div class="table-scroll">
         <table class="inventory-table">
           <thead>
             <tr>
-              <th v-for="column in columns" :key="column.key">{{ column.label }}</th>
+              <th
+                v-for="(column, columnIndex) in columns"
+                :key="column.key"
+                :draggable="column.key !== 'name' && !columnSaving"
+                :class="{ 'column-dragging': column.key !== 'name' }"
+                @dragstart="handleColumnDragStart($event, column)"
+                @dragover.prevent
+                @drop="handleColumnDrop($event, column)"
+              >
+                <div class="inventory-column-heading">
+                  <span>{{ column.label }}</span>
+                  <span v-if="column.key !== 'name'" class="column-actions">
+                    <button
+                      type="button"
+                      :aria-label="`Geser ${column.label} ke kiri`"
+                      title="Geser ke kiri"
+                      :disabled="columnSaving || columnIndex <= 1"
+                      @click.stop="moveColumnByStep(column.key, -1)"
+                    >←</button>
+                    <button
+                      type="button"
+                      :aria-label="`Geser ${column.label} ke kanan`"
+                      title="Geser ke kanan"
+                      :disabled="columnSaving || columnIndex === columns.length - 1"
+                      @click.stop="moveColumnByStep(column.key, 1)"
+                    >→</button>
+                    <button
+                      v-if="column.custom"
+                      type="button"
+                      class="column-delete"
+                      :aria-label="`Hapus kolom ${column.label}`"
+                      title="Hapus kolom dan semua nilainya"
+                      :disabled="columnSaving"
+                      @click.stop="deleteCustomColumn(column)"
+                    >×</button>
+                  </span>
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -599,10 +828,10 @@ onUnmounted(() => {
                   {{ formatSignedVariance(item.spoiled) || "—" }}
                 </span>
                 <input
-                  v-else-if="column.key === 'note' || column.key === 'order'"
+                  v-else-if="column.type === 'text' || column.key === 'note' || column.key === 'order'"
                   :value="item[column.key]"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <input
@@ -612,9 +841,12 @@ onUnmounted(() => {
                   min="0"
                   step="any"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedArea === 'barista' && selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedArea === 'barista' && selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
+                <small v-if="column.key === 'out' && isRecipeOutLocked(item)" class="recipe-out-lock">
+                  Otomatis dari resep
+                </small>
               </td>
             </tr>
             <tr v-if="!items.length">

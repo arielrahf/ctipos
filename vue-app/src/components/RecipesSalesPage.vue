@@ -2,6 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { getInventoryShiftAccess, todayJakarta } from "../domain/inventory.js";
+import {
+  applyRecipeUsageToRecords,
+  applyRecipeOverrides,
+  detachRecipeOutWithoutSales,
+  normalizeCustomRecipes,
+  normalizeRecipeIngredients,
+  normalizeRecipeOverrides,
+  normalizeSharedRecipes,
+  RECIPE_INVENTORY_AREAS,
+  resolveRecipeInventoryItem
+} from "../domain/recipes.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -15,8 +26,10 @@ const props = defineProps({
 const emit = defineEmits(["error", "status", "navigate-inventory"]);
 
 const RECIPE_SALES_KEY = "diw_v02_testing_recipe_sales";
+const RECIPE_OVERRIDES_KEY = "diw_v02_testing_recipe_overrides";
+const CUSTOM_RECIPES_KEY = "diw_v02_testing_custom_recipes";
 const TESTING_INVENTORY_KEY = "diw_v02_testing";
-const TESTING_CATALOG_KEY = "diw_v02_testing_catalog";
+const RECIPE_AREA_LABELS = { waiter: "Waiter", barista: "Barista", kitchen: "Kitchen" };
 const RECIPE_ALIASES = {
   "air mineral": "AIR MINERAL",
   avocado: "ALPUKAT",
@@ -47,8 +60,15 @@ const recipeDate = ref(todayJakarta());
 const salesDate = ref(todayJakarta());
 const category = ref("");
 const search = ref("");
-const catalog = ref([]);
+const catalogs = ref({ waiter: [], barista: [], kitchen: [] });
+const sharedRecipeRows = ref([]);
 const recipeSalesByDate = ref({});
+const recipeOverrides = ref({});
+const customRecipes = ref([]);
+const editingRecipeId = ref("");
+const isCreatingRecipe = ref(false);
+const recipeDraft = ref({ name: "", category: "", ingredients: [] });
+const recipeEditError = ref("");
 const pendingImport = ref(null);
 const loading = ref(false);
 const applying = ref(false);
@@ -56,10 +76,30 @@ const statusMessage = ref("");
 const statusType = ref("notice");
 const detectedFilenameDate = ref(false);
 
-const recipes = computed(() =>
+const bundledRecipes = computed(() =>
   typeof window !== "undefined" && Array.isArray(window.baristaRecipes)
     ? window.baristaRecipes
     : []
+);
+const sharedRecipes = computed(() => {
+  const sharedById = new Map(sharedRecipeRows.value.map(recipe => [recipe.id, recipe]));
+  const bundledIds = new Set(bundledRecipes.value.map(recipe => recipe.id));
+  return [
+    ...bundledRecipes.value.map(recipe => sharedById.get(recipe.id) || recipe),
+    ...sharedRecipeRows.value.filter(recipe => !bundledIds.has(recipe.id))
+  ];
+});
+const recipeSourceRecipes = computed(() => [
+  ...bundledRecipes.value,
+  ...customRecipes.value
+]);
+const recipes = computed(() =>
+  isBarista()
+    ? sharedRecipes.value
+    : applyRecipeOverrides(recipeSourceRecipes.value, recipeOverrides.value)
+);
+const editingRecipe = computed(() =>
+  recipes.value.find(recipe => recipe.id === editingRecipeId.value) || null
 );
 const categories = computed(() => [...new Set(recipes.value.map(recipe => recipe.category))]);
 const visibleRecipes = computed(() => {
@@ -72,19 +112,11 @@ const visibleRecipes = computed(() => {
 const currentSales = computed(() => recipeSalesByDate.value[recipeDate.value] || {});
 const recipeUsage = computed(() => calculateRecipeUsage(currentSales.value));
 const recipeTotals = computed(() =>
-  [...recipeUsage.value.totals.values()].sort((a, b) => a.name.localeCompare(b.name))
+  [...recipeUsage.value.totals.values()].sort((a, b) =>
+    a.area.localeCompare(b.area) || a.name.localeCompare(b.name)
+  )
 );
 const recipeWarnings = computed(() => usageWarnings(recipeUsage.value));
-const hasAppliedRecipe = computed(() => {
-  try {
-    const day = readLocalInventory().records.find(record =>
-      record.date === recipeDate.value && record.area === "barista"
-    );
-    return Object.values(day?.recipeOutApplied || {}).some(value => Number(value) > 0);
-  } catch {
-    return false;
-  }
-});
 const salesRows = computed(() => pendingImport.value?.rows || []);
 const salesSummary = computed(() => {
   const rows = salesRows.value;
@@ -120,6 +152,16 @@ const recipeSaleCount = computed(() =>
 
 function isTester() {
   return ["tester", "testing"].includes(String(props.role || "").trim().toLowerCase());
+}
+
+function isBarista() {
+  return String(props.role || "").trim().toLowerCase() === "barista";
+}
+
+function canViewRecipes() {
+  return props.mode === "salesUpload"
+    ? isTester()
+    : isTester() || isBarista();
 }
 
 function setStatus(message, type = "notice") {
@@ -167,22 +209,33 @@ function readRecipeSales() {
   return parsed;
 }
 
+function readRecipeOverrides() {
+  const saved = localStorage.getItem(RECIPE_OVERRIDES_KEY);
+  if (!saved) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(saved);
+  } catch (error) {
+    throw new Error(`Perubahan resep Testing tidak dapat dibaca: ${error.message}`);
+  }
+  return normalizeRecipeOverrides(recipeSourceRecipes.value, parsed);
+}
+
+function readCustomRecipes() {
+  const saved = localStorage.getItem(CUSTOM_RECIPES_KEY);
+  if (!saved) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(saved);
+  } catch (error) {
+    throw new Error(`Menu tambahan Testing tidak dapat dibaca: ${error.message}`);
+  }
+  return normalizeCustomRecipes(parsed);
+}
+
 function saveRecipeSales(salesByDate) {
   if (!isTester()) throw new Error("Data penjualan resep hanya dapat disimpan oleh akun Testing.");
   localStorage.setItem(RECIPE_SALES_KEY, JSON.stringify(salesByDate));
-}
-
-function resetSalesForDate(date) {
-  if (!isTester() || !Object.prototype.hasOwnProperty.call(recipeSalesByDate.value, date)) return;
-  const updated = { ...recipeSalesByDate.value };
-  delete updated[date];
-  try {
-    saveRecipeSales(updated);
-    recipeSalesByDate.value = updated;
-    setStatus(`Jumlah penjualan resep untuk ${date} direset. Draft Out yang sudah diterapkan tidak berubah.`);
-  } catch (error) {
-    reportError(error, "Gagal mereset jumlah menu: ");
-  }
 }
 
 function normalizeCatalog(items) {
@@ -197,51 +250,50 @@ function normalizeCatalog(items) {
     }));
 }
 
-function readTestingCatalog() {
-  const saved = localStorage.getItem(TESTING_CATALOG_KEY);
-  if (saved !== null) {
-    const parsed = JSON.parse(saved);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("Data katalog lokal Testing tidak valid.");
-    }
-    return normalizeCatalog(parsed.barista);
-  }
-  const source = window.inventoryCatalog?.barista || [];
-  return normalizeCatalog(source.map((name, index) => ({
-    id: `testing-barista-${index}`,
-    name,
-    unit: "",
-    sort_order: index
-  })));
-}
-
-async function loadCatalog() {
-  const hasTestingOverride = localStorage.getItem(TESTING_CATALOG_KEY) !== null;
-  if (hasTestingOverride) {
-    catalog.value = readTestingCatalog();
-    return;
-  }
-
-  if (supabase) {
+async function loadCatalogs() {
+  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  const results = await Promise.all(RECIPE_INVENTORY_AREAS.map(async area => {
     const { data, error } = await supabase
       .from("inventory_catalog_items")
       .select("id, area, name, unit, sort_order")
-      .eq("area", "barista")
+      .eq("area", area)
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true });
     if (error) throw error;
-    catalog.value = normalizeCatalog(data);
-  }
-
-  if (!catalog.value.length) {
-    catalog.value = readTestingCatalog();
-    setStatus("Katalog Barista bersama belum tersedia; pemetaan memakai daftar sumber lokal tanpa satuan.", "warn");
+    return [area, normalizeCatalog(data)];
+  }));
+  catalogs.value = Object.fromEntries(results);
+  if (!catalogs.value.barista.length) {
+    setStatus("Katalog Barista bersama belum memiliki barang.", "warn");
   }
 }
 
-function findCatalogItem(ingredientName) {
-  const targetName = RECIPE_ALIASES[recipeKey(ingredientName)] || ingredientName;
-  return catalog.value.find(item => recipeKey(item.name) === recipeKey(targetName)) || null;
+async function loadSharedRecipes() {
+  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  const { data, error } = await supabase
+    .from("barista_recipes_shared")
+    .select("id, name, category, ingredients")
+    .order("name", { ascending: true });
+  if (error) throw error;
+  sharedRecipeRows.value = normalizeSharedRecipes(data || []);
+}
+
+function findCatalogItem(ingredientName, area) {
+  return resolveRecipeInventoryItem(ingredientName, area, catalogs.value, RECIPE_ALIASES);
+}
+
+function ingredientAreaLabel(ingredientName, sourceArea) {
+  const resolved = findCatalogItem(ingredientName, sourceArea);
+  const area = resolved?.area ||
+    (RECIPE_INVENTORY_AREAS.includes(sourceArea) ? sourceArea : "barista");
+  return RECIPE_AREA_LABELS[area] || area;
+}
+
+function ingredientNote(sourceArea, note) {
+  if (note) return note;
+  return sourceArea && !RECIPE_INVENTORY_AREAS.includes(sourceArea)
+    ? sourceArea
+    : "Takaran belum lengkap";
 }
 
 function normalizeUnit(unit) {
@@ -297,42 +349,56 @@ function calculateRecipeUsage(sales) {
   for (const recipe of recipes.value) {
     const quantitySold = Number(sales[recipe.id]) || 0;
     if (quantitySold <= 0) continue;
-    for (const [ingredient, amount, unit, sourceNote] of recipe.ingredients) {
+    for (const [ingredient, amount, unit, sourceArea, sourceNote] of recipe.ingredients) {
+      const requestedArea = RECIPE_INVENTORY_AREAS.includes(sourceArea) ? sourceArea : undefined;
+      const note = sourceNote || (sourceArea && !requestedArea ? sourceArea : "");
+      const inventoryMatch = findCatalogItem(ingredient, requestedArea);
+      const area = inventoryMatch?.area ||
+        (requestedArea || "barista");
       if (!Number.isFinite(amount) || !unit) {
         incomplete.push({
           recipe: recipe.name,
+          area,
           quantitySold,
           ingredient,
-          note: `${Number.isFinite(amount) ? `${amount} ` : ""}${sourceNote || "Takaran atau satuan tidak tercantum."}`
+          note: `${Number.isFinite(amount) ? `${amount} ` : ""}${note || "Takaran atau satuan tidak tercantum."}`
         });
         continue;
       }
 
       const totalAmount = amount * quantitySold;
-      const inventoryItem = findCatalogItem(ingredient);
-      if (!inventoryItem) {
-        const key = `${recipeKey(ingredient)}|${normalizeUnit(unit)}`;
-        const entry = unmatched.get(key) || { name: ingredient, amount: 0, unit: normalizeUnit(unit) };
+      if (!inventoryMatch) {
+        const key = `${area}|${recipeKey(ingredient)}|${normalizeUnit(unit)}`;
+        const entry = unmatched.get(key) || {
+          area,
+          name: ingredient,
+          amount: 0,
+          unit: normalizeUnit(unit)
+        };
         entry.amount += totalAmount;
         unmatched.set(key, entry);
         continue;
       }
 
-      if (unitIssues.has(inventoryItem.name)) continue;
-      const existing = totals.get(inventoryItem.name);
+      const inventoryItem = inventoryMatch.item;
+      const key = `${inventoryMatch.area}|${inventoryItem.name}`;
+      if (unitIssues.has(key)) continue;
+      const existing = totals.get(key);
       const catalogUnit = String(inventoryItem.unit || "").trim();
       const targetUnit = catalogUnit || existing?.unit || normalizeUnit(unit);
       const converted = convertQuantity(totalAmount, unit, targetUnit);
       if (converted === null) {
-        totals.delete(inventoryItem.name);
-        unitIssues.set(inventoryItem.name, {
+        totals.delete(key);
+        unitIssues.set(key, {
+          area: inventoryMatch.area,
           name: inventoryItem.name,
           sourceUnit: normalizeUnit(unit),
           targetUnit: normalizeUnit(targetUnit)
         });
         continue;
       }
-      totals.set(inventoryItem.name, {
+      totals.set(key, {
+        area: inventoryMatch.area,
         name: inventoryItem.name,
         amount: (existing?.amount || 0) + converted,
         unit: targetUnit
@@ -345,12 +411,14 @@ function calculateRecipeUsage(sales) {
 function usageWarnings(usage) {
   return [
     ...[...usage.unmatched.values()].map(item =>
-      `${item.name}: ${formatAmount(item.amount)} ${item.unit} — belum cocok dengan katalog Barista`
+      `${ingredientAreaLabel(item.name, item.area)} — ${item.name}: ${formatAmount(item.amount)} ${item.unit} — belum cocok dengan inventory`
     ),
     ...[...usage.unitIssues.values()].map(item =>
-      `${item.name}: satuan resep ${item.sourceUnit} tidak cocok dengan satuan katalog ${item.targetUnit}`
+      `${ingredientAreaLabel(item.name, item.area)} — ${item.name}: satuan resep ${item.sourceUnit} tidak cocok dengan satuan inventory ${item.targetUnit}`
     ),
-    ...usage.incomplete.map(item => `${item.recipe}: ${item.ingredient} (${item.note})`)
+    ...usage.incomplete.map(item =>
+      `${item.recipe}: ${ingredientAreaLabel(item.ingredient, item.area)} — ${item.ingredient} (${item.note})`
+    )
   ];
 }
 
@@ -358,34 +426,262 @@ function formatAmount(value) {
   return Number(value).toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
 
+function startEditingRecipe(recipe) {
+  if (!isTester() && !isBarista()) {
+    return reportError("Edit resep hanya tersedia untuk akun Testing atau Barista.");
+  }
+  recipeEditError.value = "";
+  isCreatingRecipe.value = false;
+  editingRecipeId.value = recipe.id;
+  recipeDraft.value = {
+    name: recipe.name,
+    category: recipe.category,
+    ingredients: recipe.ingredients.map(([name, amount, unit, sourceArea]) => {
+      const resolved = findCatalogItem(name, sourceArea);
+      return {
+        area: resolved?.area || (RECIPE_INVENTORY_AREAS.includes(sourceArea) ? sourceArea : "barista"),
+        name: resolved?.item.name || "",
+        amount: Number.isFinite(amount) ? String(amount) : "",
+        unit: String(unit || resolved?.item.unit || "g")
+      };
+    })
+  };
+}
+
+function startCreatingRecipe() {
+  if (!isTester() && !isBarista()) {
+    return reportError("Tambah menu hanya tersedia untuk akun Testing atau Barista.");
+  }
+  if (applying.value) return;
+  isCreatingRecipe.value = true;
+  editingRecipeId.value = "";
+  recipeEditError.value = "";
+  recipeDraft.value = {
+    name: "",
+    category: category.value || "",
+    ingredients: [{ area: "barista", name: "", amount: "", unit: "g" }]
+  };
+}
+
+function addRecipeIngredient() {
+  recipeDraft.value.ingredients.push({ area: "barista", name: "", amount: "", unit: "g" });
+}
+
+function removeRecipeIngredient(index) {
+  recipeDraft.value.ingredients.splice(index, 1);
+}
+
+function recipeUnitOptions(ingredient) {
+  const inventoryItem = catalogs.value[ingredient.area]
+    ?.find(item => item.name === ingredient.name);
+  return [...new Set([
+    inventoryItem?.unit,
+    ingredient.unit,
+    "g",
+    "kg",
+    "ml",
+    "l",
+    "pcs"
+  ].filter(Boolean))];
+}
+
+function selectRecipeIngredient(ingredient) {
+  const inventoryItem = catalogs.value[ingredient.area]
+    ?.find(item => item.name === ingredient.name);
+  if (inventoryItem?.unit) ingredient.unit = inventoryItem.unit;
+}
+
+function changeRecipeIngredientArea(ingredient) {
+  ingredient.name = "";
+  ingredient.unit = "g";
+}
+
+function closeRecipeEditor(force = false) {
+  if (applying.value && !force) return;
+  editingRecipeId.value = "";
+  isCreatingRecipe.value = false;
+  recipeDraft.value = { name: "", category: "", ingredients: [] };
+  recipeEditError.value = "";
+}
+
+async function saveRecipeEdit() {
+  if ((!isTester() && !isBarista()) || (!isCreatingRecipe.value && !editingRecipe.value)) {
+    return reportError("Edit atau tambah menu hanya tersedia untuk akun Testing atau Barista.");
+  }
+  if (applying.value) return;
+  recipeEditError.value = "";
+  try {
+    const shared = isBarista();
+    const recipeName = isCreatingRecipe.value
+      ? String(recipeDraft.value.name || "").trim()
+      : editingRecipe.value.name;
+    const recipeCategory = String(recipeDraft.value.category || "").trim();
+    if (isCreatingRecipe.value) {
+      if (!recipeName || recipeName.length > 80) {
+        throw new Error("Judul menu wajib diisi dan maksimal 80 karakter.");
+      }
+      if (!recipeCategory || recipeCategory.length > 40) {
+        throw new Error("Kategori wajib diisi dan maksimal 40 karakter.");
+      }
+      if (recipes.value.some(recipe => recipeKey(recipe.name) === recipeKey(recipeName))) {
+        throw new Error(`Menu "${recipeName}" sudah ada.`);
+      }
+    }
+    const ingredients = normalizeRecipeIngredients(recipeDraft.value.ingredients, catalogs.value);
+    for (const [name, , unit, area] of ingredients) {
+      const inventoryItem = catalogs.value[area].find(item => item.name === name);
+      const inventoryUnit = String(inventoryItem?.unit || unit).trim();
+      if (convertQuantity(1, unit, inventoryUnit) === null) {
+        throw new Error(`Satuan ${unit} tidak cocok dengan satuan ${inventoryUnit} pada ${name} (${area}).`);
+      }
+    }
+
+    if (isCreatingRecipe.value) {
+      const newRecipe = {
+        id: `${shared ? "shared" : "custom"}-${crypto.randomUUID()}`,
+        name: recipeName,
+        category: recipeCategory,
+        ingredients
+      };
+      if (shared) {
+        applying.value = true;
+        await persistSharedRecipe(newRecipe);
+      } else {
+        const nextCustomRecipes = normalizeCustomRecipes([
+          ...customRecipes.value,
+          newRecipe
+        ]);
+        localStorage.setItem(CUSTOM_RECIPES_KEY, JSON.stringify(nextCustomRecipes));
+        customRecipes.value = nextCustomRecipes;
+      }
+      closeRecipeEditor(true);
+      setStatus(
+        shared
+          ? `Menu ${recipeName} ditambahkan dan dibagikan ke semua perangkat Barista.`
+          : `Menu ${recipeName} ditambahkan ke resep Testing.`,
+        "good"
+      );
+      return;
+    }
+
+    if (shared) {
+      applying.value = true;
+      await persistSharedRecipe({
+        id: editingRecipe.value.id,
+        name: editingRecipe.value.name,
+        category: editingRecipe.value.category,
+        ingredients
+      });
+      closeRecipeEditor(true);
+      setStatus(
+        `Resep ${recipeName} diperbarui dan dibagikan ke semua perangkat Barista.`,
+        "good"
+      );
+      return;
+    }
+
+    const nextOverrides = normalizeRecipeOverrides(recipeSourceRecipes.value, {
+      ...recipeOverrides.value,
+      [editingRecipeId.value]: { ingredients }
+    });
+    const previousOverrides = recipeOverrides.value;
+    const previousOverridesStorage = localStorage.getItem(RECIPE_OVERRIDES_KEY);
+    const previousInventoryStorage = localStorage.getItem(TESTING_INVENTORY_KEY);
+    const previousSalesStorage = localStorage.getItem(RECIPE_SALES_KEY);
+    const previousSales = recipeSalesByDate.value;
+    localStorage.setItem(RECIPE_OVERRIDES_KEY, JSON.stringify(nextOverrides));
+    recipeOverrides.value = nextOverrides;
+    try {
+      const result = persistRecipeSalesAndOut(recipeDate.value, currentSales.value);
+      const warnings = usageWarnings(result.usage);
+      closeRecipeEditor();
+      setStatus(warnings.length
+        ? `Resep ${recipeName} disimpan dan Out dihitung ulang. ${warnings.length} bahan perlu ditinjau.`
+        : `Resep ${recipeName} disimpan dan Out dihitung ulang otomatis.`,
+      warnings.length ? "warn" : "good");
+    } catch (error) {
+      try {
+        restoreLocalStorageValue(RECIPE_OVERRIDES_KEY, previousOverridesStorage);
+        restoreLocalStorageValue(TESTING_INVENTORY_KEY, previousInventoryStorage);
+        restoreLocalStorageValue(RECIPE_SALES_KEY, previousSalesStorage);
+        recipeOverrides.value = previousOverrides;
+        recipeSalesByDate.value = previousSales;
+      } catch (rollbackError) {
+        throw new Error(
+          `${error.message} Gagal memulihkan perubahan resep lokal: ${rollbackError.message}`
+        );
+      }
+      throw error;
+    }
+  } catch (error) {
+    console.error("Gagal menyimpan perubahan resep:", error);
+    recipeEditError.value = error.message;
+  } finally {
+    applying.value = false;
+  }
+}
+
 function updateRecipeQuantity(recipeId, delta) {
   if (!isTester()) return reportError("Simulasi resep hanya tersedia untuk akun Testing.");
+  if (applying.value) return;
   const sales = { ...currentSales.value };
   const next = Math.max(0, (Number(sales[recipeId]) || 0) + delta);
   if (next === 0) delete sales[recipeId];
   else sales[recipeId] = next;
-  const updated = { ...recipeSalesByDate.value, [recipeDate.value]: sales };
+  applying.value = true;
   try {
-    saveRecipeSales(updated);
-    recipeSalesByDate.value = updated;
-    setStatus(`Jumlah resep tersimpan lokal untuk ${recipeDate.value}.`);
+    const result = persistRecipeSalesAndOut(recipeDate.value, sales);
+    const warnings = usageWarnings(result.usage);
+    setStatus(warnings.length
+      ? `Jumlah menu diperbarui; Out yang cocok ikut diperbarui otomatis. ${warnings.length} bahan perlu ditinjau.`
+      : `Jumlah menu diperbarui dan Out inventory ikut berubah otomatis.`,
+    warnings.length ? "warn" : "good");
   } catch (error) {
-    reportError(error, "Gagal menyimpan jumlah lokal: ");
+    reportError(error, "Gagal memperbarui jumlah terjual dan Out otomatis: ");
+  } finally {
+    applying.value = false;
   }
 }
 
 function incrementAllRecipes() {
   if (!isTester()) return reportError("Simulasi resep hanya tersedia untuk akun Testing.");
+  if (applying.value) return;
   if (!recipes.value.length) return reportError("Data resep tidak ditemukan.");
   const sales = { ...currentSales.value };
   for (const recipe of recipes.value) sales[recipe.id] = (Number(sales[recipe.id]) || 0) + 1;
-  const updated = { ...recipeSalesByDate.value, [recipeDate.value]: sales };
+  applying.value = true;
   try {
-    saveRecipeSales(updated);
-    recipeSalesByDate.value = updated;
-    setStatus(`Jumlah terjual ditambah 1 untuk semua ${recipes.value.length} menu pada ${recipeDate.value}.`);
+    const result = persistRecipeSalesAndOut(recipeDate.value, sales);
+    const warnings = usageWarnings(result.usage);
+    setStatus(warnings.length
+      ? `Jumlah terjual ditambah untuk semua menu; Out yang cocok diperbarui otomatis. ${warnings.length} bahan perlu ditinjau.`
+      : `Jumlah terjual ditambah untuk semua menu; Out inventory diperbarui otomatis.`,
+    warnings.length ? "warn" : "good");
   } catch (error) {
-    reportError(error, "Gagal menyimpan jumlah lokal: ");
+    reportError(error, "Gagal memperbarui jumlah terjual dan Out otomatis: ");
+  } finally {
+    applying.value = false;
+  }
+}
+
+function resetRecipeSales() {
+  if (!isTester()) return reportError("Simulasi resep hanya tersedia untuk akun Testing.");
+  if (applying.value || !recipeSaleCount.value) return;
+  if (!window.confirm(
+    `Reset semua jumlah menu terjual pada ${recipeDate.value} menjadi 0? Out resep pada tanggal ini akan dihapus, tetapi Out manual tetap dipertahankan.`
+  )) return;
+
+  applying.value = true;
+  try {
+    persistRecipeSalesAndOut(recipeDate.value, {});
+    setStatus(
+      `Semua jumlah terjual pada ${recipeDate.value} direset ke 0. Out resep dihapus dan Out manual tetap dipertahankan.`,
+      "good"
+    );
+  } catch (error) {
+    reportError(error, "Gagal mereset jumlah terjual dan Out resep: ");
+  } finally {
+    applying.value = false;
   }
 }
 
@@ -397,11 +693,6 @@ function readLocalInventory() {
     throw new Error("Penyimpanan lokal inventory Testing tidak valid.");
   }
   return parsed;
-}
-
-function adjustedOut(currentOut, previousRecipeOut, nextRecipeOut) {
-  return Math.max(0, (Number(currentOut) || 0) - (Number(previousRecipeOut) || 0)) +
-    (Number(nextRecipeOut) || 0);
 }
 
 function applyUsageToLocalInventory(date, sales) {
@@ -417,65 +708,72 @@ function applyUsageToLocalInventory(date, sales) {
     closingSubmitted: false
   });
   if (!access.shifts.includes("Middle")) {
-    throw new Error(access.message || "Draft Out Barista tidak dapat diubah.");
+    throw new Error(access.message || "Draft Out inventory tidak dapat diubah.");
   }
 
   const usage = calculateRecipeUsage(sales);
   const database = readLocalInventory();
-  const recordIndex = database.records.findIndex(record =>
-    record.date === date && record.area === "barista"
+  const hasPreviousApplied = database.records.some(record =>
+    record.date === date &&
+    RECIPE_INVENTORY_AREAS.includes(record.area) &&
+    Object.values(record.recipeOutApplied || {}).some(value => Number(value) > 0)
   );
-  const existingDay = recordIndex >= 0 ? database.records[recordIndex] : null;
-  const previousApplied = existingDay?.recipeOutApplied || {};
-  const hasPreviousApplied = Object.values(previousApplied).some(value => Number(value) > 0);
   if (usage.totals.size === 0 && !hasPreviousApplied) {
-    throw new Error("Belum ada bahan yang dapat diterapkan ke Out. Periksa jumlah menu dan bahan yang cocok dengan katalog.");
+    return { usage, applied: false };
   }
 
-  const catalogNames = new Set(catalog.value.map(item => item.name));
-  for (const name of usage.totals.keys()) {
-    if (!catalogNames.has(name)) {
-      throw new Error(`Barang "${name}" tidak ditemukan pada katalog Barista. Muat ulang katalog lalu coba lagi.`);
-    }
-  }
-
-  const existingItems = new Map((existingDay?.items || []).map(item => [item.name, item]));
-  const nextApplied = {};
-  const items = catalog.value.map((catalogItem, index) => {
-    const item = existingItems.get(catalogItem.name) || {
-      name: catalogItem.name,
-      opening: "",
-      in: 0,
-      out: 0,
-      spoiled: 0,
-      ending: "",
-      note: "",
-      order: index
-    };
-    const previousAmount = Number(previousApplied[catalogItem.name]) || 0;
-    const recipeTotal = usage.totals.get(catalogItem.name);
-    const nextAmount = recipeTotal?.amount || 0;
-    item.out = adjustedOut(item.out, previousAmount, nextAmount);
-    if (nextAmount > 0) {
-      item.recipeOutUnit = recipeTotal.unit;
-      nextApplied[catalogItem.name] = nextAmount;
-    } else {
-      delete item.recipeOutUnit;
-    }
-    return item;
-  });
-
-  const nextDay = {
-    ...(existingDay || {}),
+  database.records = applyRecipeUsageToRecords(
+    database.records,
     date,
-    area: "barista",
-    items,
-    recipeOutApplied: nextApplied
-  };
-  if (recordIndex >= 0) database.records[recordIndex] = nextDay;
-  else database.records.push(nextDay);
+    usage,
+    catalogs.value
+  );
   localStorage.setItem(TESTING_INVENTORY_KEY, JSON.stringify(database));
-  return { usage, day: nextDay };
+  return { usage, applied: true };
+}
+
+function restoreLocalStorageValue(key, value) {
+  if (value === null) localStorage.removeItem(key);
+  else localStorage.setItem(key, value);
+}
+
+async function persistSharedRecipe(recipe) {
+  if (!isBarista() || !props.user?.id || !supabase) {
+    throw new Error("Perubahan resep bersama hanya dapat disimpan oleh akun Barista.");
+  }
+  const { error } = await supabase
+    .from("barista_recipes_shared")
+    .upsert({
+      ...recipe,
+      updated_by: props.user.id
+    }, { onConflict: "id" });
+  if (error) throw error;
+  sharedRecipeRows.value = normalizeSharedRecipes([
+    ...sharedRecipeRows.value.filter(item => item.id !== recipe.id),
+    recipe
+  ]);
+}
+
+function persistRecipeSalesAndOut(date, sales) {
+  const previousInventory = localStorage.getItem(TESTING_INVENTORY_KEY);
+  const previousSales = localStorage.getItem(RECIPE_SALES_KEY);
+  try {
+    const result = applyUsageToLocalInventory(date, sales);
+    const updatedSales = { ...recipeSalesByDate.value, [date]: sales };
+    saveRecipeSales(updatedSales);
+    recipeSalesByDate.value = updatedSales;
+    return result;
+  } catch (error) {
+    try {
+      restoreLocalStorageValue(TESTING_INVENTORY_KEY, previousInventory);
+      restoreLocalStorageValue(RECIPE_SALES_KEY, previousSales);
+    } catch (rollbackError) {
+      throw new Error(
+        `${error.message} Gagal memulihkan data lokal setelah perubahan gagal: ${rollbackError.message}`
+      );
+    }
+    throw error;
+  }
 }
 
 async function applyRecipeSales(date, sales, confirmWarnings) {
@@ -484,17 +782,19 @@ async function applyRecipeSales(date, sales, confirmWarnings) {
   const issueCount = usage.unmatched.size + usage.unitIssues.size + usage.incomplete.length;
   if (issueCount && confirmWarnings) {
     const accepted = window.confirm(
-      `${issueCount} bahan atau takaran belum dapat dihitung dengan aman. Hanya bahan yang cocok akan diterapkan ke draft Out Barista. Lanjutkan?`
+      `${issueCount} bahan atau takaran belum dapat dihitung dengan aman. Hanya bahan yang cocok akan diterapkan ke draft Out area inventory terkait. Lanjutkan?`
     );
     if (!accepted) return false;
   }
 
-  const updatedSales = { ...recipeSalesByDate.value, [date]: sales };
-  saveRecipeSales(updatedSales);
-  recipeSalesByDate.value = updatedSales;
-  applyUsageToLocalInventory(date, sales);
-  setStatus(`Kontribusi resep diperbarui pada draft Out Barista Testing tanggal ${date}. Nilai sebelumnya tidak digandakan; data belum disubmit.`, "good");
-  emit("navigate-inventory", { date, area: "barista", shift: "Middle" });
+  const result = persistRecipeSalesAndOut(date, sales);
+  const warnings = usageWarnings(result.usage);
+  const targetArea = [...usage.totals.values()][0]?.area || "barista";
+  setStatus(warnings.length
+    ? `Penjualan disimpan; Out yang cocok diperbarui otomatis. ${warnings.length} bahan perlu ditinjau.`
+    : "Penjualan disimpan dan Out inventory diperbarui otomatis.",
+  warnings.length ? "warn" : "good");
+  if (result.applied) emit("navigate-inventory", { date, area: targetArea, shift: "Middle" });
   return true;
 }
 
@@ -656,7 +956,7 @@ async function confirmSalesImport() {
   const unmatchedCount = salesSummary.value.unmatchedCount;
   const incompleteCount = salesRecipeWarnings.value.length;
   const accepted = window.confirm(
-    `Terapkan ${Object.keys(counts).length} menu yang cocok dari ${pendingImport.value.fileName} ke draft Out Barista tanggal ${salesDate.value}?\n` +
+    `Terapkan ${Object.keys(counts).length} menu yang cocok dari ${pendingImport.value.fileName} ke draft Out inventory terkait tanggal ${salesDate.value}?\n` +
     "Penjualan menggunakan Total Sold dikurangi Total Refunded. Angka penjualan lokal menggantikan angka resep yang sebelumnya digunakan pada tanggal ini; penghitungan ulang tidak menggandakan Out." +
     (unmatchedCount ? `\n${unmatchedCount} item tanpa resep akan dilewati.` : "") +
     (incompleteCount ? `\n${incompleteCount} bahan atau takaran belum dapat dihitung dan akan dilewati (lihat daftar di preview).` : "")
@@ -673,46 +973,68 @@ async function confirmSalesImport() {
   }
 }
 
-async function applyRecipePageSales() {
-  if (!isValidDate(recipeDate.value)) return reportError("Tanggal simulasi tidak valid.");
-  applying.value = true;
-  try {
-    await applyRecipeSales(recipeDate.value, currentSales.value, true);
-  } catch (error) {
-    reportError(error, "Gagal menerapkan resep: ");
-  } finally {
-    applying.value = false;
-  }
-}
-
 watch(
   () => props.mode,
-  (nextMode, previousMode) => {
-    if (previousMode === "recipes" && nextMode !== "recipes") {
-      resetSalesForDate(recipeDate.value);
-    }
+  () => {
     pendingImport.value = null;
   }
 );
 
 onMounted(async () => {
-  if (!isTester()) {
-    reportError("Halaman Resep dan Upload Penjualan hanya tersedia untuk akun Testing.");
+  window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  if ((props.mode === "salesUpload" && !isTester()) ||
+      (props.mode === "recipes" && !isTester() && !isBarista())) {
+    reportError("Upload Penjualan hanya tersedia untuk Testing; halaman Resep tersedia untuk Testing dan Barista.");
     return;
   }
   try {
-    recipeSalesByDate.value = readRecipeSales();
-    await loadCatalog();
+    if (isTester()) {
+      recipeSalesByDate.value = readRecipeSales();
+      customRecipes.value = readCustomRecipes();
+      recipeOverrides.value = readRecipeOverrides();
+      const database = readLocalInventory();
+      const detachedRecords = detachRecipeOutWithoutSales(
+        database.records,
+        recipeSalesByDate.value
+      );
+      if (detachedRecords.some((record, index) => record !== database.records[index])) {
+        // Older versions reset sales counts on exit but retained their Out contribution.
+        database.records = detachedRecords;
+        localStorage.setItem(TESTING_INVENTORY_KEY, JSON.stringify(database));
+      }
+    }
+    await Promise.all([
+      loadCatalogs(),
+      isBarista() ? loadSharedRecipes() : Promise.resolve()
+    ]);
     if (!recipes.value.length) {
       setStatus("Data resep tidak tersedia. Pastikan barista_recipes.js dimuat oleh aplikasi Vue.", "warn");
+    } else if (isTester()) {
+      const activeSales = currentSales.value;
+      if (Object.values(activeSales).some(quantity => Number(quantity) > 0)) {
+        const result = persistRecipeSalesAndOut(recipeDate.value, activeSales);
+        const warnings = usageWarnings(result.usage);
+        if (warnings.length) {
+          setStatus(`Out resep disinkronkan; ${warnings.length} bahan perlu ditinjau.`, "warn");
+        }
+      }
     }
   } catch (error) {
     reportError(error, "Gagal memuat data resep atau katalog: ");
   }
 });
 
+function onSharedDataUpdated(event) {
+  if (event.detail?.table === "inventory_catalog_items") {
+    void loadCatalogs().catch(error => reportError(error, "Gagal memuat ulang katalog inventory: "));
+  }
+  if (event.detail?.table === "barista_recipes_shared" && isBarista()) {
+    void loadSharedRecipes().catch(error => reportError(error, "Gagal memuat ulang resep bersama: "));
+  }
+}
+
 onBeforeUnmount(() => {
-  if (props.mode === "recipes") resetSalesForDate(recipeDate.value);
+  window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
 });
 </script>
 
@@ -720,33 +1042,57 @@ onBeforeUnmount(() => {
   <section class="recipes-sales-page">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">{{ mode === "recipes" ? "SIMULASI LOKAL TESTING" : "IMPOR CAFEKU · TESTING" }}</p>
+        <p class="eyebrow">
+          {{ mode === "salesUpload" ? "IMPOR CAFEKU · TESTING" : isTester() ? "SIMULASI LOKAL TESTING" : "RESEP BERSAMA BARISTA" }}
+        </p>
         <h1>{{ mode === "recipes" ? "Resep Barista" : "Upload Penjualan" }}</h1>
         <p class="muted">
           {{ mode === "recipes"
-            ? "Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep."
+            ? isTester()
+              ? "Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep."
+              : "Lihat dan kelola resep Barista. Perubahan dibagikan melalui Supabase."
             : "Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan." }}
         </p>
       </div>
-      <button
-        v-if="mode === 'recipes'"
-        class="secondary-button"
-        type="button"
-        :disabled="!recipes.length"
-        @click="incrementAllRecipes"
-      >
-        +1 Semua Menu
-      </button>
+      <div v-if="mode === 'recipes'" class="recipe-header-actions">
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="applying"
+          @click="startCreatingRecipe"
+        >
+          Tambah Menu
+        </button>
+        <button
+          v-if="isTester()"
+          class="secondary-button"
+          type="button"
+          :disabled="!recipeSaleCount || applying"
+          title="Reset jumlah terjual pada tanggal simulasi yang dipilih"
+          @click="resetRecipeSales"
+        >
+          Reset Terjual
+        </button>
+        <button
+          v-if="isTester()"
+          class="secondary-button"
+          type="button"
+          :disabled="!recipes.length || applying"
+          @click="incrementAllRecipes"
+        >
+          +1 Semua Menu
+        </button>
+      </div>
     </header>
 
     <p v-if="statusMessage" class="notice" :class="statusType" role="status">{{ statusMessage }}</p>
-    <div v-if="!isTester()" class="notice error" role="alert">
-      Halaman Resep dan Upload Penjualan hanya tersedia untuk akun Testing.
+    <div v-if="!canViewRecipes()" class="notice error" role="alert">
+      Upload Penjualan hanya tersedia untuk Testing, sedangkan halaman Resep tersedia untuk Testing dan Barista.
     </div>
 
     <template v-else-if="mode === 'recipes'">
-      <div class="toolbar card">
-        <label>
+      <div class="toolbar card" :class="{ 'toolbar-barista': isBarista() }">
+        <label v-if="isTester()">
           Tanggal simulasi
           <input v-model="recipeDate" type="date" />
         </label>
@@ -761,54 +1107,215 @@ onBeforeUnmount(() => {
           Cari menu
           <input v-model="search" type="search" placeholder="Nama menu" />
         </label>
-        <div class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>porsi</span></div>
+        <div v-if="isTester()" class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>porsi</span></div>
       </div>
 
       <div class="card table-card">
         <div class="table-scroll">
           <table>
             <thead>
-              <tr><th>Menu</th><th>Takaran resep per menu</th><th>Terjual</th></tr>
+              <tr>
+                <th>Menu</th>
+                <th>Takaran resep per menu</th>
+                <th v-if="isTester()">Terjual</th>
+                <th>Aksi</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="recipe in visibleRecipes" :key="recipe.id">
                 <td><strong>{{ recipe.name }}</strong><small class="category-note">{{ recipe.category }}</small></td>
                 <td class="ingredients">
-                  <span v-for="([name, amount, unit, note], index) in recipe.ingredients" :key="`${name}-${index}`">
+                  <span v-for="([name, amount, unit, sourceArea, note], index) in recipe.ingredients" :key="`${name}-${sourceArea}-${index}`">
                     {{ name }}:
                     <span v-if="Number.isFinite(amount) && unit">{{ amount }} {{ unit }}</span>
-                    <span v-else class="pill">{{ Number.isFinite(amount) ? `${amount} ` : "" }}{{ note || "Takaran belum lengkap" }}</span>
+                    <span v-else class="pill">{{ Number.isFinite(amount) ? `${amount} ` : "" }}{{ ingredientNote(sourceArea, note) }}</span>
+                    <small class="ingredient-area">· {{ ingredientAreaLabel(name, sourceArea) }}</small>
                   </span>
                 </td>
-                <td>
+                <td v-if="isTester()">
                   <div class="quantity-control" role="group" :aria-label="`Jumlah ${recipe.name} terjual`">
                     <button
                       type="button"
                       :aria-label="`Kurangi ${recipe.name} terjual`"
-                      :disabled="!(Number(currentSales[recipe.id]) > 0)"
+                      :disabled="applying || !(Number(currentSales[recipe.id]) > 0)"
                       @click="updateRecipeQuantity(recipe.id, -1)"
                     >&minus;</button>
                     <output aria-live="polite">{{ currentSales[recipe.id] || 0 }}</output>
                     <button
                       type="button"
                       :aria-label="`Tambah ${recipe.name} terjual`"
+                      :disabled="applying"
                       @click="updateRecipeQuantity(recipe.id, 1)"
                     >+</button>
                   </div>
                 </td>
+                <td>
+                  <button
+                    class="secondary-button edit-recipe-button"
+                    type="button"
+                    :aria-label="`Edit resep ${recipe.name}`"
+                    :disabled="applying"
+                    @click="startEditingRecipe(recipe)"
+                  >Edit resep</button>
+                </td>
               </tr>
-              <tr v-if="!visibleRecipes.length"><td colspan="3" class="empty-cell">Tidak ada menu yang cocok.</td></tr>
+              <tr v-if="!visibleRecipes.length">
+                <td :colspan="isTester() ? 4 : 3" class="empty-cell">Tidak ada menu yang cocok.</td>
+              </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <div class="summary-grid">
+      <div
+        v-if="editingRecipe || isCreatingRecipe"
+        class="recipe-modal-backdrop"
+        @click.self="closeRecipeEditor()"
+      >
+        <section
+          class="card recipe-editor"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="recipe-edit-title"
+        >
+          <header class="recipe-editor-heading">
+            <div>
+              <h2 id="recipe-edit-title">
+                {{ isCreatingRecipe ? "Tambah Menu" : `Edit resep ${editingRecipe.name}` }}
+              </h2>
+              <p class="muted">Pilih area sumber, bahan dari Daily Inventory, lalu atur takaran untuk satu menu.</p>
+            </div>
+            <button
+              class="secondary-button"
+              type="button"
+              aria-label="Tutup edit resep"
+              :disabled="applying"
+              @click="closeRecipeEditor()"
+            >
+              Tutup
+            </button>
+          </header>
+          <form @submit.prevent="saveRecipeEdit">
+            <div v-if="isCreatingRecipe" class="recipe-details-fields">
+              <label>
+                <span>Judul menu</span>
+                <input
+                  v-model="recipeDraft.name"
+                  aria-label="Judul menu"
+                  maxlength="80"
+                  :disabled="applying"
+                  required
+                />
+              </label>
+              <label>
+                <span>Kategori</span>
+                <input
+                  v-model="recipeDraft.category"
+                  aria-label="Kategori menu"
+                  list="recipe-category-options"
+                  maxlength="40"
+                  :disabled="applying"
+                  required
+                />
+                <datalist id="recipe-category-options">
+                  <option v-for="name in categories" :key="name" :value="name" />
+                </datalist>
+              </label>
+            </div>
+            <div class="recipe-ingredient-list">
+              <div
+                v-for="(ingredient, index) in recipeDraft.ingredients"
+                :key="index"
+                class="recipe-ingredient-row"
+              >
+                <label>
+                  <span>Ambil dari</span>
+                  <select
+                    v-model="ingredient.area"
+                    :aria-label="`Area inventory bahan baris ${index + 1}`"
+                    :disabled="applying"
+                    required
+                    @change="changeRecipeIngredientArea(ingredient)"
+                  >
+                    <option v-for="area in RECIPE_INVENTORY_AREAS" :key="area" :value="area">
+                      {{ RECIPE_AREA_LABELS[area] }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  <span>Bahan {{ index + 1 }}</span>
+                  <select
+                    v-model="ingredient.name"
+                    :aria-label="`Bahan resep baris ${index + 1}`"
+                    :disabled="applying"
+                    required
+                    @change="selectRecipeIngredient(ingredient)"
+                  >
+                    <option value="" disabled>Pilih bahan Daily Inventory</option>
+                    <option
+                      v-for="item in catalogs[ingredient.area]"
+                      :key="item.id || item.name"
+                      :value="item.name"
+                    >
+                      {{ item.name }}{{ item.unit ? ` (${item.unit})` : "" }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  <span>Takaran per menu</span>
+                  <input
+                    v-model="ingredient.amount"
+                    :aria-label="`Takaran bahan baris ${index + 1}`"
+                    type="number"
+                    min="0"
+                    step="any"
+                    :disabled="applying"
+                    required
+                  />
+                </label>
+                <label>
+                  <span>Satuan</span>
+                  <select
+                    v-model="ingredient.unit"
+                    :aria-label="`Satuan bahan baris ${index + 1}`"
+                    :disabled="applying"
+                    required
+                  >
+                    <option v-for="unit in recipeUnitOptions(ingredient)" :key="unit" :value="unit">
+                      {{ unit }}
+                    </option>
+                  </select>
+                </label>
+                <button
+                  class="remove-ingredient-button"
+                  type="button"
+                  :aria-label="`Hapus bahan baris ${index + 1}`"
+                  :disabled="applying"
+                  @click="removeRecipeIngredient(index)"
+                >Hapus</button>
+              </div>
+            </div>
+            <button class="secondary-button" type="button" :disabled="applying" @click="addRecipeIngredient">
+              Tambah bahan
+            </button>
+            <p v-if="recipeEditError" class="notice error" role="alert">{{ recipeEditError }}</p>
+            <div class="recipe-editor-actions">
+              <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeEditor()">Batal</button>
+              <button class="primary-button" type="submit" :disabled="applying">
+                {{ isCreatingRecipe ? "Tambah Menu" : "Simpan resep" }}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <div v-if="isTester()" class="summary-grid">
         <section class="card">
-          <h2>Bahan yang cocok ke katalog Barista</h2>
+          <h2>Pemakaian bahan per area inventory</h2>
           <ul v-if="recipeTotals.length">
-            <li v-for="item in recipeTotals" :key="item.name">
-              {{ item.name }}: {{ formatAmount(item.amount) }} {{ item.unit }}
+            <li v-for="item in recipeTotals" :key="`${item.area}-${item.name}`">
+              {{ ingredientAreaLabel(item.name, item.area) }} — {{ item.name }}:
+              {{ formatAmount(item.amount) }} {{ item.unit }}
             </li>
           </ul>
           <p v-else class="muted">Belum ada bahan yang dapat dipetakan.</p>
@@ -818,11 +1325,8 @@ onBeforeUnmount(() => {
           <ul><li v-for="(warning, index) in recipeWarnings" :key="index">{{ warning }}</li></ul>
         </section>
       </div>
-      <div class="action-row">
-        <span class="muted">Perkiraan berdasarkan takaran resep; data tersimpan di browser Testing.</span>
-        <button class="primary-button" type="button" :disabled="applying || (!recipeTotals.length && !hasAppliedRecipe)" @click="applyRecipePageSales">
-          {{ applying ? "Menerapkan..." : "Terapkan ke draft Out Barista" }}
-        </button>
+      <div v-if="isTester()" class="action-row">
+        <span class="muted">Perubahan jumlah terjual langsung memperbarui Out di area inventory bahan; resep dan jumlah tetap tersimpan saat berpindah halaman.</span>
       </div>
     </template>
 
@@ -859,7 +1363,7 @@ onBeforeUnmount(() => {
             </p>
           </div>
           <button class="primary-button" type="button" :disabled="!canApplySales" @click="confirmSalesImport">
-            {{ applying ? "Menerapkan..." : "Terapkan ke draft Out Barista" }}
+            {{ applying ? "Menerapkan..." : "Terapkan ke draft inventory" }}
           </button>
         </header>
         <p class="notice warn">
@@ -896,12 +1400,14 @@ onBeforeUnmount(() => {
 <style scoped>
 .recipes-sales-page { display: grid; gap: 16px; }
 .page-heading, .preview-heading, .action-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.recipe-header-actions { display: flex; align-items: center; gap: 8px; }
 .page-heading h1, .preview-heading h2 { margin: 0; }
 .page-heading p, .preview-heading p { margin: 6px 0 0; }
 .eyebrow { margin: 0 0 5px; color: #64748b; font-size: .75rem; font-weight: 700; letter-spacing: .08em; }
 .muted { color: #64748b; }
 .card { min-width: 0; padding: 16px; border: 1px solid #dfe7eb; border-radius: 12px; background: #fff; }
 .toolbar { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(180px, 1fr) auto; align-items: end; gap: 12px; }
+.toolbar-barista { grid-template-columns: minmax(180px, .8fr) minmax(220px, 1fr); }
 .recipes-sales-page label { display: grid; gap: 6px; color: #334155; font-size: .9rem; font-weight: 600; }
 .recipes-sales-page input, .recipes-sales-page select { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font: inherit; }
 .sale-total { display: flex; align-items: baseline; gap: 6px; min-height: 42px; color: #475569; }
@@ -917,6 +1423,20 @@ tbody tr:last-child td { border-bottom: 0; }
 .ingredients { min-width: 240px; color: #475569; font-size: .9rem; line-height: 1.65; }
 .ingredients > span { display: block; }
 .pill { color: #9a3412; }
+.edit-recipe-button { min-height: 36px; padding: 6px 10px; white-space: nowrap; }
+.recipe-modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgb(15 23 42 / 55%); }
+.recipe-editor { width: min(1120px, 100%); max-height: min(90vh, 900px); overflow-y: auto; }
+.recipe-editor-heading, .recipe-editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.recipe-editor-heading { margin-bottom: 18px; }
+.recipe-editor-heading h2 { margin: 0; }
+.recipe-editor-heading p { margin: 6px 0 0; }
+.recipe-editor form { display: grid; gap: 14px; }
+.recipe-details-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.recipe-ingredient-list { display: grid; gap: 10px; }
+.recipe-ingredient-row { display: grid; grid-template-columns: minmax(110px, .4fr) minmax(200px, 1fr) minmax(130px, .55fr) minmax(100px, .4fr) auto; align-items: end; gap: 10px; padding: 12px; border: 1px solid #e2e8f0; border-radius: 9px; }
+.recipe-ingredient-row label { min-width: 0; }
+.remove-ingredient-button { min-height: 42px; padding: 8px 10px; border: 1px solid #fecaca; border-radius: 8px; background: #fff; color: #b91c1c; font: inherit; cursor: pointer; }
+.recipe-editor-actions { justify-content: flex-end; padding-top: 12px; border-top: 1px solid #e8eef1; }
 .quantity-control { display: inline-flex; align-items: center; gap: 8px; }
 .quantity-control button { width: 42px; height: 42px; border: 1px solid #cbd5e1; border-radius: 9px; background: #f8fafc; color: #0f172a; font-size: 1.2rem; cursor: pointer; }
 .quantity-control button:disabled { opacity: .45; cursor: not-allowed; }
@@ -947,8 +1467,13 @@ tbody tr:last-child td { border-bottom: 0; }
   .toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .search-field { grid-column: 1 / -1; }
   .upload-toolbar { grid-template-columns: 1fr; }
+  .recipe-details-fields { grid-template-columns: 1fr; }
+  .recipe-ingredient-row { grid-template-columns: 1fr; }
   .page-heading, .preview-heading, .action-row { align-items: stretch; flex-direction: column; }
-  .page-heading > button, .preview-heading > button, .action-row > button { width: 100%; }
+  .page-heading > button, .preview-heading > button, .action-row > button,
+  .recipe-header-actions { width: 100%; }
+  .recipe-header-actions { flex-direction: column; }
+  .recipe-header-actions > button { width: 100%; }
   th, td { padding: 9px; }
 }
 </style>

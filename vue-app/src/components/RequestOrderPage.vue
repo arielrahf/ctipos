@@ -13,7 +13,6 @@ const props = defineProps({
 });
 const emit = defineEmits(["area-change"]);
 
-const testingCatalogKey = "diw_v02_testing_catalog";
 const catalog = ref([]);
 const quantities = ref([]);
 const loading = ref(false);
@@ -55,63 +54,11 @@ function normalizeCatalogItems(items) {
     }));
 }
 
-function localSourceCatalog(areaName) {
-  const sourceCatalog = window.inventoryCatalog || {};
-  return normalizeCatalogItems((sourceCatalog[areaName] || []).map((name, index) => ({
-    id: `testing-${areaName}-${index}`,
-    name,
-    unit: "",
-    sort_order: index
-  })));
-}
-
-function loadTestingCatalogOverride(areaName) {
-  const saved = localStorage.getItem(testingCatalogKey);
-  if (saved === null) return null;
-
-  const parsed = JSON.parse(saved);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Data katalog lokal Testing tidak valid.");
-  }
-  const items = parsed[areaName];
-  if (!Array.isArray(items)) {
-    throw new Error(`Data katalog lokal Testing untuk ${areaLabel.value} tidak valid.`);
-  }
-  return items.map((item, index) => {
-    if (!item || typeof item.name !== "string" || !item.name.trim()) {
-      throw new Error(`Nama barang katalog Testing pada baris ${index + 1} tidak valid.`);
-    }
-    const sortOrder = Number(item.sort_order);
-    return {
-      id: String(item.id || `testing-${areaName}-${index}`),
-      name: item.name.trim(),
-      unit: String(item.unit || "").trim(),
-      sort_order: Number.isFinite(sortOrder) ? sortOrder : index
-    };
-  });
-}
-
 async function loadCatalog() {
   loading.value = true;
   loadError.value = "";
   try {
-    if (props.isTester) {
-      const localCatalog = loadTestingCatalogOverride(area.value);
-      if (localCatalog !== null) {
-        catalog.value = localCatalog;
-        quantities.value = catalog.value.map(() => "");
-        return;
-      }
-    }
-
-    if (!supabase) {
-      if (props.isTester) {
-        catalog.value = localSourceCatalog(area.value);
-        quantities.value = catalog.value.map(() => "");
-        return;
-      }
-      throw new Error("Supabase belum dikonfigurasi.");
-    }
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
 
     const { data, error } = await supabase
       .from("inventory_catalog_items")
@@ -122,9 +69,6 @@ async function loadCatalog() {
 
     if (error) throw error;
     catalog.value = normalizeCatalogItems(data);
-    if (props.isTester && catalog.value.length === 0) {
-      catalog.value = localSourceCatalog(area.value);
-    }
     quantities.value = catalog.value.map(() => "");
   } catch (error) {
     console.error("Gagal memuat katalog Request Order:", error);

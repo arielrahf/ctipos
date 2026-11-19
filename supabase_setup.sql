@@ -9,6 +9,8 @@ create table if not exists public.inventory_sessions (
   shift text not null check (shift in ('Opening','Closing','Daily')),
   submitted_by uuid references auth.users(id) on delete set null,
   submitted_by_name text not null,
+  submitted_by_names text[] not null default '{}'::text[],
+  submitted_by_users uuid[] not null default '{}'::uuid[],
   submitted_by_role text,
   items jsonb not null,
   is_submitted boolean not null default true,
@@ -53,6 +55,22 @@ create table if not exists public.inventory_catalog_source_state (
   updated_by uuid references auth.users(id) on delete set null
 );
 
+create table if not exists public.inventory_area_columns (
+  area text primary key check (area in ('waiter', 'kitchen', 'barista')),
+  columns jsonb not null default '[]'::jsonb check (jsonb_typeof(columns) = 'array'),
+  updated_by uuid references auth.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.barista_recipes_shared (
+  id text primary key check (length(trim(id)) > 0),
+  name text not null check (length(trim(name)) > 0),
+  category text not null check (length(trim(category)) > 0),
+  ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
+  updated_by uuid references auth.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
 -- Migrasi tabel dari versi waiter satu-area.
 alter table public.inventory_sessions
   add column if not exists area text not null default 'waiter';
@@ -60,6 +78,10 @@ alter table public.inventory_sessions
   add column if not exists is_submitted boolean not null default true;
 alter table public.inventory_sessions
   add column if not exists submitted_by_role text;
+alter table public.inventory_sessions
+  add column if not exists submitted_by_names text[] not null default '{}'::text[];
+alter table public.inventory_sessions
+  add column if not exists submitted_by_users uuid[] not null default '{}'::uuid[];
 
 -- Keep Daily accepted by the table constraint for historical rows; the trigger
 -- below prevents any new Daily submissions.
@@ -80,7 +102,47 @@ create or replace function public.set_inventory_server_timestamp()
 returns trigger language plpgsql as $$
 declare
   actor_role text;
+  contributor_names text[];
+  contributor_users uuid[];
 begin
+  if current_user = 'postgres'
+    and current_setting('kopinisihub.remove_inventory_column', true) = 'on' then
+    return new;
+  end if;
+  -- Upserts replace the latest snapshot while retaining unique shift submitters.
+  if tg_op = 'INSERT' then
+    contributor_names := case
+      when nullif(trim(new.submitted_by_name), '') is null then '{}'::text[]
+      else array[new.submitted_by_name]
+    end;
+    contributor_users := case
+      when new.submitted_by is null then '{}'::uuid[]
+      else array[new.submitted_by]
+    end;
+  else
+    contributor_names := coalesce(old.submitted_by_names, '{}'::text[]);
+    contributor_users := coalesce(old.submitted_by_users, '{}'::uuid[]);
+    if cardinality(contributor_names) = 0
+      and nullif(trim(old.submitted_by_name), '') is not null then
+      contributor_names := array[old.submitted_by_name];
+    end if;
+    if cardinality(contributor_users) = 0 and old.submitted_by is not null then
+      contributor_users := array[old.submitted_by];
+    end if;
+    if new.submitted_by is not null
+      and not (new.submitted_by = any(contributor_users)) then
+      contributor_users := array_append(contributor_users, new.submitted_by);
+      if nullif(trim(new.submitted_by_name), '') is not null
+        and not (new.submitted_by_name = any(contributor_names)) then
+        contributor_names := array_append(contributor_names, new.submitted_by_name);
+      end if;
+    end if;
+  end if;
+  new.submitted_by_names := contributor_names;
+  new.submitted_by_users := contributor_users;
+  if cardinality(contributor_names) > 0 then
+    new.submitted_by_name := array_to_string(contributor_names, ' & ');
+  end if;
   actor_role := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter');
   if actor_role not in ('admin', 'waiter', 'kitchen', 'barista', 'tester') then
     actor_role := 'waiter';
@@ -255,6 +317,10 @@ $$;
 create or replace function public.enforce_inventory_operational_date()
 returns trigger language plpgsql as $$
 begin
+  if current_user = 'postgres'
+    and current_setting('kopinisihub.remove_inventory_column', true) = 'on' then
+    return new;
+  end if;
   perform public.enforce_inventory_shift_window(new.area, new.operational_date, new.shift);
   return new;
 end;
@@ -268,6 +334,10 @@ for each row execute function public.enforce_inventory_operational_date();
 create or replace function public.enforce_inventory_daily_movement()
 returns trigger language plpgsql as $$
 begin
+  if current_user = 'postgres'
+    and current_setting('kopinisihub.remove_inventory_column', true) = 'on' then
+    return new;
+  end if;
   if new.updated_by is distinct from auth.uid() then
     raise exception 'Pengisi pergerakan harian tidak sesuai dengan akun login.';
   end if;
@@ -316,10 +386,14 @@ alter table public.inventory_sessions enable row level security;
 alter table public.work_schedules enable row level security;
 alter table public.inventory_daily_movements enable row level security;
 grant select, insert, update, delete on public.inventory_daily_movements to authenticated;
+alter table public.inventory_area_columns enable row level security;
+grant select, insert, update on public.inventory_area_columns to authenticated;
 alter table public.inventory_catalog_items enable row level security;
 grant select, insert, update, delete on public.inventory_catalog_items to authenticated;
 alter table public.inventory_catalog_source_state enable row level security;
 grant select, insert, update on public.inventory_catalog_source_state to authenticated;
+alter table public.barista_recipes_shared enable row level security;
+grant select, insert, update on public.barista_recipes_shared to authenticated;
 
 -- Role admin harus diset pada app_metadata melalui jalur tepercaya
 -- (Supabase Admin API/server), bukan user_metadata yang dapat diubah user.
@@ -365,6 +439,37 @@ create policy "admin users can delete inventory history"
 on public.inventory_sessions for delete
 to authenticated using (
   coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+);
+
+drop policy if exists "authenticated users can read inventory area columns" on public.inventory_area_columns;
+create policy "authenticated users can read inventory area columns"
+on public.inventory_area_columns for select
+to authenticated using (true);
+
+drop policy if exists "users can insert inventory area columns" on public.inventory_area_columns;
+create policy "users can insert inventory area columns"
+on public.inventory_area_columns for insert
+to authenticated with check (
+  updated_by = auth.uid()
+  and (
+    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
+  )
+);
+
+drop policy if exists "users can update inventory area columns" on public.inventory_area_columns;
+create policy "users can update inventory area columns"
+on public.inventory_area_columns for update
+to authenticated using (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
+)
+with check (
+  updated_by = auth.uid()
+  and (
+    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
+  )
 );
 
 drop policy if exists "users can read daily inventory movements" on public.inventory_daily_movements;
@@ -436,6 +541,32 @@ drop policy if exists "authenticated users can read inventory catalog" on public
 create policy "authenticated users can read inventory catalog"
 on public.inventory_catalog_items for select
 to authenticated using (true);
+
+drop policy if exists "barista users can read shared recipes" on public.barista_recipes_shared;
+create policy "barista users can read shared recipes"
+on public.barista_recipes_shared for select
+to authenticated using (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+);
+
+drop policy if exists "barista users can insert shared recipes" on public.barista_recipes_shared;
+create policy "barista users can insert shared recipes"
+on public.barista_recipes_shared for insert
+to authenticated with check (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+  and updated_by = auth.uid()
+);
+
+drop policy if exists "barista users can update shared recipes" on public.barista_recipes_shared;
+create policy "barista users can update shared recipes"
+on public.barista_recipes_shared for update
+to authenticated using (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+)
+with check (
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+  and updated_by = auth.uid()
+);
 
 drop policy if exists "admin users can insert inventory catalog" on public.inventory_catalog_items;
 create policy "admin users can insert inventory catalog"
@@ -519,6 +650,86 @@ $$;
 revoke all on function public.delete_inventory_day(date, text) from public;
 grant execute on function public.delete_inventory_day(date, text) to authenticated;
 
+create or replace function public.remove_inventory_custom_column(
+  p_area text,
+  p_column_key text
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  changed_rows integer := 0;
+  affected_rows integer := 0;
+begin
+  if p_area not in ('waiter', 'kitchen', 'barista') then
+    raise exception 'Area inventory tidak valid.';
+  end if;
+  if p_column_key !~ '^custom_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    raise exception 'Kolom yang diminta bukan kolom custom yang valid.';
+  end if;
+  if actor_role <> 'admin' and actor_role <> p_area then
+    raise exception 'Role akun tidak dapat mengubah kolom area ini.';
+  end if;
+
+  perform set_config('kopinisihub.remove_inventory_column', 'on', true);
+
+  update public.inventory_sessions as session
+  set items = (
+    select coalesce(jsonb_agg(item.value - p_column_key order by item.ordinality), '[]'::jsonb)
+    from jsonb_array_elements(
+      case when jsonb_typeof(session.items) = 'array' then session.items else '[]'::jsonb end
+    ) with ordinality as item(value, ordinality)
+  )
+  where session.area = p_area
+    and exists (
+      select 1
+      from jsonb_array_elements(
+        case when jsonb_typeof(session.items) = 'array' then session.items else '[]'::jsonb end
+      ) as item(value)
+      where item.value ? p_column_key
+    );
+  get diagnostics changed_rows = row_count;
+  affected_rows := affected_rows + changed_rows;
+
+  update public.inventory_daily_movements as movement
+  set items = (
+    select coalesce(jsonb_agg(item.value - p_column_key order by item.ordinality), '[]'::jsonb)
+    from jsonb_array_elements(
+      case when jsonb_typeof(movement.items) = 'array' then movement.items else '[]'::jsonb end
+    ) with ordinality as item(value, ordinality)
+  )
+  where movement.area = p_area
+    and exists (
+      select 1
+      from jsonb_array_elements(
+        case when jsonb_typeof(movement.items) = 'array' then movement.items else '[]'::jsonb end
+      ) as item(value)
+      where item.value ? p_column_key
+    );
+  get diagnostics changed_rows = row_count;
+  affected_rows := affected_rows + changed_rows;
+
+  update public.inventory_area_columns as config
+  set columns = (
+      select coalesce(jsonb_agg(column_definition.value order by column_definition.ordinality), '[]'::jsonb)
+      from jsonb_array_elements(config.columns) with ordinality as column_definition(value, ordinality)
+      where column_definition.value ->> 'key' <> p_column_key
+    ),
+    updated_by = auth.uid(),
+    updated_at = now()
+  where config.area = p_area;
+
+  perform set_config('kopinisihub.remove_inventory_column', 'off', true);
+  return affected_rows;
+end;
+$$;
+alter function public.remove_inventory_custom_column(text, text) owner to postgres;
+revoke all on function public.remove_inventory_custom_column(text, text) from public;
+grant execute on function public.remove_inventory_custom_column(text, text) to authenticated;
+
 do $$
 begin
   if exists (
@@ -558,6 +769,24 @@ begin
         and tablename = 'inventory_daily_movements'
     ) then
       alter publication supabase_realtime add table public.inventory_daily_movements;
+    end if;
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'inventory_area_columns'
+    ) then
+      alter publication supabase_realtime add table public.inventory_area_columns;
+    end if;
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'barista_recipes_shared'
+    ) then
+      alter publication supabase_realtime add table public.barista_recipes_shared;
     end if;
   else
     raise notice 'Publication supabase_realtime tidak ditemukan; aktifkan Realtime untuk katalog, jadwal, dan tabel inventory.';

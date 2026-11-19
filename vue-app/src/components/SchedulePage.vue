@@ -8,7 +8,6 @@ const props = defineProps({
   isTester: { type: Boolean, required: true }
 });
 
-const TEST_SCHEDULE_KEY = "diw_v02_testing_schedules";
 const SHIFT_OPTIONS = [
   ["", "—"],
   ["M", "M - Morning"],
@@ -26,7 +25,7 @@ const statusMessage = ref("");
 const statusType = ref("");
 const errorMessage = ref("");
 
-const canManage = computed(() => props.role === "admin" || props.isTester);
+const canManage = computed(() => props.role === "admin");
 const employees = computed(() => schedule.value?.schedule?.employees || []);
 const dates = computed(() => scheduleDates(schedule.value?.week_start));
 
@@ -62,14 +61,6 @@ function dateLabel(date) {
   }).format(new Date(`${date}T00:00:00Z`));
 }
 
-function localSchedules() {
-  const raw = localStorage.getItem(TEST_SCHEDULE_KEY);
-  if (!raw) return [];
-  const value = JSON.parse(raw);
-  if (!Array.isArray(value)) throw new Error("Penyimpanan jadwal Testing tidak valid.");
-  return value;
-}
-
 function setStatus(message, type = "warning") {
   statusMessage.value = message;
   statusType.value = type;
@@ -87,19 +78,14 @@ async function loadSchedule() {
   pending.value = true;
   errorMessage.value = "";
   try {
-    if (props.isTester) {
-      schedule.value = localSchedules()
-        .sort((a, b) => b.week_start.localeCompare(a.week_start))[0] || null;
-    } else {
-      const { data, error } = await supabase
-        .from("work_schedules")
-        .select("week_start, week_end, schedule, source_file_name")
-        .order("week_start", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      schedule.value = data;
-    }
+    const { data, error } = await supabase
+      .from("work_schedules")
+      .select("week_start, week_end, schedule, source_file_name")
+      .order("week_start", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    schedule.value = data;
   } catch (error) {
     console.error("Gagal memuat jadwal:", error);
     errorMessage.value = `Jadwal tidak dapat dimuat: ${scheduleDatabaseError(error)}`;
@@ -134,7 +120,7 @@ async function readFile(file) {
   errorMessage.value = "";
   pendingSchedule.value = null;
   if (!canManage.value) {
-    errorMessage.value = "Hanya Admin atau Testing yang dapat mengunggah jadwal.";
+    errorMessage.value = "Hanya Admin yang dapat mengunggah jadwal.";
     return;
   }
   if (!file) return;
@@ -219,28 +205,20 @@ async function saveSchedule() {
   errorMessage.value = "";
   try {
     const upload = pendingSchedule.value;
-    if (props.isTester) {
-      const existing = localSchedules().filter(item =>
-        item.week_start !== upload.week_start
-      );
-      localStorage.setItem(TEST_SCHEDULE_KEY, JSON.stringify([...existing, upload]));
-    } else {
-      if (props.role !== "admin") throw new Error("Hanya Admin yang dapat membagikan jadwal produksi.");
-      const { error } = await supabase
-        .from("work_schedules")
-        .upsert({
-          week_start: upload.week_start,
-          week_end: upload.week_end,
-          schedule: upload.schedule,
-          source_file_name: upload.source_file_name,
-          uploaded_by: props.user.id,
-          uploaded_by_name: props.user.user_metadata?.full_name ||
-            props.user.user_metadata?.name || props.user.email
-        }, { onConflict: "week_start" });
-      if (error) throw error;
-    }
+    const { error } = await supabase
+      .from("work_schedules")
+      .upsert({
+        week_start: upload.week_start,
+        week_end: upload.week_end,
+        schedule: upload.schedule,
+        source_file_name: upload.source_file_name,
+        uploaded_by: props.user.id,
+        uploaded_by_name: props.user.user_metadata?.full_name ||
+          props.user.user_metadata?.name || props.user.email
+      }, { onConflict: "week_start" });
+    if (error) throw error;
     setStatus(
-      `Jadwal ${dateLabel(upload.week_start)}–${dateLabel(upload.week_end)} ${props.isTester ? "tersimpan di browser ini untuk Testing" : "berhasil dibagikan"}.`,
+      `Jadwal ${dateLabel(upload.week_start)}–${dateLabel(upload.week_end)} berhasil dibagikan.`,
       "success"
     );
     pendingSchedule.value = null;
@@ -289,27 +267,19 @@ async function saveShift(employeeIndex, date, code) {
   shiftSaveKey.value = `${employeeIndex}-${date}`;
   errorMessage.value = "";
   try {
-    if (props.isTester) {
-      const schedules = localSchedules();
-      const index = schedules.findIndex(item => item.week_start === original.week_start);
-      if (index < 0) throw new Error("Jadwal Testing tidak ditemukan lagi.");
-      schedules[index] = updated;
-      localStorage.setItem(TEST_SCHEDULE_KEY, JSON.stringify(schedules));
-    } else {
-      const { data, error } = await supabase
-        .from("work_schedules")
-        .update({
-          schedule: updated.schedule,
-          uploaded_by: props.user.id,
-          uploaded_by_name: props.user.user_metadata?.full_name ||
-            props.user.user_metadata?.name || props.user.email
-        })
-        .eq("week_start", original.week_start)
-        .select("week_start")
-        .maybeSingle();
-      if (error) throw error;
-      if (!data) throw new Error("Jadwal tidak tersimpan. Periksa akses Admin atau muat ulang jadwal.");
-    }
+    const { data, error } = await supabase
+      .from("work_schedules")
+      .update({
+        schedule: updated.schedule,
+        uploaded_by: props.user.id,
+        uploaded_by_name: props.user.user_metadata?.full_name ||
+          props.user.user_metadata?.name || props.user.email
+      })
+      .eq("week_start", original.week_start)
+      .select("week_start")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error("Jadwal tidak tersimpan. Periksa akses Admin atau muat ulang jadwal.");
     setStatus(
       `Shift ${employee.name}, ${dateLabel(date)} berhasil diubah dari ${oldCode || "kosong"} menjadi ${nextCode || "kosong"}.`,
       "success"
@@ -325,7 +295,7 @@ async function saveShift(employeeIndex, date, code) {
 }
 
 function onSharedDataUpdated(event) {
-  if (!props.isTester && event.detail?.table === "work_schedules") void loadSchedule();
+  if (event.detail?.table === "work_schedules") void loadSchedule();
 }
 
 onMounted(() => {
@@ -366,7 +336,7 @@ onUnmounted(() => {
       <h2>Jadwal Mingguan</h2>
       <p v-if="pending" class="muted">Memuat jadwal tersimpan...</p>
       <p v-else-if="!schedule" class="muted">Belum ada jadwal tersimpan.</p>
-      <p v-if="isTester" class="muted">Jadwal Testing hanya tersimpan di browser ini.</p>
+      <p v-if="isTester" class="muted">Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.</p>
       <div v-if="schedule && !pending && dates.length === 7" class="schedule-table-scroll">
         <p class="muted">{{ dateLabel(schedule.week_start) }} – {{ dateLabel(schedule.week_end) }}</p>
         <table class="schedule-table">

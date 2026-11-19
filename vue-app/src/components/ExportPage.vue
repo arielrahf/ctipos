@@ -1,6 +1,10 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import {
+  inventoryExportColumnDescriptors,
+  normalizeInventoryColumnLayout
+} from "../domain/inventory.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -68,37 +72,27 @@ function normalizeCatalog(items, catalogArea) {
 }
 
 async function loadCatalog(catalogArea) {
-  if (props.isTester) {
-    const saved = localStorage.getItem("diw_v02_testing_catalog");
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (parsed?.[catalogArea]) return normalizeCatalog(parsed[catalogArea], catalogArea);
-    }
-  }
+  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  const { data, error } = await supabase
+    .from("inventory_catalog_items")
+    .select("id, area, name, unit, sort_order")
+    .eq("area", catalogArea)
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true });
+  if (error) throw error;
+  return normalizeCatalog(data, catalogArea);
+}
 
-  if (!props.isTester && supabase) {
-    const { data, error } = await supabase
-      .from("inventory_catalog_items")
-      .select("id, area, name, unit, sort_order")
-      .eq("area", catalogArea)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
-    if (error) throw error;
-    if (data?.length) return normalizeCatalog(data, catalogArea);
-  }
-
-  if (props.isTester && supabase) {
-    const { data, error } = await supabase
-      .from("inventory_catalog_items")
-      .select("id, area, name, unit, sort_order")
-      .eq("area", catalogArea)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
-    if (!error && data?.length) return normalizeCatalog(data, catalogArea);
-  }
-
-  const shared = window.inventoryCatalog?.[catalogArea] || [];
-  return normalizeCatalog(shared.map((name, index) => ({ name, unit: "", sort_order: index })), catalogArea);
+async function loadInventoryColumnLayout(catalogArea) {
+  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  const { data, error } = await supabase
+    .from("inventory_area_columns")
+    .select("columns")
+    .eq("area", catalogArea)
+    .maybeSingle();
+  if (error) throw error;
+  const savedColumns = data?.columns || [];
+  return normalizeInventoryColumnLayout(catalogArea, savedColumns);
 }
 
 function loadLocalRecords(catalogArea) {
@@ -443,18 +437,26 @@ function addMovementSummary(workbook, items) {
   sheet.columns = [{ width: 32 }, { width: 12 }, { width: 12 }];
 }
 
-function exportWaiter(workbook, records, catalog, fallbackRecords = records) {
+function exportCellValue(column, item, day, shift, index, catalogByName, openingMissing) {
+  if (column.key === "row_number") return index + 1;
+  if (column.key === "date") return day.date;
+  if (column.key === "shift") return shift;
+  if (column.key === "unit") return catalogByName.get(item.name)?.unit || item.unit || "";
+  if (column.key === "opening_by") return day.openingBy ? displayName(day.openingBy) : "";
+  if (column.key === "closing_by") return day.closingBy ? displayName(day.closingBy) : "";
+  if (column.key === "opening_time") return timestamp(day.openingSubmittedAt);
+  if (column.key === "closing_time") return timestamp(day.closingSubmittedAt);
+  if (column.key === "opening_status") return openingMissing ? "OPENING BELUM DIISI" : "LENGKAP";
+  if (column.key === "closing_status") return day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING";
+  if (column.key === "note" || column.key === "order") return item[column.key] || "";
+  return formatValue(item[column.key]);
+}
+
+function exportWaiter(workbook, records, catalog, layout, fallbackRecords = records) {
   const sheet = workbook.addWorksheet("Daily Inventory");
-  const headers = [
-    "Nama Barang", "Satuan", "Stock Awal", "In", "Out", "Spoiled",
-    "Stock Akhir", "Keterangan", "Waiter Opening", "Waiter Closing",
-    "Waktu Opening", "Waktu Closing", "Status Opening", "Status Closing"
-  ];
-  sheet.columns = [
-    { width: 23 }, { width: 14 }, { width: 14 }, { width: 10 }, { width: 10 },
-    { width: 12 }, { width: 14 }, { width: 25 }, { width: 18 }, { width: 18 },
-    { width: 23 }, { width: 23 }, { width: 23 }, { width: 23 }
-  ];
+  const descriptors = inventoryExportColumnDescriptors("waiter", areaLabel.value, layout);
+  const headers = descriptors.map(column => column.label);
+  sheet.columns = descriptors.map(column => ({ width: column.width }));
   const catalogByName = new Map(catalog.map(item => [item.name, item]));
 
   records.forEach(day => {
@@ -471,27 +473,23 @@ function exportWaiter(workbook, records, catalog, fallbackRecords = records) {
     const previousByName = new Map((previous?.closingItems || previous?.items || []).map(item => [item.name, item]));
     const items = day.items?.length ? day.items : day.closingItems || day.openingItems || [];
     items.forEach((item, index) => {
-      const previousItems = previous?.closingItems || previous?.items || [];
       const previousEnding = previousByName.get(item.name)?.ending ??
-        previousItems[index]?.ending;
-      const openingValue = openingMissing ? (previousEnding ?? item.opening) : item.opening;
-      const row = sheet.addRow([
-        item.name,
-        catalogByName.get(item.name)?.unit || item.unit || "",
-        formatValue(openingValue),
-        formatValue(item.in),
-        formatValue(item.out),
-        formatValue(item.spoiled),
-        formatValue(item.ending),
-        item.note || "",
-        day.openingBy ? displayName(day.openingBy) : "",
-        day.closingBy ? displayName(day.closingBy) : "",
-        timestamp(day.openingSubmittedAt),
-        timestamp(day.closingSubmittedAt),
-        openingMissing ? "OPENING BELUM DIISI" : "LENGKAP",
-        day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING"
-      ]);
-      styleDataRow(row, headers.length, 1, openingMissing ? 13 : null, !day.closingSubmittedAt);
+        (previous?.closingItems || previous?.items || [])[index]?.ending;
+      const exportItem = openingMissing
+        ? { ...item, opening: previousEnding ?? item.opening }
+        : item;
+      const row = sheet.addRow(descriptors.map(column =>
+        exportCellValue(column, exportItem, day, "", index, catalogByName, openingMissing)
+      ));
+      const nameColumn = descriptors.findIndex(column => column.key === "name") + 1;
+      const openingStatusColumn = descriptors.findIndex(column => column.key === "opening_status") + 1;
+      styleDataRow(
+        row,
+        headers.length,
+        nameColumn,
+        openingMissing ? openingStatusColumn : null,
+        !day.closingSubmittedAt
+      );
     });
     sheet.addRow([]);
     sheet.addRow([]);
@@ -499,25 +497,12 @@ function exportWaiter(workbook, records, catalog, fallbackRecords = records) {
   return addMovementChartData(sheet, records);
 }
 
-function exportDepartment(workbook, records, catalog, catalogArea) {
+function exportDepartment(workbook, records, catalog, catalogArea, layout) {
   const sheet = workbook.addWorksheet(areaLabel.value);
-  const kitchen = catalogArea === "kitchen";
   const barista = catalogArea === "barista";
-  const inventoryHeaders = kitchen
-    ? ["NO", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "SPOILED", "KETERANGAN", "STOCK AKHIR", "ORDER"]
-    : barista
-      ? ["NO", "TANGGAL", "SHIFT", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR", "SPOILED", "KETERANGAN"]
-      : ["NO", "TANGGAL", "NAMA BARANG", "SATUAN", "STOCK AWAL", "IN", "OUT", "STOCK AKHIR"];
-  const headers = [
-    ...inventoryHeaders,
-    `${areaLabel.value} Opening`, `${areaLabel.value} Closing`,
-    "Waktu Opening", "Waktu Closing", "Status Opening", "Status Closing"
-  ];
-  sheet.columns = headers.map((header, index) => ({
-    width: header.includes("Waktu") ? 23 :
-      header.includes(" Opening") || header.includes(" Closing") || header.startsWith("Status ") ? 22 :
-        index === 1 && kitchen ? 34 : 19
-  }));
+  const descriptors = inventoryExportColumnDescriptors(catalogArea, areaLabel.value, layout);
+  const headers = descriptors.map(column => column.label);
+  sheet.columns = descriptors.map(column => ({ width: column.width }));
   const catalogByName = new Map(catalog.map(item => [item.name, item]));
   const exportRecords = barista
     ? records.flatMap(day => {
@@ -542,21 +527,18 @@ function exportDepartment(workbook, records, catalog, catalogArea) {
     const headerRow = sheet.addRow(headers);
     styleHeader(headerRow, headers.length);
     items.forEach((item, index) => {
-      const inventoryRow = kitchen
-        ? [index + 1, item.name, catalogByName.get(item.name)?.unit || item.unit || "", item.opening ?? "", item.in ?? "", item.out ?? "", item.spoiled ?? "", item.note || "", item.ending ?? "", item.order || ""]
-        : barista
-          ? [index + 1, day.date, shift, item.name, catalogByName.get(item.name)?.unit || item.unit || "", item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? "", item.spoiled ?? "", item.note || ""]
-          : [index + 1, day.date, item.name, catalogByName.get(item.name)?.unit || item.unit || "", item.opening ?? "", item.in ?? "", item.out ?? "", item.ending ?? ""];
-      const row = sheet.addRow([
-        ...inventoryRow,
-        day.openingBy ? displayName(day.openingBy) : "",
-        day.closingBy ? displayName(day.closingBy) : "",
-        timestamp(day.openingSubmittedAt),
-        timestamp(day.closingSubmittedAt),
-        day.openingSubmittedAt ? "LENGKAP" : "OPENING BELUM DIISI",
-        day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING"
-      ]);
-      styleDataRow(row, headers.length, kitchen ? 2 : barista ? 4 : 3);
+      const row = sheet.addRow(descriptors.map(column =>
+        exportCellValue(column, item, day, shift, index, catalogByName, !day.openingSubmittedAt)
+      ));
+      const nameColumn = descriptors.findIndex(column => column.key === "name") + 1;
+      const openingStatusColumn = descriptors.findIndex(column => column.key === "opening_status") + 1;
+      styleDataRow(
+        row,
+        headers.length,
+        nameColumn,
+        !day.openingSubmittedAt ? openingStatusColumn : null,
+        !day.closingSubmittedAt
+      );
     });
     sheet.addRow([]);
   });
@@ -604,6 +586,7 @@ async function exportExcel() {
   exporting.value = true;
   try {
     const catalog = await loadCatalog(area.value);
+    const columnLayout = await loadInventoryColumnLayout(area.value);
     const records = props.isTester
       ? loadLocalRecords(area.value)
       : await loadProductionRecords(area.value);
@@ -620,8 +603,8 @@ async function exportExcel() {
     workbook.creator = "Daily Inventory";
     workbook.created = new Date();
     const chartInfo = area.value === "waiter"
-      ? exportWaiter(workbook, filtered, catalog, records)
-      : exportDepartment(workbook, filtered, catalog, area.value);
+      ? exportWaiter(workbook, filtered, catalog, columnLayout, records)
+      : exportDepartment(workbook, filtered, catalog, area.value, columnLayout);
 
     const filename = `Daily_Inventory_${area.value}_${from.value || "all"}_${to.value || "all"}.xlsx`;
     const chartAdded = await downloadWorkbook(workbook, filename, chartInfo);

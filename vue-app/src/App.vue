@@ -28,7 +28,7 @@ const pages = [
   { id: "dashboard", label: "Dashboard" },
   { id: "inventory", label: "Daily Inventory" },
   { id: "requestOrder", label: "Request Order" },
-  { id: "recipes", label: "Resep", roles: ["tester"] },
+  { id: "recipes", label: "Resep", roles: ["tester", "barista"] },
   { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
   { id: "history", label: "History" },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
@@ -36,8 +36,6 @@ const pages = [
   { id: "schedule", label: "Jadwal Shift" },
   { id: "export", label: "Export Excel", roles: ["admin", "tester"] }
 ];
-const testingCatalogKey = "diw_v02_testing_catalog";
-
 const email = ref("");
 const password = ref("");
 const user = ref(null);
@@ -112,59 +110,10 @@ function setCatalogRows(items) {
   catalogOriginalRows.value = items.map(item => ({ ...item }));
 }
 
-function loadTestingCatalogOverride() {
-  const saved = localStorage.getItem(testingCatalogKey);
-  if (saved === null) {
-    const sourceCatalog = window.inventoryCatalog || {};
-    return areas.reduce((result, area) => {
-      result[area] = normalizeCatalogItems(
-        (sourceCatalog[area] || []).map((name, index) => ({
-          id: `testing-${area}-${index}`,
-          name,
-          unit: "",
-          sort_order: index
-        })),
-        area
-      );
-      return result;
-    }, {});
-  }
-
-  const parsed = JSON.parse(saved);
-  return areas.reduce((result, area) => {
-    result[area] = normalizeCatalogItems(parsed[area], area);
-    return result;
-  }, {});
-}
-
 async function loadCatalog(area = catalogArea.value) {
   pageError.value = "";
   pagePending.value = true;
   try {
-    if (isTester.value) {
-      const saved = localStorage.getItem(testingCatalogKey);
-      if (saved !== null) {
-        setCatalogRows(loadTestingCatalogOverride()[area]);
-      } else {
-        const { data, error } = await supabase
-          .from("inventory_catalog_items")
-          .select("id, area, name, unit, sort_order")
-          .eq("area", area)
-          .order("sort_order", { ascending: true })
-          .order("name", { ascending: true });
-
-        if (error) throw error;
-        const normalized = normalizeCatalogItems(data, area);
-        catalogRows.value = normalized;
-        if (!catalogRows.value.length) {
-          setCatalogRows(loadTestingCatalogOverride()[area]);
-        } else {
-          setCatalogRows(normalized);
-        }
-      }
-      return;
-    }
-
     const { data, error } = await supabase
       .from("inventory_catalog_items")
       .select("id, area, name, unit, sort_order")
@@ -224,11 +173,12 @@ async function loadDashboard() {
         }
       ].filter(Boolean);
 
-      const localCatalog = localStorage.getItem(testingCatalogKey);
-      const catalog = localCatalog
-        ? JSON.parse(localCatalog)[area]
-        : (window.inventoryCatalog?.[area] || []).map(name => ({ name }));
-      dashboardCatalogCount.value = Array.isArray(catalog) ? catalog.length : 0;
+      const { data: catalog, error: catalogError } = await supabase
+        .from("inventory_catalog_items")
+        .select("name")
+        .eq("area", area);
+      if (catalogError) throw catalogError;
+      dashboardCatalogCount.value = catalog?.length || 0;
     } else {
       let sessionsQuery = supabase
         .from("inventory_sessions")
@@ -286,25 +236,16 @@ async function loadDashboardShift(date) {
   }
   try {
     let schedule;
-    if (isTester.value) {
-      const stored = localStorage.getItem("diw_v02_testing_schedules");
-      const schedules = stored ? JSON.parse(stored) : [];
-      if (!Array.isArray(schedules)) throw new Error("Penyimpanan jadwal Testing tidak valid.");
-      schedule = schedules
-        .filter(row => row.week_start <= date && row.week_end >= date)
-        .sort((a, b) => b.week_start.localeCompare(a.week_start))[0];
-    } else {
-      const { data, error } = await supabase
-        .from("work_schedules")
-        .select("week_start, week_end, schedule")
-        .lte("week_start", date)
-        .gte("week_end", date)
-        .order("week_start", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      schedule = data;
-    }
+    const { data, error } = await supabase
+      .from("work_schedules")
+      .select("week_start, week_end, schedule")
+      .lte("week_start", date)
+      .gte("week_end", date)
+      .order("week_start", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    schedule = data;
     if (!schedule) {
       dashboardShiftError.value = "Jadwal shift minggu ini belum diupload.";
       return;
@@ -493,7 +434,7 @@ function handleLoggedOut() {
 }
 
 function startRealtime() {
-  if (!supabase || !user.value || isTester.value || realtimeChannel) return;
+  if (!supabase || !user.value || realtimeChannel) return;
   realtimeChannel = supabase
     .channel("kopinisihub-vue-live-updates")
     .on("postgres_changes", {
@@ -529,6 +470,24 @@ function startRealtime() {
     .on("postgres_changes", {
       event: "*",
       schema: "public",
+      table: "inventory_area_columns"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "inventory_area_columns" }
+      }));
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "barista_recipes_shared"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "barista_recipes_shared" }
+      }));
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
       table: "work_schedules"
     }, () => {
       window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
@@ -551,6 +510,7 @@ function stopRealtime() {
 }
 
 function addCatalogItem() {
+  if (!isAdmin.value) return;
   const name = newItemName.value.trim();
   const normalizedName = name.toLocaleLowerCase("id-ID");
   if (!name) {
@@ -579,6 +539,7 @@ function addCatalogItem() {
 }
 
 function removeCatalogItem(index) {
+  if (!isAdmin.value) return;
   const removedItem = catalogRows.value[index];
   if (removedItem?.id) {
     const deletedIds = new Set(deletedCatalogIds.value.get(catalogArea.value) || []);
@@ -636,7 +597,7 @@ function syncBaristaDraftNames(previousItems, updatedItems, testing) {
 }
 
 async function saveCatalog() {
-  if (!user.value || catalogPending.value) return;
+  if (!isAdmin.value || !user.value || catalogPending.value) return;
   catalogPending.value = true;
   pageError.value = "";
   const normalizedNames = catalogRows.value.map(item =>
@@ -657,23 +618,6 @@ async function saveCatalog() {
   const previousItems = catalogOriginalRows.value.map(item => ({ ...item }));
 
   try {
-    if (isTester.value) {
-      const localCatalog = loadTestingCatalogOverride() ||
-        areas.reduce((result, area) => {
-          result[area] = [];
-          return result;
-        }, {});
-      localCatalog[catalogArea.value] = items.map((item, index) => ({
-        ...item,
-        id: item.id || `testing-${catalogArea.value}-${index}`
-      }));
-      localStorage.setItem(testingCatalogKey, JSON.stringify(localCatalog));
-      setCatalogRows(localCatalog[catalogArea.value]);
-      deletedCatalogIds.value.delete(catalogArea.value);
-      syncBaristaDraftNames(previousItems, catalogRows.value, true);
-      return;
-    }
-
     const updates = items.filter(item => item.id);
     const additions = items.filter(item => !item.id).map(item => ({
       area: item.area,
@@ -834,7 +778,7 @@ onUnmounted(() => {
             </button>
           </div>
           <div v-if="isTester" class="notice">
-            Mode Testing: ringkasan operasional dan jadwal hanya memakai data lokal browser ini.
+            Mode Testing: aktivitas inventory tetap lokal; katalog dan jadwal shift mengikuti konfigurasi bersama Admin.
           </div>
           <p v-if="dashboardShift" class="notice">
             Hari ini: <strong>{{ dashboardShift }}</strong>
@@ -876,9 +820,11 @@ onUnmounted(() => {
               >
                 <span>
                   <strong>{{ row.shift }}</strong> · {{ areaLabels[row.area] || row.area }}
-                  <small v-if="row.submitted_at"> · {{ new Date(row.submitted_at).toLocaleString("id-ID") }}</small>
+                  <small v-if="row.submitted_at">
+                    · {{ new Date(row.submitted_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) }}
+                  </small>
+                  · oleh {{ row.submitted_by_name || "Pengguna" }}
                 </span>
-                <small>{{ row.submitted_by_name || "Pengguna" }}</small>
               </li>
             </ul>
           </section>
@@ -966,10 +912,13 @@ onUnmounted(() => {
               <p class="eyebrow">KATALOG INVENTORY</p>
               <h1>Kelola Barang</h1>
               <p class="muted">
-                {{ isTester ? "Tersimpan lokal di browser ini." : "Perubahan tersimpan ke katalog Supabase bersama." }}
+                {{ isAdmin ? "Perubahan tersimpan ke katalog Supabase bersama." : "Katalog mengikuti perubahan Admin dan bersifat hanya-baca." }}
               </p>
             </div>
           </div>
+          <p v-if="isTester" class="notice">
+            Testing menggunakan katalog bersama terbaru. Perubahan data uji tetap terpisah dari katalog operasional.
+          </p>
           <div class="area-tabs" role="group" aria-label="Pilih area katalog">
             <button
               v-for="area in areas"
@@ -982,7 +931,7 @@ onUnmounted(() => {
             </button>
           </div>
           <section class="card catalog-card">
-            <form class="catalog-add" @submit.prevent="addCatalogItem">
+            <form v-if="isAdmin" class="catalog-add" @submit.prevent="addCatalogItem">
               <input v-model="newItemName" aria-label="Nama barang baru" placeholder="Nama barang baru" maxlength="120" />
               <input v-model="newItemUnit" aria-label="Satuan barang baru" placeholder="Satuan (boleh kosong)" maxlength="40" />
               <button class="secondary-button" type="submit">Tambah barang</button>
@@ -991,23 +940,23 @@ onUnmounted(() => {
             <div v-else class="table-scroll">
               <table>
                 <thead>
-                  <tr><th>Nama Barang</th><th>Satuan</th><th>Aksi</th></tr>
+                  <tr><th>Nama Barang</th><th>Satuan</th><th v-if="isAdmin">Aksi</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="(item, index) in catalogRows" :key="item.id || `new-${index}`">
-                    <td><input v-model="item.name" :aria-label="`Nama barang ${index + 1}`" maxlength="120" /></td>
-                    <td><input v-model="item.unit" :aria-label="`Satuan barang ${index + 1}`" maxlength="40" /></td>
-                    <td><button class="text-button" type="button" @click="removeCatalogItem(index)">Hapus</button></td>
+                    <td><input v-model="item.name" :aria-label="`Nama barang ${index + 1}`" maxlength="120" :disabled="!isAdmin" /></td>
+                    <td><input v-model="item.unit" :aria-label="`Satuan barang ${index + 1}`" maxlength="40" :disabled="!isAdmin" /></td>
+                    <td v-if="isAdmin"><button class="text-button" type="button" @click="removeCatalogItem(index)">Hapus</button></td>
                   </tr>
                   <tr v-if="!catalogRows.length">
-                    <td colspan="3" class="empty-cell">Belum ada katalog lokal untuk area ini.</td>
+                    <td :colspan="isAdmin ? 3 : 2" class="empty-cell">Belum ada barang di katalog area ini.</td>
                   </tr>
                 </tbody>
               </table>
             </div>
             <div class="save-row">
               <span class="muted">{{ catalogRows.length }} barang</span>
-              <button class="primary-button" type="button" :disabled="catalogPending" @click="saveCatalog">
+              <button v-if="isAdmin" class="primary-button" type="button" :disabled="catalogPending" @click="saveCatalog">
                 {{ catalogPending ? "Menyimpan..." : "Simpan perubahan" }}
               </button>
             </div>

@@ -6,9 +6,23 @@ import {
   createInventoryItems,
   formatSignedVariance,
   getInventoryShiftAccess,
+  inventoryExportColumnDescriptors,
   inventoryColumns,
-  isSundayDate
+  normalizeInventoryColumnLayout,
+  isSundayDate,
+  orderInventoryColumns
 } from "../src/domain/inventory.js";
+import {
+  applyRecipeUsageToRecords,
+  applyRecipeOverrides,
+  detachRecipeOutWithoutSales,
+  normalizeCustomRecipes,
+  normalizeRecipeIngredients,
+  normalizeRecipeOverrides,
+  normalizeSharedRecipes,
+  recipeOutIsLocked,
+  resolveRecipeInventoryItem
+} from "../src/domain/recipes.js";
 
 test("staff access follows role, shift schedule, time, and Sunday rules", () => {
   assert.deepEqual(
@@ -108,4 +122,239 @@ test("Barista physical closing variance and middle columns match inventory rules
     inventoryColumns("barista", "Middle").map(column => column.key),
     ["name", "in", "out"]
   );
+});
+
+test("custom inventory columns follow saved order while item name stays first", () => {
+  const columns = [
+    { key: "name", label: "Nama Barang" },
+    { key: "opening", label: "Stock Awal" },
+    { key: "in", label: "In" },
+    { key: "custom_note", label: "Catatan" }
+  ];
+  assert.deepEqual(
+    orderInventoryColumns(columns, ["in", "custom_note", "name", "opening"])
+      .map(column => column.key),
+    ["name", "in", "custom_note", "opening"]
+  );
+});
+
+test("custom text inventory values remain text", () => {
+  const item = { name: "Milk", custom_note: "" };
+  applyInventoryEdit(item, "custom_note", "Periksa kemasan", {
+    area: "waiter",
+    shift: "Opening",
+    isToken: false,
+    fieldType: "text"
+  });
+  assert.equal(item.custom_note, "Periksa kemasan");
+});
+
+test("saved inventory layout is exportable with custom columns and item name anchored first", () => {
+  const layout = normalizeInventoryColumnLayout("waiter", [
+    { key: "out" },
+    { key: "custom_12345678-1234-1234-1234-123456789abc", label: "Catatan Barista", type: "text", custom: true },
+    { key: "name" },
+    { key: "in" }
+  ]);
+  assert.deepEqual(
+    layout.slice(0, 4).map(column => column.key),
+    ["name", "out", "custom_12345678-1234-1234-1234-123456789abc", "in"]
+  );
+  assert.equal(layout[2].label, "Catatan Barista");
+  assert.equal(layout.some(column => column.key === "opening"), true);
+  const headers = inventoryExportColumnDescriptors("waiter", "Waiter", layout);
+  assert.deepEqual(
+    headers.slice(0, 5).map(column => column.key),
+    ["name", "unit", "out", "custom_12345678-1234-1234-1234-123456789abc", "in"]
+  );
+  assert.equal(headers[3].label, "Catatan Barista");
+});
+
+test("Testing recipe overrides update ingredients without mutating bundled recipes", () => {
+  const source = [{
+    id: "latte",
+    name: "Latte",
+    ingredients: [["Milk", 100, "ml"]]
+  }];
+  const overrides = normalizeRecipeOverrides(source, {
+    latte: { ingredients: [["Fresh Milk", "125", "ml"]] }
+  });
+  const updated = applyRecipeOverrides(source, overrides);
+
+  assert.deepEqual(updated[0].ingredients, [["Fresh Milk", 125, "ml", "barista"]]);
+  assert.deepEqual(source[0].ingredients, [["Milk", 100, "ml"]]);
+  assert.throws(
+    () => normalizeRecipeOverrides(source, { latte: { ingredients: [] } }),
+    /minimal satu bahan/
+  );
+});
+
+test("custom Testing recipes validate name, category, and inventory-backed ingredients", () => {
+  const customRecipes = normalizeCustomRecipes([{
+    id: "custom-123",
+    name: "Vanilla Latte",
+    category: "Hot Coffee",
+    ingredients: [["Fresh Milk", "120", "ml", "waiter"]]
+  }]);
+
+  assert.deepEqual(customRecipes, [{
+    id: "custom-123",
+    name: "Vanilla Latte",
+    category: "Hot Coffee",
+    ingredients: [["Fresh Milk", 120, "ml", "waiter"]]
+  }]);
+  assert.throws(
+    () => normalizeCustomRecipes([{
+      id: "custom-123",
+      name: "Vanilla Latte",
+      category: "",
+      ingredients: [["Fresh Milk", 120, "ml", "waiter"]]
+    }]),
+    /Judul atau kategori/
+  );
+  assert.throws(
+    () => normalizeCustomRecipes([{
+      id: "custom-123",
+      name: "Vanilla Latte",
+      category: "Hot Coffee",
+      ingredients: []
+    }]),
+    /minimal satu bahan/
+  );
+});
+
+test("shared Barista recipes accept bundled IDs and reject duplicate records", () => {
+  const rows = normalizeSharedRecipes([{
+    id: "coffee-mocha",
+    name: "Coffee Mocha",
+    category: "Hot Coffee",
+    ingredients: [["Milk", 120, "ml", "barista"]]
+  }]);
+
+  assert.equal(rows[0].id, "coffee-mocha");
+  assert.deepEqual(rows[0].ingredients, [["Milk", 120, "ml", "barista"]]);
+  assert.throws(
+    () => normalizeSharedRecipes([
+      ...rows,
+      { ...rows[0], id: "shared-custom" }
+    ]),
+    /duplikat/
+  );
+});
+
+test("recipe editor only accepts positive amounts for existing inventory ingredients", () => {
+  const catalogs = {
+    waiter: [{ name: "Fresh Milk", unit: "ml" }],
+    barista: [],
+    kitchen: []
+  };
+  assert.deepEqual(
+    normalizeRecipeIngredients([
+      { area: "waiter", name: " fresh milk ", amount: "12,5", unit: "ml" }
+    ], catalogs),
+    [["Fresh Milk", 12.5, "ml", "waiter"]]
+  );
+  assert.throws(
+    () => normalizeRecipeIngredients([
+      { area: "waiter", name: "Other", amount: 1, unit: "g" }
+    ], catalogs),
+    /Pilih bahan dari Daily Inventory waiter/
+  );
+  assert.throws(
+    () => normalizeRecipeIngredients([
+      { area: "waiter", name: "Fresh Milk", amount: 0, unit: "ml" }
+    ], catalogs),
+    /lebih besar dari 0/
+  );
+});
+
+test("recipe ingredient selection can resolve the same material from its chosen inventory area", () => {
+  const catalogs = {
+    waiter: [{ name: "Sugar Sachet", unit: "pcs" }],
+    barista: [{ name: "Sugar Sachet", unit: "pcs" }],
+    kitchen: []
+  };
+  assert.equal(
+    resolveRecipeInventoryItem("Sugar Sachet", "waiter", catalogs).area,
+    "waiter"
+  );
+  assert.equal(
+    resolveRecipeInventoryItem("Sugar Sachet", undefined, catalogs).area,
+    "barista"
+  );
+  assert.equal(
+    resolveRecipeInventoryItem("Sugar Sachet", "kitchen", catalogs),
+    null
+  );
+});
+
+test("recipe usage updates selected inventory areas without duplicating previous amounts", () => {
+  const date = "2026-11-19";
+  const catalogs = {
+    waiter: [{ name: "Sugar Sachet" }],
+    barista: [{ name: "Milk" }],
+    kitchen: []
+  };
+  const records = [{
+    date,
+    area: "barista",
+    items: [{ name: "Milk", out: 5 }],
+    recipeOutApplied: { Milk: 2 }
+  }];
+  const usage = {
+    totals: new Map([
+      ["waiter:Sugar Sachet", { area: "waiter", name: "Sugar Sachet", amount: 3, unit: "pcs" }]
+    ])
+  };
+
+  const first = applyRecipeUsageToRecords(records, date, usage, catalogs);
+  const second = applyRecipeUsageToRecords(first, date, usage, catalogs);
+
+  assert.equal(first.find(record => record.area === "barista").items[0].out, 3);
+  assert.equal(second.find(record => record.area === "barista").recipeOutApplied.Milk, undefined);
+  assert.equal(second.find(record => record.area === "waiter").items[0].out, 3);
+  assert.equal(second.find(record => record.area === "waiter").recipeOutApplied["Sugar Sachet"], 3);
+  assert.equal(records[0].items[0].out, 5);
+});
+
+test("recipe-managed Out stays locked while active sales exist and detaches legacy amounts safely", () => {
+  const records = [{
+    date: "2026-11-19",
+    area: "waiter",
+    items: [{ name: "Sugar Sachet", out: 4 }],
+    recipeOutApplied: { "Sugar Sachet": 4 }
+  }];
+  const migrated = detachRecipeOutWithoutSales(records, {});
+
+  assert.equal(recipeOutIsLocked(records[0].recipeOutApplied, "Sugar Sachet"), true);
+  assert.equal(recipeOutIsLocked({ "Sugar Sachet": 0 }, "Sugar Sachet"), false);
+  assert.equal(recipeOutIsLocked(migrated[0].recipeOutApplied, "Sugar Sachet"), false);
+  assert.equal(migrated[0].items[0].out, 4);
+  assert.equal(records[0].recipeOutApplied["Sugar Sachet"], 4);
+});
+
+test("recipe Out recalculates from the manual baseline and unlocks when sales reach zero", () => {
+  const date = "2026-11-19";
+  const catalogs = {
+    waiter: [{ name: "Sugar Sachet" }],
+    barista: [],
+    kitchen: []
+  };
+  const records = [{
+    date,
+    area: "waiter",
+    items: [{ name: "Sugar Sachet", out: 7 }],
+    recipeOutApplied: { "Sugar Sachet": 2 }
+  }];
+  const updated = applyRecipeUsageToRecords(records, date, {
+    totals: new Map([
+      ["waiter:Sugar Sachet", { area: "waiter", name: "Sugar Sachet", amount: 5, unit: "pcs" }]
+    ])
+  }, catalogs);
+  const cleared = applyRecipeUsageToRecords(updated, date, { totals: new Map() }, catalogs);
+
+  assert.equal(updated[0].items[0].out, 10);
+  assert.equal(recipeOutIsLocked(updated[0].recipeOutApplied, "Sugar Sachet"), true);
+  assert.equal(cleared[0].items[0].out, 5);
+  assert.equal(recipeOutIsLocked(cleared[0].recipeOutApplied, "Sugar Sachet"), false);
 });

@@ -168,6 +168,91 @@ export function inventoryColumns(area, shift) {
   ).map(([key, label]) => ({ key, label }));
 }
 
+export function orderInventoryColumns(columns, preferredOrder = []) {
+  const byKey = new Map(columns.map(column => [column.key, column]));
+  const ordered = preferredOrder
+    .map(key => byKey.get(key))
+    .filter(Boolean);
+  for (const column of columns) {
+    if (!ordered.some(item => item.key === column.key)) ordered.push(column);
+  }
+  const nameIndex = ordered.findIndex(column => column.key === "name");
+  if (nameIndex > 0) ordered.unshift(ordered.splice(nameIndex, 1)[0]);
+  return ordered;
+}
+
+export function normalizeInventoryColumnLayout(area, savedColumns = []) {
+  const builtIn = inventoryColumns(area, "Closing").map(column => ({
+    ...column,
+    type: ["name", "note", "order"].includes(column.key) ? "text" : "number",
+    custom: false
+  }));
+  const saved = Array.isArray(savedColumns) ? savedColumns : [];
+  const custom = saved.filter(column =>
+    column?.custom === true &&
+    /^custom_[0-9a-f-]{36}$/i.test(column.key) &&
+    ["text", "number"].includes(column.type) &&
+    typeof column.label === "string" &&
+    column.label.trim()
+  ).map(column => ({
+    key: column.key,
+    label: column.label.trim().slice(0, 40),
+    type: column.type,
+    custom: true
+  }));
+  const keys = new Set();
+  const uniqueCustom = custom.filter(column => {
+    if (keys.has(column.key)) return false;
+    keys.add(column.key);
+    return true;
+  });
+  return orderInventoryColumns(
+    [...builtIn, ...uniqueCustom],
+    saved.map(column => column?.key)
+  );
+}
+
+export function inventoryExportColumnDescriptors(area, areaLabel, layout) {
+  const department = area === "kitchen" || area === "barista";
+  const descriptors = area === "kitchen"
+    ? [
+        { key: "row_number", label: "NO", width: 8 },
+        { key: "date", label: "TANGGAL", width: 16 }
+      ]
+    : area === "barista"
+      ? [
+          { key: "row_number", label: "NO", width: 8 },
+          { key: "date", label: "TANGGAL", width: 16 },
+          { key: "shift", label: "SHIFT", width: 12 }
+        ]
+      : [];
+  for (const column of layout) {
+    descriptors.push({
+      key: column.key,
+      label: department && !column.custom
+        ? column.label.toLocaleUpperCase("id-ID")
+        : column.label,
+      width: column.key === "name" ? 30 : column.key === "note" ? 25 : 15
+    });
+    if (column.key === "name") {
+      descriptors.push({
+        key: "unit",
+        label: department ? "SATUAN" : "Satuan",
+        width: 14
+      });
+    }
+  }
+  descriptors.push(
+    { key: "opening_by", label: `${areaLabel} Opening`, width: 18 },
+    { key: "closing_by", label: `${areaLabel} Closing`, width: 18 },
+    { key: "opening_time", label: "Waktu Opening", width: 23 },
+    { key: "closing_time", label: "Waktu Closing", width: 23 },
+    { key: "opening_status", label: "Status Opening", width: 23 },
+    { key: "closing_status", label: "Status Closing", width: 23 }
+  );
+  return descriptors;
+}
+
 export function createInventoryItems(catalog, existingItems = [], previousItems = []) {
   const existingByName = new Map(existingItems.map(item => [item.name, item]));
   const previousByName = new Map(previousItems.map(item => [item.name, item]));
@@ -221,8 +306,8 @@ export function updateTokenMovementFromManualStock(item) {
   return item;
 }
 
-export function applyInventoryEdit(item, field, value, { area, shift, isToken }) {
-  item[field] = ["note", "order"].includes(field)
+export function applyInventoryEdit(item, field, value, { area, shift, isToken, fieldType }) {
+  item[field] = fieldType === "text" || ["note", "order"].includes(field)
     ? value
     : value === "" ? "" : Number(value);
 
