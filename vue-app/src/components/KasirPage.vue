@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 
 defineProps({
@@ -19,6 +19,7 @@ const loadingProducts = ref(false);
 const loadingOrders = ref(false);
 const savingStock = ref(false);
 const checkingOut = ref(false);
+const deletingOrderId = ref(null);
 const checkoutRequestId = ref("");
 const errorMessage = ref("");
 const statusMessage = ref("");
@@ -62,7 +63,8 @@ async function loadProducts() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     const { data: productRows, error: productsError } = await supabase
       .from("products")
-      .select("id, name, description, price, category_id, stock_ready, stock_sold, image_url")
+      .select("id, name, description, price, category_id, stock_ready, stock_sold, image_url, is_active")
+      .eq("is_active", true)
       .order("id", { ascending: true });
     if (productsError) throw productsError;
     const { data: categoryRows, error: categoriesError } = await supabase
@@ -166,11 +168,39 @@ async function checkout() {
     cart.value = [];
     checkoutRequestId.value = "";
     await loadProducts();
+    if (activeView.value === "history") await loadOrders();
   } catch (error) {
     console.error("Checkout Kasir gagal:", error);
     errorMessage.value = `Checkout gagal: ${error.message}`;
   } finally {
     checkingOut.value = false;
+  }
+}
+
+async function deleteOrder(order) {
+  if (deletingOrderId.value !== null) return;
+  const confirmed = window.confirm(
+    `Batalkan transaksi #${order.id}? Stok menu akan dikembalikan, Out bahan resep dibalikkan, dan riwayat transaksi dihapus.`
+  );
+  if (!confirmed) return;
+
+  deletingOrderId.value = order.id;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const { error } = await supabase.rpc("delete_kasir_order", {
+      p_order_id: order.id
+    });
+    if (error) throw error;
+    orders.value = orders.value.filter(item => item.id !== order.id);
+    await loadProducts();
+    statusMessage.value = `Transaksi #${order.id} dibatalkan; stok menu dan Out bahan sudah dikembalikan.`;
+  } catch (error) {
+    console.error("Gagal membatalkan transaksi Kasir:", error);
+    errorMessage.value = `Transaksi gagal dibatalkan: ${error.message}`;
+  } finally {
+    deletingOrderId.value = null;
   }
 }
 
@@ -219,14 +249,26 @@ async function saveStock() {
   }
 }
 
+function onSharedDataUpdated(event) {
+  if (event.detail?.table === "products") void loadProducts();
+}
+
 watch(activeView, view => {
   errorMessage.value = "";
   statusMessage.value = "";
+  if (view === "menu") void loadProducts();
   if (view === "stock") void loadProducts();
-  if (view === "orders") void loadOrders();
+  if (view === "history") void loadOrders();
 });
 
-onMounted(loadProducts);
+onMounted(() => {
+  window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  void loadProducts();
+});
+
+onUnmounted(() => {
+  window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+});
 </script>
 
 <template>
@@ -241,8 +283,8 @@ onMounted(loadProducts);
           <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">
             ☕ Menu
           </button>
-          <button type="button" :class="{ active: activeView === 'orders' }" @click="activeView = 'orders'">
-            📋 Pesanan
+          <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">
+            📋 History
           </button>
           <button type="button" :class="{ active: activeView === 'stock' }" @click="activeView = 'stock'">
             📦 Stok
@@ -403,7 +445,7 @@ onMounted(loadProducts);
     <section v-else class="kasir-orders">
       <div class="kasir-subheading">
         <div>
-          <h2>Pesanan</h2>
+          <h2>History</h2>
           <p>Riwayat transaksi terbaru.</p>
         </div>
         <button class="kasir-refresh" type="button" :disabled="loadingOrders" @click="loadOrders">
@@ -413,16 +455,26 @@ onMounted(loadProducts);
       <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
       <div v-else class="kasir-table-wrap">
         <table class="kasir-table">
-          <thead><tr><th>No. Pesanan</th><th>Jenis</th><th>Total</th><th>Waktu</th></tr></thead>
+          <thead><tr><th>No. Pesanan</th><th>Jenis</th><th>Total</th><th>Waktu</th><th>Aksi</th></tr></thead>
           <tbody>
             <tr v-for="order in orders" :key="order.id">
               <td>#{{ order.id }}</td>
               <td>{{ order.order_type }}</td>
               <td>{{ formatRupiah(order.total) }}</td>
               <td>{{ order.created_at ? new Date(order.created_at).toLocaleString("id-ID") : "—" }}</td>
+              <td>
+                <button
+                  class="kasir-delete-order"
+                  type="button"
+                  :disabled="deletingOrderId !== null"
+                  @click="deleteOrder(order)"
+                >
+                  {{ deletingOrderId === order.id ? "Membatalkan..." : "Hapus" }}
+                </button>
+              </td>
             </tr>
             <tr v-if="!orders.length && !loadingOrders">
-              <td colspan="4" class="kasir-empty">Belum ada transaksi.</td>
+              <td colspan="5" class="kasir-empty">Belum ada transaksi.</td>
             </tr>
           </tbody>
         </table>
@@ -505,6 +557,9 @@ onMounted(loadProducts);
 .kasir-checkout { min-height: 40px; padding: 9px 13px; border: 0; border-radius: 22px; background: var(--kasir-primary); color: #fff; font-weight: 700; }
 .kasir-checkout:hover:not(:disabled) { background: var(--kasir-primary-dark); }
 .kasir-checkout:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-delete-order { min-height: 32px; padding: 6px 11px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font-weight: 700; }
+.kasir-delete-order:hover:not(:disabled) { background: #f7e5e5; }
+.kasir-delete-order:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-cart { display: flex; flex-direction: column; }
 .kasir-cart h2 { margin-bottom: 16px; }
 .kasir-order-type { margin-bottom: 15px; }

@@ -87,6 +87,44 @@ export function normalizeSharedRecipes(value) {
   return normalizeRecipeRecords(value, false);
 }
 
+export function partitionSharedRecipes(value) {
+  if (!Array.isArray(value)) {
+    throw new Error("Format data resep bersama tidak valid.");
+  }
+
+  const recipes = [];
+  const duplicates = [];
+  const names = new Set();
+  for (const recipe of value) {
+    const [normalized] = normalizeSharedRecipes([recipe]);
+    const key = normalized.name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+    if (names.has(key)) duplicates.push(normalized);
+    else {
+      names.add(key);
+      recipes.push(normalized);
+    }
+  }
+  return { recipes, duplicates };
+}
+
+export function normalizeKasirMenuRows(recipes) {
+  if (!Array.isArray(recipes)) {
+    throw new Error("Format daftar resep untuk menu Kasir tidak valid.");
+  }
+
+  const rows = new Map();
+  for (const recipe of recipes) {
+    const name = String(recipe?.name || "").trim();
+    const category = String(recipe?.category || "").trim();
+    if (!name || name.length > 80 || !category || category.length > 40) {
+      throw new Error("Judul atau kategori resep untuk menu Kasir tidak valid.");
+    }
+    const key = name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+    if (!rows.has(key)) rows.set(key, { name, category });
+  }
+  return [...rows.values()];
+}
+
 export function applyRecipeOverrides(sourceRecipes, overrides) {
   return sourceRecipes.map(recipe => {
     const override = overrides[recipe.id];

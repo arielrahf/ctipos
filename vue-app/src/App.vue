@@ -493,6 +493,15 @@ function startRealtime() {
     .on("postgres_changes", {
       event: "*",
       schema: "public",
+      table: "products"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "products" }
+      }));
+    })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
       table: "work_schedules"
     }, () => {
       window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {

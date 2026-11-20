@@ -17,6 +17,8 @@ import {
   applyRecipeOverrides,
   detachRecipeOutWithoutSales,
   normalizeCustomRecipes,
+  normalizeKasirMenuRows,
+  partitionSharedRecipes,
   normalizeRecipeIngredients,
   normalizeRecipeOverrides,
   normalizeSharedRecipes,
@@ -240,6 +242,50 @@ test("shared Barista recipes accept bundled IDs and reject duplicate records", (
     ]),
     /duplikat/
   );
+});
+
+test("duplicate shared recipe names can be identified without blocking the recipe list", () => {
+  const { recipes, duplicates } = partitionSharedRecipes([
+    {
+      id: "shared-first",
+      name: "Tes tampil kasir",
+      category: "Testing",
+      ingredients: [["Milk", 10, "ml", "barista"]]
+    },
+    {
+      id: "shared-duplicate",
+      name: " tes   tampil kasir ",
+      category: "Testing",
+      ingredients: [["Milk", 20, "ml", "barista"]]
+    }
+  ]);
+
+  assert.equal(recipes.length, 1);
+  assert.equal(recipes[0].id, "shared-first");
+  assert.equal(duplicates.length, 1);
+  assert.equal(duplicates[0].id, "shared-duplicate");
+});
+
+test("Kasir menu titles sync even when a bundled recipe has incomplete ingredients", () => {
+  const rows = normalizeKasirMenuRows([
+    {
+      id: "hot-black-tea",
+      name: "Hot Black Tea",
+      category: "Non Coffee",
+      ingredients: [
+        ["Tea", 150, "ml"],
+        ["Hot Water", null, "", "Full"]
+      ]
+    },
+    {
+      id: "duplicate-title",
+      name: "  hot   black tea ",
+      category: "Non Coffee",
+      ingredients: []
+    }
+  ]);
+
+  assert.deepEqual(rows, [{ name: "Hot Black Tea", category: "Non Coffee" }]);
 });
 
 test("recipe editor only accepts positive amounts for existing inventory ingredients", () => {

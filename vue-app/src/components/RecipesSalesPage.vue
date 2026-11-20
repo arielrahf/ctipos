@@ -7,8 +7,10 @@ import {
   applyRecipeOverrides,
   detachRecipeOutWithoutSales,
   normalizeCustomRecipes,
+  normalizeKasirMenuRows,
   normalizeRecipeIngredients,
   normalizeRecipeOverrides,
+  partitionSharedRecipes,
   normalizeSharedRecipes,
   RECIPE_INVENTORY_AREAS,
   resolveRecipeInventoryItem
@@ -62,6 +64,8 @@ const category = ref("");
 const search = ref("");
 const catalogs = ref({ waiter: [], barista: [], kitchen: [] });
 const sharedRecipeRows = ref([]);
+const duplicateSharedRecipes = ref([]);
+const archivedSharedRecipeIds = ref(new Set());
 const recipeSalesByDate = ref({});
 const recipeOverrides = ref({});
 const customRecipes = ref([]);
@@ -85,7 +89,9 @@ const sharedRecipes = computed(() => {
   const sharedById = new Map(sharedRecipeRows.value.map(recipe => [recipe.id, recipe]));
   const bundledIds = new Set(bundledRecipes.value.map(recipe => recipe.id));
   return [
-    ...bundledRecipes.value.map(recipe => sharedById.get(recipe.id) || recipe),
+    ...bundledRecipes.value
+      .filter(recipe => !archivedSharedRecipeIds.value.has(recipe.id))
+      .map(recipe => sharedById.get(recipe.id) || recipe),
     ...sharedRecipeRows.value.filter(recipe => !bundledIds.has(recipe.id))
   ];
 });
@@ -268,26 +274,34 @@ async function loadCatalogs() {
   }
 }
 
+async function syncKasirMenuProducts(recipes) {
+  const menus = normalizeKasirMenuRows(recipes);
+  const { error } = await supabase.rpc(
+    "sync_kasir_products_from_barista_recipes",
+    { p_menus: menus }
+  );
+  if (error) throw error;
+}
+
 async function loadSharedRecipes() {
   if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
   const { data, error } = await supabase
     .from("barista_recipes_shared")
-    .select("id, name, category, ingredients")
+    .select("id, name, category, ingredients, is_active, updated_at")
     .order("name", { ascending: true });
   if (error) throw error;
 
   let sharedRows = data || [];
   const sharedIds = new Set(sharedRows.map(recipe => recipe.id));
-  const missingBundledRecipes = normalizeSharedRecipes(
-    bundledRecipes.value.filter(recipe => !sharedIds.has(recipe.id))
-  );
+  const missingBundledRecipes = bundledRecipes.value.filter(item => !sharedIds.has(item.id));
   if (missingBundledRecipes.length) {
     const { error: seedError } = await supabase
       .from("barista_recipes_shared")
       .upsert(
         missingBundledRecipes.map(recipe => ({
           ...recipe,
-          updated_by: props.user.id
+          updated_by: props.user.id,
+          is_active: true
         })),
         { onConflict: "id", ignoreDuplicates: true }
       );
@@ -295,16 +309,45 @@ async function loadSharedRecipes() {
 
     const { data: refreshedRows, error: refreshError } = await supabase
       .from("barista_recipes_shared")
-      .select("id, name, category, ingredients")
+      .select("id, name, category, ingredients, is_active, updated_at")
       .order("name", { ascending: true });
     if (refreshError) throw refreshError;
     sharedRows = refreshedRows || [];
   }
-  sharedRecipeRows.value = normalizeSharedRecipes(sharedRows);
-  const { error: syncError } = await supabase.rpc(
-    "sync_kasir_products_from_barista_recipes"
+  archivedSharedRecipeIds.value = new Set(
+    sharedRows.filter(recipe => recipe.is_active === false).map(recipe => recipe.id)
   );
-  if (syncError) throw syncError;
+  const validSharedRows = [];
+  const incompleteBundledRecipes = [];
+  for (const recipe of sharedRows.filter(item => item.is_active !== false)) {
+    try {
+      validSharedRows.push(...normalizeSharedRecipes([recipe]));
+    } catch (error) {
+      const bundledRecipe = bundledRecipes.value.find(item => item.id === recipe.id);
+      if (!bundledRecipe) throw error;
+      console.error(`Resep bawaan "${recipe.name}" belum lengkap:`, error);
+      incompleteBundledRecipes.push(recipe.name);
+    }
+  }
+  const { recipes: validRecipes, duplicates } = partitionSharedRecipes(
+    validSharedRows
+  );
+  sharedRecipeRows.value = validRecipes;
+  duplicateSharedRecipes.value = duplicates;
+  await syncKasirMenuProducts(sharedRecipes.value);
+  if (duplicates.length) {
+    setStatus(
+      `${duplicates.length} resep memiliki judul duplikat. Arsipkan versi duplikat agar checkout menu tersebut dapat digunakan.`,
+      "warn"
+    );
+    return;
+  }
+  if (incompleteBundledRecipes.length) {
+    setStatus(
+      `${incompleteBundledRecipes.length} resep bawaan belum lengkap takarannya. Judul tetap disinkronkan sebagai menu, tetapi checkout menu tersebut akan ditolak sampai resep diperbaiki.`,
+      "warn"
+    );
+  }
 }
 
 function findCatalogItem(ingredientName, area) {
@@ -777,14 +820,50 @@ async function persistSharedRecipe(recipe) {
       updated_by: props.user.id
     }, { onConflict: "id" });
   if (error) throw error;
-  const { error: syncError } = await supabase.rpc(
-    "sync_kasir_products_from_barista_recipes"
-  );
-  if (syncError) throw syncError;
-  sharedRecipeRows.value = normalizeSharedRecipes([
+  const nextSharedRows = [
     ...sharedRecipeRows.value.filter(item => item.id !== recipe.id),
     recipe
-  ]);
+  ];
+  sharedRecipeRows.value = normalizeSharedRecipes(nextSharedRows);
+  await syncKasirMenuProducts(sharedRecipes.value);
+}
+
+function canArchiveRecipe(recipe) {
+  return isBarista() && !archivedSharedRecipeIds.value.has(recipe.id);
+}
+
+async function archiveSharedRecipe(recipe) {
+  if (!canArchiveRecipe(recipe) || applying.value || !supabase || !props.user?.id) return;
+  const confirmed = window.confirm(
+    `Hapus menu "${recipe.name}" dari daftar Resep dan Kasir? Riwayat transaksi dan rincian resep lama tetap disimpan.`
+  );
+  if (!confirmed) return;
+
+  applying.value = true;
+  try {
+    const { data, error } = await supabase
+      .from("barista_recipes_shared")
+      .update({
+        is_active: false,
+        updated_by: props.user.id,
+        updated_at: new Date().toISOString()
+      })
+      .eq("id", recipe.id)
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error("Resep tidak ditemukan atau tidak dapat diubah oleh akun ini.");
+
+    await loadSharedRecipes();
+    setStatus(
+      `Menu ${recipe.name} dihapus dari daftar Resep dan Kasir.`,
+      "good"
+    );
+  } catch (error) {
+    reportError(error, "Gagal menghapus menu: ");
+  } finally {
+    applying.value = false;
+  }
 }
 
 function persistRecipeSalesAndOut(date, sales) {
@@ -1124,6 +1203,28 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else-if="mode === 'recipes'">
+      <section v-if="isBarista() && duplicateSharedRecipes.length" class="notice warning duplicate-recipes">
+        <div>
+          <strong>Ada resep dengan judul duplikat</strong>
+          <p>Duplikat membuat checkout membingungkan. Hapus versi yang tidak dipakai.</p>
+        </div>
+        <ul>
+          <li v-for="recipe in duplicateSharedRecipes" :key="recipe.id">
+            <div>
+              <strong>{{ recipe.name }}</strong>
+              <small>{{ recipe.category }} · {{ recipe.ingredients.map(([name, amount, unit]) => `${name} ${amount ?? ""} ${unit || ""}`.trim()).join(", ") }}</small>
+            </div>
+            <button
+              class="archive-recipe-button"
+              type="button"
+              :disabled="applying || !canArchiveRecipe(recipe)"
+              @click="archiveSharedRecipe(recipe)"
+            >
+              {{ applying ? "Memproses..." : "Hapus duplikat" }}
+            </button>
+          </li>
+        </ul>
+      </section>
       <div class="toolbar card" :class="{ 'toolbar-barista': isBarista() }">
         <label v-if="isTester()">
           Tanggal simulasi
@@ -1183,13 +1284,23 @@ onBeforeUnmount(() => {
                   </div>
                 </td>
                 <td>
-                  <button
-                    class="secondary-button edit-recipe-button"
-                    type="button"
-                    :aria-label="`Edit resep ${recipe.name}`"
-                    :disabled="applying"
-                    @click="startEditingRecipe(recipe)"
-                  >Edit resep</button>
+                  <div class="recipe-actions">
+                    <button
+                      class="secondary-button edit-recipe-button"
+                      type="button"
+                      :aria-label="`Edit resep ${recipe.name}`"
+                      :disabled="applying"
+                      @click="startEditingRecipe(recipe)"
+                    >Edit resep</button>
+                    <button
+                      v-if="canArchiveRecipe(recipe)"
+                      class="archive-recipe-button"
+                      type="button"
+                      :aria-label="`Hapus menu ${recipe.name}`"
+                      :disabled="applying"
+                      @click="archiveSharedRecipe(recipe)"
+                    >Hapus menu</button>
+                  </div>
                 </td>
               </tr>
               <tr v-if="!visibleRecipes.length">
@@ -1457,6 +1568,16 @@ tbody tr:last-child td { border-bottom: 0; }
 .ingredients > span { display: block; }
 .pill { color: #9a3412; }
 .edit-recipe-button { min-height: 36px; padding: 6px 10px; white-space: nowrap; }
+.recipe-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.archive-recipe-button { min-height: 36px; padding: 6px 10px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font: inherit; font-size: .86rem; font-weight: 700; white-space: nowrap; }
+.archive-recipe-button:hover:not(:disabled) { background: #f7e5e5; }
+.archive-recipe-button:disabled { cursor: not-allowed; opacity: .55; }
+.duplicate-recipes { display: grid; gap: 10px; }
+.duplicate-recipes p { margin: 4px 0 0; }
+.duplicate-recipes ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.duplicate-recipes li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid #fed7aa; }
+.duplicate-recipes li > div { display: grid; gap: 3px; }
+.duplicate-recipes small { color: #64748b; }
 .recipe-modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgb(15 23 42 / 55%); }
 .recipe-editor { width: min(1120px, 100%); max-height: min(90vh, 900px); overflow-y: auto; }
 .recipe-editor-heading, .recipe-editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

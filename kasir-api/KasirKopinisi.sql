@@ -1,0 +1,2 @@
+USE kopinisi;
+DESCRIBE products;
