@@ -66,6 +66,8 @@ const catalogs = ref({ waiter: [], barista: [], kitchen: [] });
 const sharedRecipeRows = ref([]);
 const duplicateSharedRecipes = ref([]);
 const archivedSharedRecipeIds = ref(new Set());
+const kasirProducts = ref([]);
+const kasirPriceDrafts = ref({});
 const recipeSalesByDate = ref({});
 const recipeOverrides = ref({});
 const customRecipes = ref([]);
@@ -100,7 +102,7 @@ const recipeSourceRecipes = computed(() => [
   ...customRecipes.value
 ]);
 const recipes = computed(() =>
-  isBarista()
+  isSharedRecipeUser()
     ? sharedRecipes.value
     : applyRecipeOverrides(recipeSourceRecipes.value, recipeOverrides.value)
 );
@@ -164,10 +166,18 @@ function isBarista() {
   return String(props.role || "").trim().toLowerCase() === "barista";
 }
 
+function isAdmin() {
+  return String(props.role || "").trim().toLowerCase() === "admin";
+}
+
+function isSharedRecipeUser() {
+  return isAdmin() || isBarista();
+}
+
 function canViewRecipes() {
   return props.mode === "salesUpload"
     ? isTester()
-    : isTester() || isBarista();
+    : isTester() || isSharedRecipeUser();
 }
 
 function setStatus(message, type = "notice") {
@@ -283,6 +293,24 @@ async function syncKasirMenuProducts(recipes) {
   if (error) throw error;
 }
 
+async function loadKasirProducts() {
+  if (!isAdmin()) return;
+  const { data, error } = await supabase
+    .from("products")
+    .select("id, name, price")
+    .order("name", { ascending: true });
+  if (error) throw error;
+  kasirProducts.value = data || [];
+  kasirPriceDrafts.value = Object.fromEntries(
+    kasirProducts.value.map(product => [String(product.id), String(product.price)])
+  );
+}
+
+function kasirProductForRecipe(recipe) {
+  const name = recipeKey(recipe.name);
+  return kasirProducts.value.find(product => recipeKey(product.name) === name) || null;
+}
+
 async function loadSharedRecipes() {
   if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
   const { data, error } = await supabase
@@ -294,7 +322,7 @@ async function loadSharedRecipes() {
   let sharedRows = data || [];
   const sharedIds = new Set(sharedRows.map(recipe => recipe.id));
   const missingBundledRecipes = bundledRecipes.value.filter(item => !sharedIds.has(item.id));
-  if (missingBundledRecipes.length) {
+  if (missingBundledRecipes.length && isAdmin()) {
     const { error: seedError } = await supabase
       .from("barista_recipes_shared")
       .upsert(
@@ -334,7 +362,10 @@ async function loadSharedRecipes() {
   );
   sharedRecipeRows.value = validRecipes;
   duplicateSharedRecipes.value = duplicates;
-  await syncKasirMenuProducts(sharedRecipes.value);
+  if (isAdmin()) {
+    await syncKasirMenuProducts(sharedRecipes.value);
+    await loadKasirProducts();
+  }
   if (duplicates.length) {
     setStatus(
       `${duplicates.length} resep memiliki judul duplikat. Arsipkan versi duplikat agar checkout menu tersebut dapat digunakan.`,
@@ -499,8 +530,8 @@ function formatAmount(value) {
 }
 
 function startEditingRecipe(recipe) {
-  if (!isTester() && !isBarista()) {
-    return reportError("Edit resep hanya tersedia untuk akun Testing atau Barista.");
+  if (!isTester() && !isAdmin()) {
+    return reportError("Edit resep bersama hanya tersedia untuk akun Admin.");
   }
   recipeEditError.value = "";
   isCreatingRecipe.value = false;
@@ -521,8 +552,8 @@ function startEditingRecipe(recipe) {
 }
 
 function startCreatingRecipe() {
-  if (!isTester() && !isBarista()) {
-    return reportError("Tambah menu hanya tersedia untuk akun Testing atau Barista.");
+  if (!isTester() && !isAdmin()) {
+    return reportError("Tambah resep bersama hanya tersedia untuk akun Admin.");
   }
   if (applying.value) return;
   isCreatingRecipe.value = true;
@@ -577,13 +608,13 @@ function closeRecipeEditor(force = false) {
 }
 
 async function saveRecipeEdit() {
-  if ((!isTester() && !isBarista()) || (!isCreatingRecipe.value && !editingRecipe.value)) {
-    return reportError("Edit atau tambah menu hanya tersedia untuk akun Testing atau Barista.");
+  if ((!isTester() && !isAdmin()) || (!isCreatingRecipe.value && !editingRecipe.value)) {
+    return reportError("Edit atau tambah resep bersama hanya tersedia untuk akun Admin.");
   }
   if (applying.value) return;
   recipeEditError.value = "";
   try {
-    const shared = isBarista();
+    const shared = isAdmin();
     const recipeName = isCreatingRecipe.value
       ? String(recipeDraft.value.name || "").trim()
       : editingRecipe.value.name;
@@ -810,8 +841,8 @@ function restoreLocalStorageValue(key, value) {
 }
 
 async function persistSharedRecipe(recipe) {
-  if (!isBarista() || !props.user?.id || !supabase) {
-    throw new Error("Perubahan resep bersama hanya dapat disimpan oleh akun Barista.");
+  if (!isAdmin() || !props.user?.id || !supabase) {
+    throw new Error("Perubahan resep bersama hanya dapat disimpan oleh akun Admin.");
   }
   const { error } = await supabase
     .from("barista_recipes_shared")
@@ -826,10 +857,11 @@ async function persistSharedRecipe(recipe) {
   ];
   sharedRecipeRows.value = normalizeSharedRecipes(nextSharedRows);
   await syncKasirMenuProducts(sharedRecipes.value);
+  await loadKasirProducts();
 }
 
 function canArchiveRecipe(recipe) {
-  return isBarista() && !archivedSharedRecipeIds.value.has(recipe.id);
+  return isAdmin() && !archivedSharedRecipeIds.value.has(recipe.id);
 }
 
 async function archiveSharedRecipe(recipe) {
@@ -861,6 +893,32 @@ async function archiveSharedRecipe(recipe) {
     );
   } catch (error) {
     reportError(error, "Gagal menghapus menu: ");
+  } finally {
+    applying.value = false;
+  }
+}
+
+async function saveKasirProductPrice(recipe) {
+  const product = kasirProductForRecipe(recipe);
+  if (!isAdmin() || !product || applying.value || !supabase) return;
+  const price = Number(kasirPriceDrafts.value[String(product.id)]);
+  if (!Number.isFinite(price) || price < 0 || price > 9999999999.99) {
+    reportError("Harga harus berupa angka antara 0 dan 9.999.999.999,99.");
+    return;
+  }
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("update_kasir_product_price", {
+      p_product_id: product.id,
+      p_price: price
+    });
+    if (error) throw error;
+    product.price = Math.round(price * 100) / 100;
+    kasirPriceDrafts.value[String(product.id)] = String(product.price);
+    setStatus(`Harga ${recipe.name} berhasil disinkronkan ke Kasir.`, "good");
+  } catch (error) {
+    reportError(error, "Gagal menyimpan harga produk: ");
   } finally {
     applying.value = false;
   }
@@ -1095,8 +1153,8 @@ watch(
 onMounted(async () => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   if ((props.mode === "salesUpload" && !isTester()) ||
-      (props.mode === "recipes" && !isTester() && !isBarista())) {
-    reportError("Upload Penjualan hanya tersedia untuk Testing; halaman Resep tersedia untuk Testing dan Barista.");
+      (props.mode === "recipes" && !isTester() && !isSharedRecipeUser())) {
+    reportError("Upload Penjualan hanya tersedia untuk Testing; resep bersama tersedia untuk Admin dan Barista.");
     return;
   }
   try {
@@ -1117,7 +1175,7 @@ onMounted(async () => {
     }
     await Promise.all([
       loadCatalogs(),
-      isBarista() ? loadSharedRecipes() : Promise.resolve()
+      isSharedRecipeUser() ? loadSharedRecipes() : Promise.resolve()
     ]);
     if (!recipes.value.length) {
       setStatus("Data resep tidak tersedia. Pastikan barista_recipes.js dimuat oleh aplikasi Vue.", "warn");
@@ -1140,8 +1198,11 @@ function onSharedDataUpdated(event) {
   if (event.detail?.table === "inventory_catalog_items") {
     void loadCatalogs().catch(error => reportError(error, "Gagal memuat ulang katalog inventory: "));
   }
-  if (event.detail?.table === "barista_recipes_shared" && isBarista()) {
+  if (event.detail?.table === "barista_recipes_shared" && isSharedRecipeUser()) {
     void loadSharedRecipes().catch(error => reportError(error, "Gagal memuat ulang resep bersama: "));
+  }
+  if (event.detail?.table === "products" && isAdmin()) {
+    void loadKasirProducts().catch(error => reportError(error, "Gagal memuat ulang harga Kasir: "));
   }
 }
 
@@ -1155,19 +1216,22 @@ onBeforeUnmount(() => {
     <header class="page-heading">
       <div>
         <p class="eyebrow">
-          {{ mode === "salesUpload" ? "IMPOR CAFEKU · TESTING" : isTester() ? "SIMULASI LOKAL TESTING" : "RESEP BERSAMA BARISTA" }}
+          {{ mode === "salesUpload" ? "IMPOR CAFEKU · TESTING" : isTester() ? "SIMULASI LOKAL TESTING" : isAdmin() ? "KELOLA RESEP & HARGA KASIR" : "RESEP BERSAMA BARISTA" }}
         </p>
         <h1>{{ mode === "recipes" ? "Resep Barista" : "Upload Penjualan" }}</h1>
         <p class="muted">
           {{ mode === "recipes"
             ? isTester()
               ? "Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep."
-              : "Lihat dan kelola resep Barista. Perubahan dibagikan melalui Supabase."
+              : isAdmin()
+                ? "Kelola menu, takaran resep, dan harga produk yang langsung digunakan Kasir."
+                : "Lihat judul, kategori, dan takaran resep bersama."
             : "Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan." }}
         </p>
       </div>
       <div v-if="mode === 'recipes'" class="recipe-header-actions">
         <button
+          v-if="isAdmin() || isTester()"
           class="secondary-button"
           type="button"
           :disabled="applying"
@@ -1203,7 +1267,7 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else-if="mode === 'recipes'">
-      <section v-if="isBarista() && duplicateSharedRecipes.length" class="notice warning duplicate-recipes">
+      <section v-if="isAdmin() && duplicateSharedRecipes.length" class="notice warning duplicate-recipes">
         <div>
           <strong>Ada resep dengan judul duplikat</strong>
           <p>Duplikat membuat checkout membingungkan. Hapus versi yang tidak dipakai.</p>
@@ -1225,7 +1289,7 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </section>
-      <div class="toolbar card" :class="{ 'toolbar-barista': isBarista() }">
+      <div class="toolbar card" :class="{ 'toolbar-barista': isSharedRecipeUser() }">
         <label v-if="isTester()">
           Tanggal simulasi
           <input v-model="recipeDate" type="date" />
@@ -1250,14 +1314,17 @@ onBeforeUnmount(() => {
             <thead>
               <tr>
                 <th>Menu</th>
+                <th>Kategori</th>
                 <th>Takaran resep per menu</th>
                 <th v-if="isTester()">Terjual</th>
-                <th>Aksi</th>
+                <th v-if="isAdmin()">Harga Kasir</th>
+                <th v-if="isAdmin() || isTester()">Aksi</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="recipe in visibleRecipes" :key="recipe.id">
-                <td><strong>{{ recipe.name }}</strong><small class="category-note">{{ recipe.category }}</small></td>
+                <td><strong>{{ recipe.name }}</strong></td>
+                <td>{{ recipe.category }}</td>
                 <td class="ingredients">
                   <span v-for="([name, amount, unit, sourceArea, note], index) in recipe.ingredients" :key="`${name}-${sourceArea}-${index}`">
                     {{ name }}:
@@ -1283,7 +1350,28 @@ onBeforeUnmount(() => {
                     >+</button>
                   </div>
                 </td>
-                <td>
+                <td v-if="isAdmin()">
+                  <div v-if="kasirProductForRecipe(recipe)" class="recipe-price-editor">
+                    <span>Rp</span>
+                    <input
+                      v-model="kasirPriceDrafts[String(kasirProductForRecipe(recipe).id)]"
+                      type="number"
+                      min="0"
+                      max="9999999999.99"
+                      step="0.01"
+                      :aria-label="`Harga Kasir ${recipe.name}`"
+                      :disabled="applying"
+                    />
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="applying"
+                      @click="saveKasirProductPrice(recipe)"
+                    >Simpan</button>
+                  </div>
+                  <span v-else class="muted">Produk belum tersinkron</span>
+                </td>
+                <td v-if="isAdmin() || isTester()">
                   <div class="recipe-actions">
                     <button
                       class="secondary-button edit-recipe-button"
@@ -1304,7 +1392,7 @@ onBeforeUnmount(() => {
                 </td>
               </tr>
               <tr v-if="!visibleRecipes.length">
-                <td :colspan="isTester() ? 4 : 3" class="empty-cell">Tidak ada menu yang cocok.</td>
+                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (isAdmin() || isTester() ? 1 : 0)" class="empty-cell">Tidak ada menu yang cocok.</td>
               </tr>
             </tbody>
           </table>
@@ -1566,6 +1654,10 @@ tbody tr:last-child td { border-bottom: 0; }
 .category-note { display: block; margin-top: 4px; color: #64748b; }
 .ingredients { min-width: 240px; color: #475569; font-size: .9rem; line-height: 1.65; }
 .ingredients > span { display: block; }
+.recipe-price-editor { display: flex; min-width: 190px; align-items: center; gap: 6px; }
+.recipe-price-editor > span { color: #64748b; font-size: .85rem; }
+.recipe-price-editor input { min-width: 100px; }
+.recipe-price-editor button { min-height: 36px; padding: 6px 9px; white-space: nowrap; }
 .pill { color: #9a3412; }
 .edit-recipe-button { min-height: 36px; padding: 6px 10px; white-space: nowrap; }
 .recipe-actions { display: flex; flex-wrap: wrap; gap: 7px; }

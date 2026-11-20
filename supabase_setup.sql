@@ -558,21 +558,23 @@ to authenticated using (
 );
 
 drop policy if exists "barista users can insert shared recipes" on public.barista_recipes_shared;
-create policy "barista users can insert shared recipes"
+drop policy if exists "admin users can insert shared recipes" on public.barista_recipes_shared;
+create policy "admin users can insert shared recipes"
 on public.barista_recipes_shared for insert
 to authenticated with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
   and updated_by = auth.uid()
 );
 
 drop policy if exists "barista users can update shared recipes" on public.barista_recipes_shared;
-create policy "barista users can update shared recipes"
+drop policy if exists "admin users can update shared recipes" on public.barista_recipes_shared;
+create policy "admin users can update shared recipes"
 on public.barista_recipes_shared for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
 )
 with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
   and updated_by = auth.uid()
 );
 
@@ -1112,6 +1114,41 @@ alter function public.update_kasir_product_stock(bigint, integer) owner to postg
 revoke all on function public.update_kasir_product_stock(bigint, integer) from public, anon;
 grant execute on function public.update_kasir_product_stock(bigint, integer) to authenticated;
 
+create or replace function public.update_kasir_product_price(
+  p_product_id bigint,
+  p_price numeric
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+begin
+  if actor_role <> 'admin' then
+    raise exception 'Hanya admin yang dapat mengubah harga produk Kasir.';
+  end if;
+  if p_product_id is null or p_product_id <= 0
+    or p_price is null or p_price < 0 or p_price > 9999999999.99 then
+    raise exception 'ID produk atau harga tidak valid.';
+  end if;
+
+  update public.products
+  set price = round(p_price, 2),
+      updated_at = now()
+  where id = p_product_id;
+
+  if not found then
+    raise exception 'Produk tidak ditemukan.';
+  end if;
+end;
+$$;
+
+alter function public.update_kasir_product_price(bigint, numeric) owner to postgres;
+revoke all on function public.update_kasir_product_price(bigint, numeric) from public, anon;
+grant execute on function public.update_kasir_product_price(bigint, numeric) to authenticated;
+
 create or replace function public.normalize_kasir_recipe_name(p_value text)
 returns text
 language sql
@@ -1133,8 +1170,8 @@ declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   inserted_products integer;
 begin
-  if actor_role not in ('barista', 'admin') then
-    raise exception 'Hanya role Barista atau admin yang dapat menyinkronkan menu dari resep.';
+  if actor_role <> 'admin' then
+    raise exception 'Hanya admin yang dapat menyinkronkan menu dari resep.';
   end if;
   if jsonb_typeof(p_menus) is distinct from 'array' then
     raise exception 'Format daftar menu resep tidak valid.';

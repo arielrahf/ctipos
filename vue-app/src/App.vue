@@ -30,7 +30,7 @@ const pages = [
   { id: "dashboard", label: "Dashboard" },
   { id: "inventory", label: "Daily Inventory" },
   { id: "requestOrder", label: "Request Order" },
-  { id: "recipes", label: "Resep", roles: ["tester", "barista"] },
+  { id: "recipes", label: "Resep", roles: ["admin", "tester", "barista"] },
   { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
   { id: "history", label: "History" },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
