@@ -651,10 +651,24 @@ onUnmounted(() => {
   }
 }
 
-@media (min-width: 761px) and (max-width: 1100px) {
+@media (min-width: 761px) and (max-width: 1300px) {
+  .kasir-page.kasir-menu-view {
+    padding: clamp(8px, 1vw, 14px);
+  }
+
   .kasir-page.kasir-menu-view .kasir-layout {
-    grid-template-columns: minmax(0, 1fr) 260px;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr) 210px;
+    gap: 8px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-menu,
+  .kasir-page.kasir-menu-view .kasir-cart {
+    padding: 10px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-products {
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 8px;
   }
 }
 
