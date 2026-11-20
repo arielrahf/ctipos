@@ -633,7 +633,6 @@ onUnmounted(() => {
   .kasir-page.kasir-menu-view .kasir-products {
     min-height: 0;
     flex: 1 1 auto;
-    max-height: 464px;
     align-content: start;
     overflow-y: auto;
     overscroll-behavior: contain;
