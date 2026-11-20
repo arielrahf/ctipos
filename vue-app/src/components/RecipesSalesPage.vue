@@ -275,7 +275,36 @@ async function loadSharedRecipes() {
     .select("id, name, category, ingredients")
     .order("name", { ascending: true });
   if (error) throw error;
-  sharedRecipeRows.value = normalizeSharedRecipes(data || []);
+
+  let sharedRows = data || [];
+  const sharedIds = new Set(sharedRows.map(recipe => recipe.id));
+  const missingBundledRecipes = normalizeSharedRecipes(
+    bundledRecipes.value.filter(recipe => !sharedIds.has(recipe.id))
+  );
+  if (missingBundledRecipes.length) {
+    const { error: seedError } = await supabase
+      .from("barista_recipes_shared")
+      .upsert(
+        missingBundledRecipes.map(recipe => ({
+          ...recipe,
+          updated_by: props.user.id
+        })),
+        { onConflict: "id", ignoreDuplicates: true }
+      );
+    if (seedError) throw seedError;
+
+    const { data: refreshedRows, error: refreshError } = await supabase
+      .from("barista_recipes_shared")
+      .select("id, name, category, ingredients")
+      .order("name", { ascending: true });
+    if (refreshError) throw refreshError;
+    sharedRows = refreshedRows || [];
+  }
+  sharedRecipeRows.value = normalizeSharedRecipes(sharedRows);
+  const { error: syncError } = await supabase.rpc(
+    "sync_kasir_products_from_barista_recipes"
+  );
+  if (syncError) throw syncError;
 }
 
 function findCatalogItem(ingredientName, area) {
@@ -748,6 +777,10 @@ async function persistSharedRecipe(recipe) {
       updated_by: props.user.id
     }, { onConflict: "id" });
   if (error) throw error;
+  const { error: syncError } = await supabase.rpc(
+    "sync_kasir_products_from_barista_recipes"
+  );
+  if (syncError) throw syncError;
   sharedRecipeRows.value = normalizeSharedRecipes([
     ...sharedRecipeRows.value.filter(item => item.id !== recipe.id),
     recipe

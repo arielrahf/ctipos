@@ -11,6 +11,7 @@ const roles = [
   { value: "kitchen", label: "Kitchen" },
   { value: "barista", label: "Barista" },
   { value: "tester", label: "Testing" },
+  { value: "Kasir", label: "Kasir" },
   { value: "admin", label: "Admin" }
 ];
 const users = ref([]);

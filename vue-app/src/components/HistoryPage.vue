@@ -364,7 +364,7 @@ async function getProductionExportRecords(from, to) {
     .order("submitted_at", { ascending: true });
   const movements = supabase
     .from("inventory_daily_movements")
-    .select("operational_date, area, items")
+    .select("operational_date, area, items, updated_at")
     .eq("area", area.value)
     .gte("operational_date", from)
     .lte("operational_date", to)
@@ -421,16 +421,31 @@ async function getProductionExportRecords(from, to) {
   for (const movement of movementRows || []) {
     const date = String(movement.operational_date || "").slice(0, 10);
     const day = byDate.get(date);
-    if (!day || day.closingSubmittedAt) continue;
+    if (!day) continue;
+    const movementAfterClosing = !day.closingSubmittedAt ||
+      Date.parse(movement.updated_at || "") > Date.parse(day.closingSubmittedAt);
     for (const [index, item] of (Array.isArray(movement.items) ? movement.items : []).entries()) {
       if (!item) continue;
-      const target = item.name
+      let target = item.name
         ? day.items.find(row => row.name === item.name)
         : day.items[index];
-      if (!target) continue;
-      for (const field of ["in", "out", "spoiled", "note"]) {
-        if (Object.prototype.hasOwnProperty.call(item, field)) target[field] = item[field];
+      if (day.closingSubmittedAt &&
+        (!movementAfterClosing || !item.recipe_out_unit)) continue;
+      if (!target && item.recipe_out_unit) {
+        target = day.closingSubmittedAt
+          ? { ...item, out: Number(item.kasir_recipe_out) || 0 }
+          : { ...item };
+        day.items.push(target);
       }
+      if (!target) continue;
+      if (day.closingSubmittedAt) {
+        target.out = (Number(target.out) || 0) + (Number(item.kasir_recipe_out) || 0);
+      } else {
+        for (const field of ["in", "out", "spoiled", "note"]) {
+          if (Object.prototype.hasOwnProperty.call(item, field)) target[field] = item[field];
+        }
+      }
+      if (item.recipe_out_unit) target.recipe_out_unit = item.recipe_out_unit;
       for (const [field, value] of Object.entries(item)) {
         if (/^custom_[0-9a-f-]{36}$/i.test(field)) target[field] = value;
       }

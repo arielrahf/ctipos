@@ -10,13 +10,15 @@ const RecipesSalesPage = defineAsyncComponent(() => import("./components/Recipes
 const RequestOrderPage = defineAsyncComponent(() => import("./components/RequestOrderPage.vue"));
 const SchedulePage = defineAsyncComponent(() => import("./components/SchedulePage.vue"));
 const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"));
+const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"));
 
 const roleLabels = {
   admin: "Admin",
   waiter: "Waiter",
   kitchen: "Kitchen",
   barista: "Barista",
-  tester: "Testing"
+  tester: "Testing",
+  Kasir: "Kasir"
 };
 const areas = ["waiter", "kitchen", "barista"];
 const areaLabels = {
@@ -34,7 +36,8 @@ const pages = [
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
   { id: "users", label: "Kelola akun", roles: ["admin"] },
   { id: "schedule", label: "Jadwal Shift" },
-  { id: "export", label: "Export Excel", roles: ["admin", "tester"] }
+  { id: "export", label: "Export Excel", roles: ["admin", "tester"] },
+  { id: "kasir", label: "Kasir", roles: ["Kasir"] }
 ];
 const email = ref("");
 const password = ref("");
@@ -74,9 +77,9 @@ const displayName = computed(() =>
   user.value?.email ||
   "Pengguna"
 );
-const visiblePages = computed(() => pages.filter(page =>
-  !page.roles || page.roles.includes(role.value)
-));
+const visiblePages = computed(() => role.value === "Kasir"
+  ? pages.filter(page => page.id === "kasir")
+  : pages.filter(page => !page.roles || page.roles.includes(role.value)));
 const isAdmin = computed(() => role.value === "admin");
 const isTester = computed(() => role.value === "tester");
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
@@ -294,6 +297,7 @@ async function setAuthenticatedUser(nextUser) {
     loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
     return;
   }
+  activePage.value = nextRole === "Kasir" ? "kasir" : "dashboard";
   selectedArea.value = canSelectArea.value ? "waiter" : role.value;
   await refreshBootstrapAvailability();
 }
@@ -338,6 +342,7 @@ async function login() {
 
 async function logout() {
   if (!supabase) return;
+  pageError.value = "";
   const { error } = await supabase.auth.signOut();
   if (error) {
     console.error("Logout Supabase gagal:", error);
@@ -372,7 +377,7 @@ async function edgeFunctionErrorMessage(error) {
 async function refreshBootstrapAvailability() {
   bootstrapAvailable.value = false;
   bootstrapError.value = "";
-  if (!user.value || isAdmin.value || isTester.value) return;
+  if (!user.value || isAdmin.value || isTester.value || role.value === "Kasir") return;
   try {
     const { data, error } = await supabase.functions.invoke("manage-users", {
       body: { action: "bootstrap_status" }
@@ -732,9 +737,13 @@ onUnmounted(() => {
     </section>
   </main>
 
+  <div v-else-if="role === 'Kasir'" class="kasir-only-shell">
+    <KasirPage :logout-error="pageError" @logout="logout" />
+  </div>
+
   <div v-else class="app-shell">
     <header class="app-header">
-      <a class="brand" href="#" @click.prevent="navigateTo('dashboard')">
+      <a class="brand" href="#" @click.prevent="navigateTo(role === 'Kasir' ? 'kasir' : 'dashboard')">
         <img :src="logoUrl" alt="" class="brand-logo" />
         <span>
           <strong>KoPinisi Hub</strong>

@@ -155,7 +155,7 @@ Deno.serve(async (request: Request) => {
           id: user.id,
           email: user.email ?? "",
           display_name: typeof metadataName === "string" ? metadataName.trim() : "",
-          role: ["admin", "waiter", "kitchen", "barista", "tester"].includes(user.app_metadata?.role)
+          role: ["admin", "waiter", "kitchen", "barista", "tester", "Kasir"].includes(user.app_metadata?.role)
             ? user.app_metadata.role
             : "waiter",
           created_at: user.created_at,
@@ -175,7 +175,7 @@ Deno.serve(async (request: Request) => {
     if (
       !isUuid(userId) ||
       typeof role !== "string" ||
-      !["admin", "waiter", "kitchen", "barista", "tester"].includes(role)
+      !["admin", "waiter", "kitchen", "barista", "tester", "Kasir"].includes(role)
     ) {
       return jsonResponse({ error: "ID akun atau role tidak valid." }, 400);
     }

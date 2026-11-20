@@ -225,9 +225,28 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
     middleItems: movement?.items || local?.middleItems || [],
     middleUpdatedAt: movement?.updated_at || local?.middleUpdatedAt || ""
   };
-  if (movement?.items && !closing) {
+  if (movement?.items) {
     const movementByName = new Map(movement.items.map(item => [item.name, item]));
-    day.items = day.items.map(item => ({ ...item, ...(movementByName.get(item.name) || {}) }));
+    if (!closing) {
+      day.items = day.items.map(item => ({
+        ...item,
+        ...(movementByName.get(item.name) || {})
+      }));
+    } else {
+      const movementAfterClosing = Date.parse(movement.updated_at || "") >
+        Date.parse(closing.submitted_at || "");
+      if (movementAfterClosing) {
+        day.items = day.items.map(item => {
+          const movementItem = movementByName.get(item.name);
+          if (!movementItem?.recipe_out_unit) return item;
+          return {
+            ...item,
+            out: (Number(item.out) || 0) + (Number(movementItem.kasir_recipe_out) || 0),
+            recipe_out_unit: movementItem.recipe_out_unit
+          };
+        });
+      }
+    }
   }
   return day;
 }
@@ -402,7 +421,8 @@ function isToken(item) {
 }
 
 function isRecipeOutLocked(item) {
-  return props.isTester && recipeOutIsLocked(recipeOutApplied.value, item.name);
+  return Boolean(item.recipe_out_unit) ||
+    (props.isTester && recipeOutIsLocked(recipeOutApplied.value, item.name));
 }
 
 function editItem(index, field, value) {
@@ -566,6 +586,10 @@ async function submitInventory() {
             area: props.selectedArea,
             items: cleanRemovedCustomFields(items.value).map(item => {
               const movement = { name: item.name, in: item.in ?? "", out: item.out ?? "" };
+              if (item.recipe_out_unit) movement.recipe_out_unit = item.recipe_out_unit;
+              if (item.kasir_recipe_out !== undefined) {
+                movement.kasir_recipe_out = item.kasir_recipe_out;
+              }
               if (props.selectedArea !== "barista") {
                 movement.spoiled = item.spoiled ?? "";
                 movement.note = item.note ?? "";
@@ -596,7 +620,11 @@ async function submitInventory() {
             submitted_by: props.user.id,
             submitted_by_name: props.user.user_metadata?.full_name ||
               props.user.user_metadata?.name || props.user.email,
-            items: cleanRemovedCustomFields(items.value),
+            items: cleanRemovedCustomFields(items.value).map(item => {
+              const sessionItem = { ...item };
+              delete sessionItem.kasir_recipe_out;
+              return sessionItem;
+            }),
             is_submitted: true
           }, { onConflict: "operational_date,area,shift" });
         if (error) throw error;
@@ -820,8 +848,8 @@ onUnmounted(() => {
               <td v-for="column in columns" :key="column.key">
                 <span v-if="column.key === 'name'">
                   {{ item.name }}
-                  <small v-if="catalog.find(row => row.name === item.name)?.unit" class="unit-label">
-                    {{ catalog.find(row => row.name === item.name)?.unit }}
+                  <small v-if="catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit" class="unit-label">
+                    {{ catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit }}
                   </small>
                 </span>
                 <span v-else-if="selectedArea === 'barista' && selectedShift === 'Closing' && column.key === 'spoiled'">
