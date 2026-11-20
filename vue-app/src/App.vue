@@ -440,7 +440,7 @@ function handleLoggedOut() {
 
 function startRealtime() {
   if (!supabase || !user.value || realtimeChannel) return;
-  realtimeChannel = supabase
+  let channel = supabase
     .channel("kopinisihub-vue-live-updates")
     .on("postgres_changes", {
       event: "*",
@@ -452,26 +452,9 @@ function startRealtime() {
       }));
       if (activePage.value === "catalog") void loadCatalog();
       if (activePage.value === "dashboard") void loadDashboard();
-    })
-    .on("postgres_changes", {
-      event: "*",
-      schema: "public",
-      table: "inventory_sessions"
-    }, () => {
-      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
-        detail: { table: "inventory_sessions" }
-      }));
-      if (activePage.value === "dashboard") void loadDashboard();
-    })
-    .on("postgres_changes", {
-      event: "*",
-      schema: "public",
-      table: "inventory_daily_movements"
-    }, () => {
-      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
-        detail: { table: "inventory_daily_movements" }
-      }));
-    })
+    });
+
+  channel = channel
     .on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -484,13 +467,51 @@ function startRealtime() {
     .on("postgres_changes", {
       event: "*",
       schema: "public",
+      table: "work_schedules"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "work_schedules" }
+      }));
+      if (activePage.value === "dashboard") void loadDashboard();
+    });
+
+  if (role.value !== "Kasir") {
+    channel = channel
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "inventory_sessions"
+      }, () => {
+        window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+          detail: { table: "inventory_sessions" }
+        }));
+        if (activePage.value === "dashboard") void loadDashboard();
+      })
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "inventory_daily_movements"
+      }, () => {
+        window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+          detail: { table: "inventory_daily_movements" }
+        }));
+      });
+  }
+
+  if (role.value === "admin" || role.value === "barista") {
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
       table: "barista_recipes_shared"
     }, () => {
       window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
         detail: { table: "barista_recipes_shared" }
       }));
-    })
-    .on("postgres_changes", {
+    });
+  }
+
+  if (role.value === "admin" || role.value === "Kasir") {
+    channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
       table: "products"
@@ -498,23 +519,15 @@ function startRealtime() {
       window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
         detail: { table: "products" }
       }));
-    })
-    .on("postgres_changes", {
-      event: "*",
-      schema: "public",
-      table: "work_schedules"
-    }, () => {
-      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
-        detail: { table: "work_schedules" }
-      }));
-      if (activePage.value === "dashboard") void loadDashboard();
-    })
-    .subscribe(status => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-        console.error("Supabase Realtime gagal:", status);
-        pageError.value = `Sinkronisasi langsung Supabase gagal (${status}). Muat ulang halaman untuk mengambil data terbaru.`;
-      }
     });
+  }
+
+  realtimeChannel = channel.subscribe(status => {
+    if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+      console.error("Supabase Realtime gagal:", status);
+      pageError.value = `Sinkronisasi langsung Supabase gagal (${status}). Muat ulang halaman untuk mengambil data terbaru.`;
+    }
+  });
 }
 
 function stopRealtime() {
