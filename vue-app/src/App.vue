@@ -69,6 +69,10 @@ const bootstrapError = ref("");
 
 let authSubscription;
 let realtimeChannel;
+let realtimeRetryTimer;
+let realtimeRetryDelay = 1000;
+let realtimeGeneration = 0;
+let realtimeEverConnected = false;
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
 const displayName = computed(() =>
@@ -438,8 +442,47 @@ function handleLoggedOut() {
   activePage.value = "dashboard";
 }
 
+function dispatchRealtimeDataUpdated(table) {
+  window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+    detail: { table }
+  }));
+}
+
+function refreshAfterRealtimeReconnect() {
+  const tables = ["inventory_catalog_items", "inventory_area_columns", "work_schedules"];
+  if (role.value !== "Kasir") {
+    tables.push("inventory_sessions", "inventory_daily_movements");
+  }
+  if (role.value === "admin" || role.value === "barista") {
+    tables.push("barista_recipes_shared");
+  }
+  if (role.value === "admin" || role.value === "Kasir") {
+    tables.push("products");
+  }
+
+  tables.forEach(dispatchRealtimeDataUpdated);
+  if (activePage.value === "catalog") void loadCatalog();
+  if (activePage.value === "dashboard") void loadDashboard();
+}
+
+function scheduleRealtimeRetry(generation) {
+  if (generation !== realtimeGeneration || realtimeRetryTimer) return;
+  const failedChannel = realtimeChannel;
+  realtimeChannel = null;
+  realtimeGeneration += 1;
+  if (failedChannel && supabase) void supabase.removeChannel(failedChannel);
+
+  const delay = realtimeRetryDelay;
+  realtimeRetryDelay = Math.min(realtimeRetryDelay * 2, 30000);
+  realtimeRetryTimer = window.setTimeout(() => {
+    realtimeRetryTimer = null;
+    if (user.value) startRealtime();
+  }, delay);
+}
+
 function startRealtime() {
   if (!supabase || !user.value || realtimeChannel) return;
+  const generation = ++realtimeGeneration;
   let channel = supabase
     .channel("kopinisihub-vue-live-updates")
     .on("postgres_changes", {
@@ -523,17 +566,43 @@ function startRealtime() {
   }
 
   realtimeChannel = channel.subscribe(status => {
+    if (generation !== realtimeGeneration) return;
+    if (status === "SUBSCRIBED") {
+      const reconnecting = realtimeEverConnected;
+      realtimeEverConnected = true;
+      realtimeRetryDelay = 1000;
+      if (realtimeRetryTimer) {
+        window.clearTimeout(realtimeRetryTimer);
+        realtimeRetryTimer = null;
+      }
+      if (pageError.value.startsWith("Sinkronisasi langsung Supabase gagal")) {
+        pageError.value = "";
+      }
+      if (reconnecting) refreshAfterRealtimeReconnect();
+      return;
+    }
     if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
       console.error("Supabase Realtime gagal:", status);
-      pageError.value = `Sinkronisasi langsung Supabase gagal (${status}). Muat ulang halaman untuk mengambil data terbaru.`;
+      pageError.value = `Sinkronisasi langsung Supabase gagal (${status}). Mencoba menyambungkan ulang dan memuat data secara otomatis.`;
+      scheduleRealtimeRetry(generation);
     }
   });
 }
 
 function stopRealtime() {
-  if (!realtimeChannel || !supabase) return;
-  void supabase.removeChannel(realtimeChannel);
+  realtimeGeneration += 1;
+  if (realtimeRetryTimer) {
+    window.clearTimeout(realtimeRetryTimer);
+    realtimeRetryTimer = null;
+  }
+  const channel = realtimeChannel;
   realtimeChannel = null;
+  realtimeRetryDelay = 1000;
+  realtimeEverConnected = false;
+  if (pageError.value.startsWith("Sinkronisasi langsung Supabase gagal")) {
+    pageError.value = "";
+  }
+  if (channel && supabase) void supabase.removeChannel(channel);
 }
 
 function addCatalogItem() {
