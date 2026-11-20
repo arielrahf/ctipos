@@ -602,7 +602,7 @@ onUnmounted(() => {
   .kasir-cart { min-height: 320px; }
 }
 
-@media (min-width: 761px) and (orientation: landscape) {
+@media (min-width: 761px) {
   .kasir-page.kasir-menu-view {
     display: flex;
     height: 100vh;
@@ -648,6 +648,13 @@ onUnmounted(() => {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 1100px) {
+  .kasir-page.kasir-menu-view .kasir-layout {
+    grid-template-columns: minmax(0, 1fr) 260px;
+    gap: 12px;
   }
 }
 
