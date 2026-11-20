@@ -272,7 +272,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="kasir-page">
+  <main class="kasir-page" :class="{ 'kasir-menu-view': activeView === 'menu' }">
     <header class="kasir-heading">
       <div>
         <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
@@ -511,6 +511,15 @@ onUnmounted(() => {
 .kasir-eyebrow { margin: 0; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
 .kasir-heading-actions { display: flex; align-items: center; gap: 10px; }
 .kasir-tabs, .kasir-categories, .kasir-order-type { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-categories {
+  width: 100%;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.kasir-categories button { flex: 0 0 auto; white-space: nowrap; }
 .kasir-tabs button, .kasir-categories button, .kasir-order-type button, .kasir-refresh, .kasir-logout {
   min-height: 38px;
   padding: 8px 13px;
@@ -591,6 +600,55 @@ onUnmounted(() => {
 @media (max-width: 900px) {
   .kasir-layout { grid-template-columns: minmax(0, 1fr); }
   .kasir-cart { min-height: 320px; }
+}
+
+@media (min-width: 761px) and (orientation: landscape) {
+  .kasir-page.kasir-menu-view {
+    display: flex;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-menu {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-search,
+  .kasir-page.kasir-menu-view .kasir-categories,
+  .kasir-page.kasir-menu-view .kasir-menu-title {
+    flex: 0 0 auto;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-products {
+    min-height: 0;
+    flex: 1 1 auto;
+    max-height: 464px;
+    align-content: start;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-cart {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-cart-items {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 @media (max-width: 600px) {
