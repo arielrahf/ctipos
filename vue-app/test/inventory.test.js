@@ -289,7 +289,8 @@ test("Kasir menu titles sync even when a bundled recipe has incomplete ingredien
   assert.deepEqual(rows, [{
     name: "Hot Black Tea",
     category: "Non Coffee",
-    recipe_area: "barista"
+    recipe_area: "barista",
+    menu_group: "Minuman"
   }]);
 });
 
@@ -298,11 +299,29 @@ test("Kasir menu rows keep Kitchen recipes separate from Barista titles", () => 
     normalizeKasirMenuRows([
       { name: "Iced Tea", category: "Minuman" }
     ], "kitchen"),
-    [{ name: "Iced Tea", category: "Minuman", recipe_area: "kitchen" }]
+    [{
+      name: "Iced Tea",
+      category: "Minuman",
+      recipe_area: "kitchen",
+      menu_group: "Minuman"
+    }]
   );
   assert.throws(
     () => normalizeKasirMenuRows([{ name: "Iced Tea", category: "Minuman" }], "waiter"),
     /Area resep/
+  );
+});
+
+test("Kasir menu rows preserve food groups and infer Dessert as food", () => {
+  assert.deepEqual(
+    normalizeKasirMenuRows([
+      { name: "Roti", category: "Bakery", menu_group: "Makanan" },
+      { name: "Cake", category: "Dessert" }
+    ]),
+    [
+      { name: "Roti", category: "Bakery", recipe_area: "barista", menu_group: "Makanan" },
+      { name: "Cake", category: "Dessert", recipe_area: "barista", menu_group: "Makanan" }
+    ]
   );
 });
 

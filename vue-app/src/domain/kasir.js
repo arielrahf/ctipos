@@ -1,0 +1,29 @@
+export function getKasirSubcategories(products, menuGroup) {
+  if (!Array.isArray(products)) {
+    throw new Error("Format daftar produk Kasir tidak valid.");
+  }
+  if (!["Makanan", "Minuman"].includes(menuGroup)) return [];
+
+  return [...new Set(products
+    .filter(product => product.menu_group === menuGroup)
+    .map(product => String(product.category_name || "").trim())
+    .filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right, "id"));
+}
+
+export function filterKasirProducts(products, menuGroup, subcategory, searchQuery) {
+  if (!Array.isArray(products)) {
+    throw new Error("Format daftar produk Kasir tidak valid.");
+  }
+  const search = String(searchQuery || "").trim().toLocaleLowerCase("id-ID");
+  return products.filter(product => {
+    const matchesMenuGroup = menuGroup === "Semua" || product.menu_group === menuGroup;
+    const matchesSubcategory = menuGroup === "Semua" ||
+      subcategory === "Semua" ||
+      product.category_name === subcategory;
+    const matchesSearch = String(product.name || "")
+      .toLocaleLowerCase("id-ID")
+      .includes(search);
+    return matchesMenuGroup && matchesSubcategory && matchesSearch;
+  });
+}

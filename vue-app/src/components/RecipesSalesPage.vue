@@ -6,6 +6,7 @@ import {
   applyRecipeUsageToRecords,
   applyRecipeOverrides,
   detachRecipeOutWithoutSales,
+  inferMenuGroup,
   normalizeCustomRecipes,
   normalizeKasirMenuRows,
   normalizeRecipeIngredients,
@@ -69,12 +70,20 @@ const duplicateSharedRecipes = ref([]);
 const archivedSharedRecipeIds = ref(new Set());
 const kasirProducts = ref([]);
 const kasirPriceDrafts = ref({});
+const menuCategories = ref([]);
+const isAddingSubcategory = ref(false);
+const subcategoryDraft = ref("");
 const recipeSalesByDate = ref({});
 const recipeOverrides = ref({});
 const customRecipes = ref([]);
 const editingRecipeId = ref("");
 const isCreatingRecipe = ref(false);
-const recipeDraft = ref({ name: "", category: "", ingredients: [] });
+const recipeDraft = ref({
+  name: "",
+  category: "",
+  menu_group: "Minuman",
+  ingredients: []
+});
 const recipeEditError = ref("");
 const pendingImport = ref(null);
 const loading = ref(false);
@@ -123,6 +132,11 @@ const editingRecipe = computed(() =>
   recipes.value.find(recipe => recipe.id === editingRecipeId.value) || null
 );
 const categories = computed(() => [...new Set(recipes.value.map(recipe => recipe.category))]);
+const subcategoriesForDraft = computed(() =>
+  menuCategories.value
+    .filter(item => item.menu_group === recipeDraft.value.menu_group)
+    .map(item => item.name)
+);
 const visibleRecipes = computed(() => {
   const query = recipeKey(search.value);
   return recipes.value.filter(recipe =>
@@ -204,7 +218,20 @@ function setStatus(message, type = "notice") {
 }
 
 function reportError(error, prefix = "") {
-  const message = `${prefix}${error instanceof Error ? error.message : String(error)}`;
+  const errorMessage = error instanceof Error
+    ? error.message
+    : typeof error === "string"
+      ? error
+      : error && typeof error === "object"
+        ? [
+            error.message,
+            error.details,
+            error.hint,
+            error.code ? `Kode: ${error.code}` : ""
+          ].filter(value => typeof value === "string" && value).join(" — ") ||
+          JSON.stringify(error)
+        : String(error);
+  const message = `${prefix}${errorMessage}`;
   setStatus(message, "error");
   emit("error", message);
 }
@@ -310,6 +337,16 @@ async function syncKasirMenuProducts(recipes, recipeArea = sharedRecipeArea.valu
   if (error) throw error;
 }
 
+async function loadMenuCategories() {
+  if (!isAdmin() || !supabase) return;
+  const { data, error } = await supabase
+    .from("categories")
+    .select("id, name, menu_group")
+    .order("name", { ascending: true });
+  if (error) throw error;
+  menuCategories.value = data || [];
+}
+
 async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
   if (!isAdmin()) return;
   const { data, error } = await supabase
@@ -337,7 +374,7 @@ async function loadSharedRecipes() {
   const recipeArea = sharedRecipeArea.value;
   const { data, error } = await supabase
     .from("barista_recipes_shared")
-    .select("id, recipe_area, name, category, ingredients, is_active, updated_at")
+    .select("id, recipe_area, menu_group, name, category, ingredients, is_active, updated_at")
     .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
@@ -355,6 +392,7 @@ async function loadSharedRecipes() {
         missingBundledRecipes.map(recipe => ({
           ...recipe,
           recipe_area: "barista",
+          menu_group: inferMenuGroup(recipe.category),
           updated_by: props.user.id,
           is_active: true
         })),
@@ -364,7 +402,7 @@ async function loadSharedRecipes() {
 
     const { data: refreshedRows, error: refreshError } = await supabase
       .from("barista_recipes_shared")
-      .select("id, recipe_area, name, category, ingredients, is_active, updated_at")
+      .select("id, recipe_area, menu_group, name, category, ingredients, is_active, updated_at")
       .eq("recipe_area", recipeArea)
       .order("name", { ascending: true });
     if (refreshError) throw refreshError;
@@ -397,6 +435,7 @@ async function loadSharedRecipes() {
   if (isAdmin()) {
     await syncKasirMenuProducts(sharedRecipes.value, recipeArea);
     if (recipeArea !== sharedRecipeArea.value) return;
+    await loadMenuCategories();
     await loadKasirProducts(recipeArea);
   }
   if (recipeArea === "kitchen" && !sharedRecipes.value.length) {
@@ -576,6 +615,7 @@ function startEditingRecipe(recipe) {
   recipeDraft.value = {
     name: recipe.name,
     category: recipe.category,
+    menu_group: recipe.menu_group || inferMenuGroup(recipe.category),
     ingredients: recipe.ingredients.map(([name, amount, unit, sourceArea]) => {
       const resolved = findCatalogItem(name, sourceArea);
       return {
@@ -598,7 +638,8 @@ function startCreatingRecipe() {
   recipeEditError.value = "";
   recipeDraft.value = {
     name: "",
-    category: category.value || "",
+    category: "",
+    menu_group: sharedRecipeArea.value === "kitchen" ? "Makanan" : "Minuman",
     ingredients: [{
       area: sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista",
       name: "",
@@ -606,6 +647,38 @@ function startCreatingRecipe() {
       unit: "g"
     }]
   };
+  isAddingSubcategory.value = false;
+  subcategoryDraft.value = "";
+}
+
+function changeRecipeMenuGroup() {
+  recipeDraft.value.category = "";
+  isAddingSubcategory.value = false;
+  subcategoryDraft.value = "";
+}
+
+function startAddingSubcategory() {
+  recipeEditError.value = "";
+  subcategoryDraft.value = "";
+  isAddingSubcategory.value = true;
+}
+
+function useNewSubcategory() {
+  const name = subcategoryDraft.value.trim();
+  if (!name || name.length > 40) {
+    recipeEditError.value = "Nama subkategori wajib diisi dan maksimal 40 karakter.";
+    return;
+  }
+  const existing = menuCategories.value.find(item => recipeKey(item.name) === recipeKey(name));
+  if (existing && existing.menu_group !== recipeDraft.value.menu_group) {
+    recipeEditError.value =
+      `Subkategori "${existing.name}" sudah digunakan untuk kelompok ${existing.menu_group}.`;
+    return;
+  }
+  recipeDraft.value.category = existing?.name || name;
+  isAddingSubcategory.value = false;
+  subcategoryDraft.value = "";
+  recipeEditError.value = "";
 }
 
 function addRecipeIngredient() {
@@ -650,7 +723,14 @@ function closeRecipeEditor(force = false) {
   if (applying.value && !force) return;
   editingRecipeId.value = "";
   isCreatingRecipe.value = false;
-  recipeDraft.value = { name: "", category: "", ingredients: [] };
+  recipeDraft.value = {
+    name: "",
+    category: "",
+    menu_group: "Minuman",
+    ingredients: []
+  };
+  isAddingSubcategory.value = false;
+  subcategoryDraft.value = "";
   recipeEditError.value = "";
 }
 
@@ -664,16 +744,36 @@ async function saveRecipeEdit() {
     const shared = isAdmin();
     const recipeName = isCreatingRecipe.value
       ? String(recipeDraft.value.name || "").trim()
-      : editingRecipe.value.name;
-    const recipeCategory = String(recipeDraft.value.category || "").trim();
-    if (isCreatingRecipe.value) {
-      if (!recipeName || recipeName.length > 80) {
-        throw new Error("Judul menu wajib diisi dan maksimal 80 karakter.");
+      : shared
+        ? String(recipeDraft.value.name || "").trim()
+        : editingRecipe.value.name;
+    let recipeCategory = shared || isCreatingRecipe.value
+      ? String(recipeDraft.value.category || "").trim()
+      : editingRecipe.value.category;
+    const menuGroup = shared ? String(recipeDraft.value.menu_group || "") : "";
+    if (!recipeName || recipeName.length > 80) {
+      throw new Error("Judul menu wajib diisi dan maksimal 80 karakter.");
+    }
+    if (!recipeCategory || recipeCategory.length > 40) {
+      throw new Error("Subkategori wajib diisi dan maksimal 40 karakter.");
+    }
+    if (shared) {
+      if (!["Makanan", "Minuman"].includes(menuGroup)) {
+        throw new Error("Pilih kelompok menu Makanan atau Minuman.");
       }
-      if (!recipeCategory || recipeCategory.length > 40) {
-        throw new Error("Kategori wajib diisi dan maksimal 40 karakter.");
+      const existingCategory = menuCategories.value.find(item =>
+        recipeKey(item.name) === recipeKey(recipeCategory)
+      );
+      if (existingCategory && existingCategory.menu_group !== menuGroup) {
+        throw new Error(
+          `Subkategori "${existingCategory.name}" sudah digunakan untuk kelompok ${existingCategory.menu_group}.`
+        );
       }
-      if (recipes.value.some(recipe => recipeKey(recipe.name) === recipeKey(recipeName))) {
+      if (existingCategory) recipeCategory = existingCategory.name;
+      if (recipes.value.some(recipe =>
+        recipe.id !== editingRecipe.value?.id &&
+        recipeKey(recipe.name) === recipeKey(recipeName)
+      )) {
         throw new Error(`Menu "${recipeName}" sudah ada.`);
       }
     }
@@ -690,6 +790,7 @@ async function saveRecipeEdit() {
       const newRecipe = {
         id: `${shared ? "shared" : "custom"}-${crypto.randomUUID()}`,
         ...(shared ? { recipe_area: sharedRecipeArea.value } : {}),
+        ...(shared ? { menu_group: menuGroup } : {}),
         name: recipeName,
         category: recipeCategory,
         ingredients
@@ -720,8 +821,9 @@ async function saveRecipeEdit() {
       await persistSharedRecipe({
         id: editingRecipe.value.id,
         recipe_area: sharedRecipeArea.value,
-        name: editingRecipe.value.name,
-        category: editingRecipe.value.category,
+        menu_group: menuGroup,
+        name: recipeName,
+        category: recipeCategory,
         ingredients
       });
       closeRecipeEditor(true);
@@ -907,6 +1009,7 @@ async function persistSharedRecipe(recipe) {
   ];
   sharedRecipeRows.value = normalizeSharedRecipes(nextSharedRows);
   await syncKasirMenuProducts(sharedRecipes.value, sharedRecipeArea.value);
+  await loadMenuCategories();
   await loadKasirProducts(sharedRecipeArea.value);
 }
 
@@ -1258,6 +1361,11 @@ function onSharedDataUpdated(event) {
   if (event.detail?.table === "inventory_catalog_items") {
     void loadCatalogs().catch(error => reportError(error, "Gagal memuat ulang katalog inventory: "));
   }
+  if (event.detail?.table === "categories" && isAdmin()) {
+    void loadMenuCategories().catch(error =>
+      reportError(error, "Gagal memuat ulang kategori Kasir: ")
+    );
+  }
   if (event.detail?.table === "barista_recipes_shared" && isSharedRecipeUser()) {
     void loadSharedRecipes().catch(error => reportError(error, "Gagal memuat ulang resep bersama: "));
   }
@@ -1497,7 +1605,7 @@ onBeforeUnmount(() => {
             </button>
           </header>
           <form @submit.prevent="saveRecipeEdit">
-            <div v-if="isCreatingRecipe" class="recipe-details-fields">
+            <div v-if="isAdmin() || isCreatingRecipe" class="recipe-details-fields">
               <label>
                 <span>Judul menu</span>
                 <input
@@ -1508,7 +1616,72 @@ onBeforeUnmount(() => {
                   required
                 />
               </label>
-              <label>
+              <template v-if="isAdmin()">
+                <label>
+                  <span>Kelompok menu</span>
+                  <select
+                    v-model="recipeDraft.menu_group"
+                    aria-label="Kelompok menu"
+                    :disabled="applying"
+                    required
+                    @change="changeRecipeMenuGroup"
+                  >
+                    <option value="Makanan">Makanan</option>
+                    <option value="Minuman">Minuman</option>
+                  </select>
+                </label>
+                <div class="subcategory-field">
+                  <label>
+                    <span>Subkategori</span>
+                    <select
+                      v-model="recipeDraft.category"
+                      aria-label="Subkategori menu"
+                      :disabled="applying"
+                      required
+                    >
+                      <option value="" disabled>Pilih subkategori</option>
+                      <option
+                        v-if="recipeDraft.category && !subcategoriesForDraft.includes(recipeDraft.category)"
+                        :value="recipeDraft.category"
+                      >
+                        {{ recipeDraft.category }}
+                      </option>
+                      <option v-for="name in subcategoriesForDraft" :key="name" :value="name">
+                        {{ name }}
+                      </option>
+                    </select>
+                  </label>
+                  <button
+                    v-if="!isAddingSubcategory"
+                    class="secondary-button subcategory-add-button"
+                    type="button"
+                    :disabled="applying"
+                    @click="startAddingSubcategory"
+                  >
+                    + Subkategori
+                  </button>
+                </div>
+                <div v-if="isAddingSubcategory" class="subcategory-create">
+                  <label>
+                    <span>Nama subkategori baru</span>
+                    <input
+                      v-model="subcategoryDraft"
+                      aria-label="Nama subkategori baru"
+                      maxlength="40"
+                      :disabled="applying"
+                    />
+                  </label>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="applying"
+                    @click="useNewSubcategory"
+                  >
+                    Gunakan
+                  </button>
+                </div>
+              </template>
+              <label v-else>
                 <span>Kategori</span>
                 <input
                   v-model="recipeDraft.category"
@@ -1748,6 +1921,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-editor-heading p { margin: 6px 0 0; }
 .recipe-editor form { display: grid; gap: 14px; }
 .recipe-details-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.subcategory-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.subcategory-create { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
 .recipe-ingredient-list { display: grid; gap: 10px; }
 .recipe-ingredient-row { display: grid; grid-template-columns: minmax(110px, .4fr) minmax(200px, 1fr) minmax(130px, .55fr) minmax(100px, .4fr) auto; align-items: end; gap: 10px; padding: 12px; border: 1px solid #e2e8f0; border-radius: 9px; }
 .recipe-ingredient-row label { min-width: 0; }
@@ -1785,6 +1960,7 @@ tbody tr:last-child td { border-bottom: 0; }
   .search-field { grid-column: 1 / -1; }
   .upload-toolbar { grid-template-columns: 1fr; }
   .recipe-details-fields { grid-template-columns: 1fr; }
+  .subcategory-create { grid-template-columns: 1fr; }
   .recipe-ingredient-row { grid-template-columns: 1fr; }
   .page-heading, .preview-heading, .action-row { align-items: stretch; flex-direction: column; }
   .page-heading > button, .preview-heading > button, .action-row > button,

@@ -83,13 +83,30 @@ export function normalizeCustomRecipes(value) {
   return normalizeRecipeRecords(value, true);
 }
 
+export function inferMenuGroup(category) {
+  return String(category || "").trim().toLocaleLowerCase("id-ID") === "dessert"
+    ? "Makanan"
+    : "Minuman";
+}
+
 export function normalizeSharedRecipes(value) {
   return normalizeRecipeRecords(value, false).map((recipe, index) => {
     const recipeArea = String(value[index]?.recipe_area || "barista").trim().toLowerCase();
     if (!["barista", "kitchen"].includes(recipeArea)) {
       throw new Error(`Area resep bersama pada baris ${index + 1} tidak valid.`);
     }
-    return { ...recipe, recipe_area: recipeArea };
+    const rawMenuGroup = String(value[index]?.menu_group || "").trim().toLocaleLowerCase("id-ID");
+    const menuGroup = rawMenuGroup
+      ? rawMenuGroup === "makanan"
+        ? "Makanan"
+        : rawMenuGroup === "minuman"
+          ? "Minuman"
+          : ""
+      : inferMenuGroup(recipe.category);
+    if (!menuGroup) {
+      throw new Error(`Kelompok menu resep bersama pada baris ${index + 1} tidak valid.`);
+    }
+    return { ...recipe, recipe_area: recipeArea, menu_group: menuGroup };
   });
 }
 
@@ -130,7 +147,13 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
       throw new Error("Judul atau kategori resep untuk menu Kasir tidak valid.");
     }
     const key = name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
-    if (!rows.has(key)) rows.set(key, { name, category, recipe_area: normalizedArea });
+    const menuGroup = recipe?.menu_group || inferMenuGroup(category);
+    if (!["Makanan", "Minuman"].includes(menuGroup)) {
+      throw new Error("Kelompok menu resep untuk menu Kasir tidak valid.");
+    }
+    if (!rows.has(key)) {
+      rows.set(key, { name, category, recipe_area: normalizedArea, menu_group: menuGroup });
+    }
   }
   return [...rows.values()];
 }

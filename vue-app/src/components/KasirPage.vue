@@ -9,7 +9,8 @@ const emit = defineEmits(["logout"]);
 
 const activeView = ref("menu");
 const searchQuery = ref("");
-const selectedCategory = ref("Semua");
+const selectedMenuGroup = ref("Semua");
+const selectedSubcategory = ref("Semua");
 const orderType = ref("Dine In");
 const products = ref([]);
 const cart = ref([]);
@@ -24,18 +25,32 @@ const checkoutRequestId = ref("");
 const errorMessage = ref("");
 const statusMessage = ref("");
 
-const categories = computed(() => [
-  "Semua",
-  ...new Set(products.value.map(product => product.category_name).filter(Boolean))
-]);
+const menuGroups = ["Semua", "Makanan", "Minuman"];
+const subcategories = computed(() => selectedMenuGroup.value === "Semua"
+  ? []
+  : [...new Set(products.value
+      .filter(product => product.menu_group === selectedMenuGroup.value)
+      .map(product => product.category_name)
+      .filter(Boolean))]
+      .sort((left, right) => left.localeCompare(right, "id"))
+);
 const filteredProducts = computed(() => products.value.filter(product => {
-  const matchesCategory = selectedCategory.value === "Semua" ||
-    product.category_name === selectedCategory.value;
+  const matchesMenuGroup = selectedMenuGroup.value === "Semua" ||
+    product.menu_group === selectedMenuGroup.value;
+  const matchesSubcategory = selectedMenuGroup.value === "Semua" ||
+    selectedSubcategory.value === "Semua" ||
+    product.category_name === selectedSubcategory.value;
   const matchesSearch = String(product.name || "")
     .toLocaleLowerCase("id-ID")
     .includes(searchQuery.value.trim().toLocaleLowerCase("id-ID"));
-  return matchesCategory && matchesSearch;
+  return matchesMenuGroup && matchesSubcategory && matchesSearch;
 }));
+const menuTitle = computed(() => selectedMenuGroup.value === "Semua"
+  ? "Menu"
+  : selectedSubcategory.value === "Semua"
+    ? selectedMenuGroup.value
+    : selectedSubcategory.value
+);
 const subtotal = computed(() => cart.value.reduce(
   (total, item) => total + Number(item.price) * item.quantity,
   0
@@ -56,6 +71,11 @@ function formatRupiah(value) {
   }).format(Number(value) || 0);
 }
 
+function selectMenuGroup(group) {
+  selectedMenuGroup.value = group;
+  selectedSubcategory.value = "Semua";
+}
+
 async function loadProducts() {
   loadingProducts.value = true;
   errorMessage.value = "";
@@ -69,17 +89,18 @@ async function loadProducts() {
     if (productsError) throw productsError;
     const { data: categoryRows, error: categoriesError } = await supabase
       .from("categories")
-      .select("id, name")
+      .select("id, name, menu_group")
       .order("name", { ascending: true });
     if (categoriesError) throw categoriesError;
 
-    const categoryNames = new Map(categoryRows.map(category => [
+    const categoryById = new Map(categoryRows.map(category => [
       String(category.id),
-      category.name
+      category
     ]));
     const loadedProducts = productRows.map(product => ({
       ...product,
-      category_name: categoryNames.get(String(product.category_id)) || null,
+      category_name: categoryById.get(String(product.category_id))?.name || null,
+      menu_group: categoryById.get(String(product.category_id))?.menu_group || "Minuman",
       price: Number(product.price),
       stock_ready: Number(product.stock_ready),
       stock_sold: Number(product.stock_sold)
@@ -304,26 +325,48 @@ onUnmounted(() => {
           <label class="sr-only" for="kasir-search">Cari menu</label>
           <input id="kasir-search" v-model="searchQuery" type="search" placeholder="Cari menu..." />
         </div>
-        <div class="kasir-categories" aria-label="Kategori menu">
+        <div class="kasir-categories" aria-label="Kelompok menu">
           <button
-            v-for="category in categories"
-            :key="category"
+            v-for="group in menuGroups"
+            :key="group"
             type="button"
-            :class="{ active: selectedCategory === category }"
-            @click="selectedCategory = category"
+            :class="{ active: selectedMenuGroup === group }"
+            @click="selectMenuGroup(group)"
           >
-            {{ category }}
+            {{ group }}
+          </button>
+        </div>
+        <div
+          v-if="selectedMenuGroup !== 'Semua'"
+          class="kasir-categories kasir-subcategories"
+          :aria-label="`Subkategori ${selectedMenuGroup}`"
+        >
+          <button
+            type="button"
+            :class="{ active: selectedSubcategory === 'Semua' }"
+            @click="selectedSubcategory = 'Semua'"
+          >
+            Semua {{ selectedMenuGroup }}
+          </button>
+          <button
+            v-for="subcategory in subcategories"
+            :key="subcategory"
+            type="button"
+            :class="{ active: selectedSubcategory === subcategory }"
+            @click="selectedSubcategory = subcategory"
+          >
+            {{ subcategory }}
           </button>
         </div>
         <div class="kasir-menu-title">
-          <h2>{{ selectedCategory === "Semua" ? "Menu" : selectedCategory }}</h2>
+          <h2>{{ menuTitle }}</h2>
           <button class="kasir-refresh" type="button" :disabled="loadingProducts" @click="loadProducts">
             {{ loadingProducts ? "Memuat..." : "Muat ulang" }}
           </button>
         </div>
         <p v-if="loadingProducts && !products.length" class="kasir-empty">Memuat menu...</p>
         <p v-else-if="!products.length" class="kasir-empty">
-          Menu belum tersinkron ke Supabase. Minta Barista membuka halaman Resep, lalu muat ulang.
+          Menu belum tersinkron ke Supabase. Minta Admin membuka halaman Resep, lalu muat ulang.
         </p>
         <p v-else-if="!filteredProducts.length" class="kasir-empty">Menu tidak ditemukan.</p>
         <div v-else class="kasir-products">
@@ -549,6 +592,8 @@ onUnmounted(() => {
 .kasir-search { margin-bottom: 15px; }
 .kasir-search input { border-radius: 22px; }
 .kasir-categories { margin-bottom: 20px; }
+.kasir-subcategories { margin-top: -12px; }
+.kasir-subcategories button { min-height: 34px; padding: 6px 11px; font-size: 13px; }
 .kasir-menu-title { margin-bottom: 12px; }
 .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; }
 .kasir-refresh { min-height: 34px; padding: 6px 11px; }
