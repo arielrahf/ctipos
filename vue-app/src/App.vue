@@ -313,6 +313,10 @@ async function loadDashboard() {
       : todayJakarta();
     dashboardDate.value = date;
     const area = selectedArea.value;
+    const dashboardDetailLoads = Promise.all([
+      loadDashboardShift(date),
+      isAdmin.value ? loadDashboardSales() : Promise.resolve()
+    ]);
     if (isTester.value) {
       const database = JSON.parse(localStorage.getItem("diw_v02_testing") || '{"records":[]}');
       if (!Array.isArray(database.records)) throw new Error("Penyimpanan Testing inventory tidak valid.");
@@ -373,10 +377,7 @@ async function loadDashboard() {
       );
     }
 
-    await Promise.all([
-      loadDashboardShift(date),
-      isAdmin.value ? loadDashboardSales() : Promise.resolve()
-    ]);
+    await dashboardDetailLoads;
   } catch (error) {
     console.error("Gagal memuat dashboard:", error);
     pageError.value = `Dashboard gagal dimuat: ${error.message}`;
@@ -531,7 +532,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   if (!await configureLoginExpiry(nextUser, freshLogin)) return;
   activePage.value = nextRole === "Kasir" ? "kasir" : "dashboard";
   selectedArea.value = canSelectArea.value ? "waiter" : role.value;
-  await refreshBootstrapAvailability();
+  void refreshBootstrapAvailability();
 }
 
 async function restoreSession() {
@@ -564,6 +565,7 @@ async function login() {
     });
     if (error) throw error;
     await setAuthenticatedUser(data.user, true);
+    if (user.value && activePage.value !== "kasir") void loadActivePage();
   } catch (error) {
     console.error("Login Supabase gagal:", error);
     loginError.value = `Gagal masuk: ${error.message}`;
@@ -589,6 +591,7 @@ function navigateTo(pageId) {
   if (!visiblePages.value.some(page => page.id === pageId)) return;
   if (operationalDropdown.value) operationalDropdown.value.open = false;
   if (manageDropdown.value) manageDropdown.value.open = false;
+  if (activePage.value === pageId) return;
   activePage.value = pageId;
   void loadActivePage();
 }

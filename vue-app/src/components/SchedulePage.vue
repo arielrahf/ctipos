@@ -221,8 +221,8 @@ async function saveSchedule() {
       `Jadwal ${dateLabel(upload.week_start)}–${dateLabel(upload.week_end)} berhasil dibagikan.`,
       "success"
     );
+    schedule.value = { ...upload };
     pendingSchedule.value = null;
-    await loadSchedule();
   } catch (error) {
     console.error("Gagal menyimpan jadwal:", error);
     errorMessage.value = `Gagal menyimpan jadwal: ${scheduleDatabaseError(error)}`;
@@ -295,7 +295,7 @@ async function saveShift(employeeIndex, date, code) {
 }
 
 function onSharedDataUpdated(event) {
-  if (event.detail?.table === "work_schedules") void loadSchedule();
+  if (event.detail?.table === "work_schedules" && !saving.value) void loadSchedule();
 }
 
 onMounted(() => {

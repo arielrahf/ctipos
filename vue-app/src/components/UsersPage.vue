@@ -88,7 +88,10 @@ async function saveRole(account) {
     }
 
     statusMessage.value = `Role ${account.email} diperbarui. Pengguna tersebut perlu login ulang.`;
-    await loadUsers();
+    users.value = users.value.map(user =>
+      user.id === account.id ? { ...user, role: nextRole } : user
+    );
+    selectedRoles.value = { ...selectedRoles.value, [account.id]: nextRole };
   } catch (error) {
     console.error("Gagal mengubah role akun:", error);
     errorMessage.value = `Role gagal disimpan: ${error.message}`;

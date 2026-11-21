@@ -35,6 +35,7 @@ const expandedDates = ref(new Set());
 const deletingDate = ref("");
 const deleteError = ref("");
 const requestVersion = ref(0);
+const deletingHistory = ref(false);
 const exporting = ref(false);
 const exportError = ref("");
 const exportMessage = ref("");
@@ -729,13 +730,14 @@ async function exportCurrentWeek() {
 
 function onSharedDataUpdated(event) {
   const table = event.detail?.table;
-  if (canViewCashierHistory.value && table === "orders") {
+  if (canViewCashierHistory.value && table === "orders" && !cashierOrderDeletePending.value) {
     void loadCashierOrders();
   }
   if (
     (!props.isTester && ["inventory_sessions", "inventory_daily_movements"].includes(table)) ||
     ["inventory_catalog_items", "inventory_area_columns"].includes(table)
   ) {
+    if (deletingHistory.value) return;
     void loadHistory();
   }
 }
@@ -783,8 +785,8 @@ async function confirmDeleteCashierOrder() {
     if (error) throw error;
     if (selectedCashierOrder.value?.id === order.id) selectedCashierOrder.value = null;
     deletingCashierOrder.value = null;
+    cashierOrders.value = cashierOrders.value.filter(item => item.id !== order.id);
     cashierOrderMessage.value = `Pesanan #${order.id} dihapus dan stok bahan dikembalikan.`;
-    await loadCashierOrders();
   } catch (error) {
     console.error("Gagal menghapus pesanan Kasir dari Admin:", error);
     cashierOrderDeleteError.value = `Gagal menghapus pesanan: ${error.message || "Kesalahan tidak diketahui."}`;
@@ -804,6 +806,7 @@ async function confirmDelete() {
   if (!date || !canDelete.value || pending.value) return;
   deleteError.value = "";
   pending.value = true;
+  deletingHistory.value = true;
 
   try {
     if (props.isTester) {
@@ -829,13 +832,15 @@ async function confirmDelete() {
       }
     }
 
+    records.value = records.value.filter(record => record.date !== date);
+    pageIndex.value = 0;
     deletingDate.value = "";
-    await loadHistory();
   } catch (error) {
     console.error("Gagal menghapus History:", error);
     deleteError.value = `Gagal menghapus History: ${error.message || "Kesalahan tidak diketahui."}`;
   } finally {
     pending.value = false;
+    deletingHistory.value = false;
   }
 }
 

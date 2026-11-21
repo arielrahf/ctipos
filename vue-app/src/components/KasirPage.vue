@@ -164,16 +164,20 @@ async function loadProducts() {
   errorMessage.value = "";
   try {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
-    const { data: productRows, error: productsError } = await supabase
-      .from("products")
-      .select("id, name, description, price, category_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
-      .eq("is_active", true)
-      .order("id", { ascending: true });
+    const [productsResult, categoriesResult] = await Promise.all([
+      supabase
+        .from("products")
+        .select("id, name, description, price, category_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
+        .eq("is_active", true)
+        .order("id", { ascending: true }),
+      supabase
+        .from("categories")
+        .select("id, name, menu_group")
+        .order("name", { ascending: true })
+    ]);
+    const { data: productRows, error: productsError } = productsResult;
     if (productsError) throw productsError;
-    const { data: categoryRows, error: categoriesError } = await supabase
-      .from("categories")
-      .select("id, name, menu_group")
-      .order("name", { ascending: true });
+    const { data: categoryRows, error: categoriesError } = categoriesResult;
     if (categoriesError) throw categoriesError;
 
     const categoryById = new Map(categoryRows.map(category => [
@@ -401,8 +405,8 @@ function saveCustomerDetails() {
   customerDialogStep.value = "";
 }
 
-async function checkout() {
-  if (!cart.value.length || checkingOut.value || paymentMethodsLoading.value) return;
+function checkout() {
+  if (!cart.value.length || checkingOut.value) return;
   if (chargesLoading.value || !chargesLoaded.value || chargesError.value) return;
   if (!customerName.value || !orderType.value) {
     errorMessage.value = "Tambahkan pelanggan dan pilih jenis pesanan sebelum checkout.";
@@ -415,7 +419,11 @@ async function checkout() {
   completedOrder.value = null;
   cashReceivedInput.value = "";
   activeView.value = "payment";
-  await loadPaymentMethods();
+  if (!paymentMethods.value.length && !paymentMethodsLoading.value) {
+    void loadPaymentMethods();
+  } else if (!selectedPaymentMethodId.value && paymentMethods.value.length) {
+    selectedPaymentMethodId.value = paymentMethods.value[0].id;
+  }
 }
 
 function selectPaymentMethod(methodId) {
@@ -448,6 +456,51 @@ function returnToCart() {
   activeView.value = "menu";
   cashReceivedInput.value = "";
   errorMessage.value = "";
+}
+
+async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
+  try {
+    const { data: savedOrder, error } = await supabase
+      .from("orders")
+      .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .eq("id", orderId)
+      .single();
+    if (error) throw error;
+    if (checkoutRequestId.value !== requestId || completedOrder.value?.orderId !== orderId) return;
+    completedOrder.value = {
+      ...fallbackReceipt,
+      orderId: savedOrder.id,
+      customerName: savedOrder.customer_name || "—",
+      orderType: savedOrder.order_type || "—",
+      paymentMethodTitle: savedOrder.payment_method_title || fallbackReceipt.paymentMethodTitle,
+      createdAt: savedOrder.created_at || fallbackReceipt.createdAt,
+      subtotal: Number(savedOrder.subtotal),
+      total: Number(savedOrder.total),
+      cashReceived: Number(savedOrder.cash_received),
+      changeDue: Number(savedOrder.change_due),
+      items: (savedOrder.order_items || []).map(item => ({
+        id: item.id,
+        name: item.product_name,
+        quantity: Number(item.quantity),
+        price: Number(item.price),
+        subtotal: Number(item.subtotal),
+        notes: item.notes || ""
+      })),
+      charges: (savedOrder.order_charges || []).map(charge => ({
+        id: charge.id,
+        title: charge.charge_title,
+        percentage: Number(charge.percentage),
+        amount: Number(charge.amount)
+      }))
+    };
+  } catch (error) {
+    console.error("Pesanan tersimpan, tetapi detail nota gagal dimuat:", error);
+    if (checkoutRequestId.value !== requestId || completedOrder.value?.orderId !== orderId) return;
+    receiptWarning.value = [
+      receiptWarning.value,
+      `Pesanan tersimpan, tetapi rincian nota gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`
+    ].filter(Boolean).join(" ");
+  }
 }
 
 async function confirmPayment() {
@@ -493,47 +546,15 @@ async function confirmPayment() {
       total: Number(result.total ?? grandTotal.value),
       cashReceived: Number(result.cash_received ?? cashReceivedAmount.value),
       changeDue: Number(result.change_due ?? cashChangeDue.value),
-      paymentMethodTitle: result.payment_method_title || selectedPaymentMethod.value.title
+      paymentMethodTitle: result.payment_method_title || selectedPaymentMethod.value.title,
+      recipeMismatchCount: Number(result.recipe_mismatch_count) || 0
     };
-    try {
-      const { data: savedOrder, error: detailError } = await supabase
-        .from("orders")
-        .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
-        .eq("id", result.order_id)
-        .single();
-      if (detailError) throw detailError;
-      completedOrder.value = {
-        ...fallbackReceipt,
-        orderId: savedOrder.id,
-        customerName: savedOrder.customer_name || "—",
-        orderType: savedOrder.order_type || "—",
-        paymentMethodTitle: savedOrder.payment_method_title || fallbackReceipt.paymentMethodTitle,
-        createdAt: savedOrder.created_at || fallbackReceipt.createdAt,
-        subtotal: Number(savedOrder.subtotal),
-        total: Number(savedOrder.total),
-        cashReceived: Number(savedOrder.cash_received),
-        changeDue: Number(savedOrder.change_due),
-        items: (savedOrder.order_items || []).map(item => ({
-          id: item.id,
-          name: item.product_name,
-          quantity: Number(item.quantity),
-          price: Number(item.price),
-          subtotal: Number(item.subtotal),
-          notes: item.notes || ""
-        })),
-        charges: (savedOrder.order_charges || []).map(charge => ({
-          id: charge.id,
-          title: charge.charge_title,
-          percentage: Number(charge.percentage),
-          amount: Number(charge.amount)
-        }))
-      };
-    } catch (detailError) {
-      console.error("Pesanan tersimpan, tetapi detail nota gagal dimuat:", detailError);
-      completedOrder.value = fallbackReceipt;
+    if (fallbackReceipt.recipeMismatchCount > 0) {
       receiptWarning.value =
-        `Pesanan tersimpan, tetapi rincian nota gagal dimuat: ${detailError.message || "Kesalahan tidak diketahui."}`;
+        `Ada ${fallbackReceipt.recipeMismatchCount} bagian resep yang belum cocok. Checkout tetap berhasil; bahan yang cocok tetap dicatat ke Out inventory, sedangkan bagian yang tidak cocok dilewati.`;
     }
+    completedOrder.value = fallbackReceipt;
+    void loadSavedOrderDetails(result.order_id, checkoutRequestId.value, fallbackReceipt);
   } catch (error) {
     console.error("Checkout Kasir gagal:", error);
     errorMessage.value = `Pembayaran gagal disimpan: ${error.message}`;
@@ -578,9 +599,9 @@ async function loadOrders() {
 }
 
 function onSharedDataUpdated(event) {
-  if (event.detail?.table === "products") void loadProducts();
+  if (["products", "categories"].includes(event.detail?.table)) void loadProducts();
   if (event.detail?.table === "kasir_charges") void loadKasirCharges();
-  if (event.detail?.table === "payment_methods" && activeView.value === "payment" && !completedOrder.value) {
+  if (event.detail?.table === "payment_methods" && !completedOrder.value) {
     void loadPaymentMethods();
   }
 }
@@ -588,7 +609,6 @@ function onSharedDataUpdated(event) {
 watch(activeView, view => {
   errorMessage.value = "";
   statusMessage.value = "";
-  if (view === "menu") void loadProducts();
   if (view === "history") void loadOrders();
 });
 
@@ -596,6 +616,7 @@ onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   void loadProducts();
   void loadKasirCharges();
+  void loadPaymentMethods();
 });
 
 onUnmounted(() => {
@@ -731,6 +752,8 @@ onUnmounted(() => {
               class="kasir-product-image"
               :src="product.image_url"
               :alt="product.name"
+              loading="lazy"
+              decoding="async"
             />
             <div v-else class="kasir-product-image kasir-product-placeholder">☕</div>
             <div class="kasir-product-info">

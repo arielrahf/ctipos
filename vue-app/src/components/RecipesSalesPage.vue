@@ -470,9 +470,11 @@ async function loadSharedRecipes() {
   sharedRecipeRows.value = validRecipes;
   duplicateSharedRecipes.value = duplicates;
   if (isAdmin()) {
-    await syncKasirMenuProducts(sharedRecipes.value, recipeArea);
+    await Promise.all([
+      syncKasirMenuProducts(sharedRecipes.value, recipeArea),
+      loadMenuCategories()
+    ]);
     if (recipeArea !== sharedRecipeArea.value) return;
-    await loadMenuCategories();
   }
   if (isAdmin() || isBarista()) {
     await loadKasirProducts(recipeArea);

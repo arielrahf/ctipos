@@ -76,17 +76,26 @@ async function addMethod() {
       (maximum, method) => Math.max(maximum, Number(method.sort_order) || 0),
       -1
     ) + 1;
-    const { error } = await supabase
+    const { data: inserted, error } = await supabase
       .from("payment_methods")
       .insert({
         title: validated.title,
         is_active: true,
         sort_order: nextSortOrder
-      });
+      })
+      .select("id, title, is_active, sort_order")
+      .single();
     if (error) throw error;
+    methods.value = [...methods.value, inserted];
+    drafts.value = {
+      ...drafts.value,
+      [String(inserted.id)]: {
+        title: inserted.title,
+        is_active: Boolean(inserted.is_active)
+      }
+    };
     newTitle.value = "";
     statusMessage.value = `Metode pembayaran "${validated.title}" berhasil ditambahkan.`;
-    await loadMethods();
   } catch (error) {
     console.error("Gagal menambahkan metode pembayaran:", error);
     errorMessage.value = `Metode pembayaran gagal ditambahkan: ${describeError(error)}`;
@@ -110,16 +119,25 @@ async function saveMethod(method) {
   statusMessage.value = "";
   try {
     if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from("payment_methods")
       .update({
         title: validated.title,
         is_active: Boolean(draft.is_active)
       })
-      .eq("id", method.id);
+      .eq("id", method.id)
+      .select("id, title, is_active, sort_order")
+      .single();
     if (error) throw error;
+    methods.value = methods.value.map(item => item.id === updated.id ? updated : item);
+    drafts.value = {
+      ...drafts.value,
+      [String(updated.id)]: {
+        title: updated.title,
+        is_active: Boolean(updated.is_active)
+      }
+    };
     statusMessage.value = `Metode pembayaran "${validated.title}" berhasil diperbarui.`;
-    await loadMethods();
   } catch (error) {
     console.error("Gagal memperbarui metode pembayaran:", error);
     errorMessage.value = `Metode pembayaran gagal diperbarui: ${describeError(error)}`;
@@ -143,10 +161,15 @@ async function deleteMethod(method) {
     const { error } = await supabase
       .from("payment_methods")
       .delete()
-      .eq("id", method.id);
+      .eq("id", method.id)
+      .select("id")
+      .single();
     if (error) throw error;
+    methods.value = methods.value.filter(item => item.id !== method.id);
+    const nextDrafts = { ...drafts.value };
+    delete nextDrafts[String(method.id)];
+    drafts.value = nextDrafts;
     statusMessage.value = `Metode pembayaran "${method.title}" berhasil dihapus.`;
-    await loadMethods();
   } catch (error) {
     console.error("Gagal menghapus metode pembayaran:", error);
     errorMessage.value = `Metode pembayaran gagal dihapus: ${describeError(error)}`;
@@ -157,7 +180,7 @@ async function deleteMethod(method) {
 }
 
 function onSharedDataUpdated(event) {
-  if (event.detail?.table === "payment_methods") void loadMethods();
+  if (event.detail?.table === "payment_methods" && !saving.value) void loadMethods();
 }
 
 onMounted(() => {

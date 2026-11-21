@@ -254,8 +254,7 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
 async function loadSchedules(date) {
   const previousDate = previousISODate(date);
   const dates = [date, previousDate];
-  const results = {};
-  for (const scheduleDate of dates) {
+  const results = await Promise.all(dates.map(async scheduleDate => {
     const { data, error } = await supabase
       .from("work_schedules")
       .select("week_start, week_end, schedule")
@@ -265,9 +264,9 @@ async function loadSchedules(date) {
       .limit(1)
       .maybeSingle();
     if (error) throw error;
-    results[scheduleDate] = findCurrentUserShift(data, scheduleDate);
-  }
-  scheduleByDate.value = results;
+    return [scheduleDate, findCurrentUserShift(data, scheduleDate)];
+  }));
+  scheduleByDate.value = Object.fromEntries(results);
 }
 
 function findCurrentUserShift(scheduleRow, date) {
@@ -290,7 +289,19 @@ async function loadInventory() {
   statusMessage.value = "";
   recipeOutApplied.value = {};
   try {
-    await loadSchedules(selectedDate.value);
+    const [, catalogResult] = await Promise.all([
+      loadSchedules(selectedDate.value),
+      supabase
+        .from("inventory_catalog_items")
+        .select("id, area, name, unit, sort_order")
+        .eq("area", props.selectedArea)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
+      loadColumnLayout()
+    ]);
+    if (catalogResult.error) throw catalogResult.error;
+    catalog.value = catalogResult.data || [];
+
     const currentDate = todayJakarta();
     const graceDate = previousISODate(currentDate);
     if (
@@ -305,50 +316,40 @@ async function loadInventory() {
       await loadSchedules(graceDate);
     }
 
-    const { data, error } = await supabase
-      .from("inventory_catalog_items")
-      .select("id, area, name, unit, sort_order")
-      .eq("area", props.selectedArea)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
-    if (error) throw error;
-    catalog.value = data || [];
-    await loadColumnLayout();
-
     let remoteSessions = [];
     let movement = null;
+    let priorItems = [];
     if (!props.isTester) {
-      const { data: sessionData, error: sessionError } = await supabase
-        .from("inventory_sessions")
-        .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
-        .eq("area", props.selectedArea)
-        .eq("operational_date", selectedDate.value)
-        .eq("is_submitted", true)
-        .order("submitted_at", { ascending: false });
-      if (sessionError) throw sessionError;
-      remoteSessions = sessionData || [];
-
-      const { data: movementData, error: movementError } = await supabase
-        .from("inventory_daily_movements")
-        .select("operational_date, area, items, updated_at")
-        .eq("area", props.selectedArea)
-        .eq("operational_date", selectedDate.value)
-        .maybeSingle();
-      if (movementError) throw movementError;
-      movement = movementData;
-
-      const { data: previousData, error: previousError } = await supabase
-        .from("inventory_sessions")
-        .select("items")
-        .eq("area", props.selectedArea)
-        .eq("shift", "Closing")
-        .eq("is_submitted", true)
-        .lt("operational_date", selectedDate.value)
-        .order("operational_date", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (previousError) throw previousError;
-      previousItems.value = previousData?.items || [];
+      const [sessionResult, movementResult, previousResult] = await Promise.all([
+        supabase
+          .from("inventory_sessions")
+          .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
+          .eq("area", props.selectedArea)
+          .eq("operational_date", selectedDate.value)
+          .eq("is_submitted", true)
+          .order("submitted_at", { ascending: false }),
+        supabase
+          .from("inventory_daily_movements")
+          .select("operational_date, area, items, updated_at")
+          .eq("area", props.selectedArea)
+          .eq("operational_date", selectedDate.value)
+          .maybeSingle(),
+        supabase
+          .from("inventory_sessions")
+          .select("items")
+          .eq("area", props.selectedArea)
+          .eq("shift", "Closing")
+          .eq("is_submitted", true)
+          .lt("operational_date", selectedDate.value)
+          .order("operational_date", { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      ]);
+      const queryError = sessionResult.error || movementResult.error || previousResult.error;
+      if (queryError) throw queryError;
+      remoteSessions = sessionResult.data || [];
+      movement = movementResult.data;
+      priorItems = previousResult.data?.items || [];
     } else {
       const previousLocalClosing = localDatabase().records
         .filter(record =>
@@ -358,10 +359,11 @@ async function loadInventory() {
           new Date(`${record.date}T00:00:00Z`).getUTCDay() !== 0
         )
         .sort((a, b) => b.date.localeCompare(a.date))[0];
-      previousItems.value = previousLocalClosing?.closingItems || previousLocalClosing?.items || [];
+      priorItems = previousLocalClosing?.closingItems || previousLocalClosing?.items || [];
     }
 
     if (requestId !== loadRequestId) return;
+    previousItems.value = priorItems;
     const local = getLocalRecord(selectedDate.value, props.selectedArea);
     recipeOutApplied.value = props.isTester ? local?.recipeOutApplied || {} : {};
     const day = makeDay({
@@ -576,10 +578,10 @@ async function submitInventory() {
   saving.value = true;
   loadError.value = "";
   try {
-    const savedAt = new Date().toISOString();
+    let savedAt = new Date().toISOString();
     if (selectedShift.value === "Middle") {
       if (!props.isTester) {
-        const { error } = await supabase
+        const { data: savedMovement, error } = await supabase
           .from("inventory_daily_movements")
           .upsert({
             operational_date: selectedDate.value,
@@ -602,8 +604,11 @@ async function submitInventory() {
             updated_by: props.user.id,
             updated_by_name: props.user.user_metadata?.full_name ||
               props.user.user_metadata?.name || props.user.email
-          }, { onConflict: "operational_date,area" });
+          }, { onConflict: "operational_date,area" })
+          .select("updated_at")
+          .single();
         if (error) throw error;
+        savedAt = savedMovement.updated_at || savedAt;
       }
       const day = currentDay();
       day.middleItems = items.value.map(item => ({ ...item }));
@@ -611,7 +616,7 @@ async function submitInventory() {
       saveLocalRecord(day);
     } else {
       if (!props.isTester) {
-        const { error } = await supabase
+        const { data: savedSession, error } = await supabase
           .from("inventory_sessions")
           .upsert({
             operational_date: selectedDate.value,
@@ -626,8 +631,11 @@ async function submitInventory() {
               return sessionItem;
             }),
             is_submitted: true
-          }, { onConflict: "operational_date,area,shift" });
+          }, { onConflict: "operational_date,area,shift" })
+          .select("submitted_at")
+          .single();
         if (error) throw error;
+        savedAt = savedSession.submitted_at || savedAt;
       }
       const day = currentDay();
       const submittedByName = props.user.user_metadata?.full_name ||
@@ -651,7 +659,6 @@ async function submitInventory() {
       props.user.user_metadata?.name || props.user.email || "Pengguna";
     if (selectedShift.value === "Closing") closingSubmitted.value = true;
     emit("submitted");
-    await loadInventory();
   } catch (error) {
     console.error("Gagal menyimpan Daily Inventory:", error);
     loadError.value = `Gagal menyimpan inventory: ${error.message}`;
@@ -674,7 +681,7 @@ function onSharedDataUpdated(event) {
   ].includes(table);
   const productionInventory = !props.isTester &&
     ["inventory_sessions", "inventory_daily_movements"].includes(table);
-  if (sharedConfiguration || productionInventory) {
+  if ((sharedConfiguration || productionInventory) && !saving.value && !columnSaving.value) {
     void loadInventory();
   }
 }

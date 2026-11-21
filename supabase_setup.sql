@@ -979,6 +979,7 @@ create table if not exists public.orders (
   tax numeric(14, 2) not null default 0 check (tax >= 0),
   additional_fee numeric(14, 2) not null default 0 check (additional_fee >= 0),
   total numeric(14, 2) not null default 0 check (total >= 0),
+  recipe_mismatch_count integer not null default 0 check (recipe_mismatch_count >= 0),
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
@@ -998,6 +999,9 @@ alter table public.orders
 alter table public.orders
   add column if not exists additional_fee numeric(14, 2) not null default 0
     check (additional_fee >= 0);
+alter table public.orders
+  add column if not exists recipe_mismatch_count integer not null default 0
+    check (recipe_mismatch_count >= 0);
 create unique index if not exists orders_checkout_id_uidx
   on public.orders(checkout_id);
 
@@ -2198,6 +2202,9 @@ declare
   order_subtotal numeric(14, 2) := 0;
   order_tax numeric(14, 2) := 0;
   order_additional_fee numeric(14, 2) := 0;
+  v_recipe_mismatch_count integer := 0;
+  recipe_is_usable boolean;
+  ingredient_amount_text text;
   charge_amount numeric(14, 2);
   cash_received_amount numeric(14, 2) := 0;
   change_due_amount numeric(14, 2) := 0;
@@ -2277,7 +2284,8 @@ begin
       'subtotal', existing_order.subtotal,
       'tax', existing_order.tax,
       'additional_fee', existing_order.additional_fee,
-      'total', existing_order.total
+      'total', existing_order.total,
+      'recipe_mismatch_count', existing_order.recipe_mismatch_count
     );
   end if;
 
@@ -2318,7 +2326,8 @@ begin
       'subtotal', existing_order.subtotal,
       'tax', existing_order.tax,
       'additional_fee', existing_order.additional_fee,
-      'total', existing_order.total
+      'total', existing_order.total,
+      'recipe_mismatch_count', existing_order.recipe_mismatch_count
     );
   end if;
 
@@ -2356,31 +2365,31 @@ begin
         product_row.name;
     end if;
 
+    recipe_is_usable := true;
     select count(*) into recipe_match_count
     from public.barista_recipes_shared
     where is_active
       and recipe_area = product_row.recipe_area
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(product_row.name);
-    if recipe_match_count = 0 then
-      raise exception 'Resep untuk menu "%" pada area % tidak ditemukan. Minta Admin memeriksa sinkronisasi resep.',
-        product_row.name, product_row.recipe_area;
-    end if;
-    if recipe_match_count > 1 then
-      raise exception 'Ada lebih dari satu resep dengan judul "%" pada area %. Admin perlu memperbaiki judul resep sebelum checkout.',
-        product_row.name, product_row.recipe_area;
-    end if;
-
-    select * into recipe_row
-    from public.barista_recipes_shared
-    where is_active
-      and recipe_area = product_row.recipe_area
-      and public.normalize_kasir_recipe_name(name)
-      = public.normalize_kasir_recipe_name(product_row.name)
-    limit 1;
-    if jsonb_typeof(recipe_row.ingredients) is distinct from 'array'
-      or jsonb_array_length(recipe_row.ingredients) = 0 then
-      raise exception 'Resep "%" belum memiliki bahan.', recipe_row.name;
+    if recipe_match_count <> 1 then
+      recipe_is_usable := false;
+      v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+    else
+      select * into recipe_row
+      from public.barista_recipes_shared
+      where is_active
+        and recipe_area = product_row.recipe_area
+        and public.normalize_kasir_recipe_name(name)
+        = public.normalize_kasir_recipe_name(product_row.name)
+      limit 1;
+      if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+        recipe_is_usable := false;
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+      elsif jsonb_array_length(recipe_row.ingredients) = 0 then
+        recipe_is_usable := false;
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+      end if;
     end if;
 
     item_subtotal := product_row.price * requested_item.quantity;
@@ -2401,34 +2410,52 @@ begin
       where id = product_row.id;
     end if;
 
+    if not recipe_is_usable then
+      continue;
+    end if;
+
     for ingredient_entry in
       select ingredient.value
       from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
     loop
       if jsonb_typeof(ingredient_entry) = 'array' then
         if jsonb_array_length(ingredient_entry) < 3 then
-          raise exception 'Format bahan pada resep "%" tidak lengkap.', recipe_row.name;
+          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+          continue;
         end if;
         ingredient_name := trim(coalesce(ingredient_entry ->> 0, ''));
-        ingredient_amount := nullif(trim(ingredient_entry ->> 1), '')::numeric;
+        ingredient_amount_text := nullif(trim(ingredient_entry ->> 1), '');
         source_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 2);
         ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 3), ''), 'barista');
       elsif jsonb_typeof(ingredient_entry) = 'object' then
         ingredient_name := trim(coalesce(ingredient_entry ->> 'name', ''));
-        ingredient_amount := nullif(trim(ingredient_entry ->> 'amount'), '')::numeric;
+        ingredient_amount_text := nullif(trim(ingredient_entry ->> 'amount'), '');
         source_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 'unit');
         ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 'area'), ''), 'barista');
       else
-        raise exception 'Format bahan pada resep "%" tidak valid.', recipe_row.name;
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        continue;
       end if;
 
-      if ingredient_name = '' or ingredient_amount is null or ingredient_amount <= 0
-        or source_unit = '' then
-        raise exception 'Takaran bahan pada resep "%" tidak valid.', recipe_row.name;
+      if coalesce(ingredient_amount_text, '') !~
+        '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$' then
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        continue;
       end if;
-      if ingredient_area not in ('waiter', 'barista', 'kitchen') then
-        raise exception 'Area bahan "%" pada resep "%" tidak valid.',
-          ingredient_name, recipe_row.name;
+
+      begin
+        ingredient_amount := ingredient_amount_text::numeric;
+      exception
+        when invalid_text_representation or numeric_value_out_of_range then
+          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+          continue;
+      end;
+
+      if ingredient_name = '' or ingredient_amount <= 0
+        or coalesce(source_unit, '') = ''
+        or ingredient_area not in ('waiter', 'barista', 'kitchen') then
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        continue;
       end if;
 
       inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
@@ -2442,8 +2469,8 @@ begin
           )
       limit 1;
       if not found then
-        raise exception 'Bahan "%" dari resep "%" tidak ditemukan di katalog area %.',
-          ingredient_name, recipe_row.name, ingredient_area;
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        continue;
       end if;
 
       target_unit := public.normalize_kasir_recipe_unit(target_unit);
@@ -2460,8 +2487,8 @@ begin
         target_unit
       );
       if consumption_amount is null then
-        raise exception 'Satuan bahan "%" pada resep "%" tidak cocok dengan satuan katalog "%".',
-          ingredient_name, recipe_row.name, target_unit;
+        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        continue;
       end if;
 
       perform public.apply_kasir_recipe_out(
@@ -2481,6 +2508,10 @@ begin
     end loop;
 
   end loop;
+
+  update public.orders
+  set recipe_mismatch_count = v_recipe_mismatch_count
+  where id = order_row_id;
 
   for charge_row in
     select id, charge_type, title, percentage
@@ -2537,7 +2568,8 @@ begin
     'subtotal', order_subtotal,
     'tax', order_tax,
     'additional_fee', order_additional_fee,
-    'total', order_subtotal + order_tax + order_additional_fee
+    'total', order_subtotal + order_tax + order_additional_fee,
+    'recipe_mismatch_count', v_recipe_mismatch_count
   );
 end;
 $$;
@@ -2726,7 +2758,7 @@ begin
   if not found then
     raise exception 'Transaksi tidak ditemukan atau sudah dihapus.';
   end if;
-  if not exists (
+  if order_row.checkout_id is null and not exists (
     select 1
     from public.kasir_order_recipe_consumptions
     where order_id = p_order_id
@@ -2736,6 +2768,7 @@ begin
     from public.orders as order_row_candidate
     where (order_row_candidate.created_at at time zone 'Asia/Jakarta')::date
       = (order_row.created_at at time zone 'Asia/Jakarta')::date
+      and order_row_candidate.checkout_id is null
       and not exists (
         select 1
         from public.kasir_order_recipe_consumptions as saved_consumption
@@ -2827,7 +2860,7 @@ begin
       end if;
     end loop;
   end if;
-  if exists (
+  if order_row.checkout_id is null and exists (
     select 1
     from public.order_items as order_item
     where order_item.order_id = p_order_id

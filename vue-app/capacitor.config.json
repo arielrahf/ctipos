@@ -1,0 +1,10 @@
+{
+  "appId": "com.kopinisihub.app",
+  "appName": "KoPinisi Hub",
+  "webDir": "dist",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

@@ -93,7 +93,7 @@ async function addCharge() {
       (maximum, charge) => Math.max(maximum, Number(charge.sort_order) || 0),
       -1
     ) + 1;
-    const { error } = await supabase
+    const { data: inserted, error } = await supabase
       .from("kasir_charges")
       .insert({
         charge_type: props.chargeType,
@@ -101,11 +101,21 @@ async function addCharge() {
         percentage: validated.percentage,
         is_active: true,
         sort_order: nextSortOrder
-      });
+      })
+      .select("id, charge_type, title, percentage, is_active, sort_order")
+      .single();
     if (error) throw error;
+    charges.value = [...charges.value, inserted];
+    drafts.value = {
+      ...drafts.value,
+      [String(inserted.id)]: {
+        title: inserted.title,
+        percentage: String(inserted.percentage),
+        is_active: Boolean(inserted.is_active)
+      }
+    };
     newCharge.value = { title: "", percentage: "" };
     statusMessage.value = `${props.pageTitle} "${validated.title}" berhasil ditambahkan.`;
-    await loadCharges();
   } catch (error) {
     console.error(`Gagal menambahkan ${props.pageTitle}:`, error);
     errorMessage.value = `${props.pageTitle} gagal ditambahkan: ${describeError(error)}`;
@@ -128,7 +138,7 @@ async function saveCharge(charge) {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    const { error } = await supabase
+    const { data: updated, error } = await supabase
       .from("kasir_charges")
       .update({
         title: validated.title,
@@ -136,10 +146,20 @@ async function saveCharge(charge) {
         is_active: Boolean(draft.is_active)
       })
       .eq("id", charge.id)
-      .eq("charge_type", props.chargeType);
+      .eq("charge_type", props.chargeType)
+      .select("id, charge_type, title, percentage, is_active, sort_order")
+      .single();
     if (error) throw error;
+    charges.value = charges.value.map(item => item.id === updated.id ? updated : item);
+    drafts.value = {
+      ...drafts.value,
+      [String(updated.id)]: {
+        title: updated.title,
+        percentage: String(updated.percentage),
+        is_active: Boolean(updated.is_active)
+      }
+    };
     statusMessage.value = `${props.pageTitle} "${validated.title}" berhasil diperbarui.`;
-    await loadCharges();
   } catch (error) {
     console.error(`Gagal memperbarui ${props.pageTitle}:`, error);
     errorMessage.value = `${props.pageTitle} gagal diperbarui: ${describeError(error)}`;
@@ -161,10 +181,15 @@ async function deleteCharge(charge) {
       .from("kasir_charges")
       .delete()
       .eq("id", charge.id)
-      .eq("charge_type", props.chargeType);
+      .eq("charge_type", props.chargeType)
+      .select("id")
+      .single();
     if (error) throw error;
+    charges.value = charges.value.filter(item => item.id !== charge.id);
+    const nextDrafts = { ...drafts.value };
+    delete nextDrafts[String(charge.id)];
+    drafts.value = nextDrafts;
     statusMessage.value = `${props.pageTitle} "${charge.title}" berhasil dihapus.`;
-    await loadCharges();
   } catch (error) {
     console.error(`Gagal menghapus ${props.pageTitle}:`, error);
     errorMessage.value = `${props.pageTitle} gagal dihapus: ${describeError(error)}`;
@@ -175,7 +200,7 @@ async function deleteCharge(charge) {
 }
 
 function onSharedDataUpdated(event) {
-  if (event.detail?.table === "kasir_charges") void loadCharges();
+  if (event.detail?.table === "kasir_charges" && !saving.value) void loadCharges();
 }
 
 watch(() => props.chargeType, () => {
