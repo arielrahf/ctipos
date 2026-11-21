@@ -61,7 +61,7 @@ router.post("/", async (req, res) =>    {
             const quantity = cart.get(productId);
 
             const [products] = await connection.query(`
-                SELECT id, name, price, stock_ready, stock_sold
+                SELECT id, name, price
                 FROM products
                 WHERE id = ?
                 FOR UPDATE
@@ -74,15 +74,7 @@ router.post("/", async (req, res) =>    {
             }
 
             const product = products[0];
-            const availableStock = Number(product.stock_ready);
             const price = Number(product.price);
-
-            if (availableStock < quantity) {
-                throw new Error(
-                    `Stok ${product.name} tidak cukup. ` +
-                    `Tersedia ${availableStock}, dipesan ${quantity}`
-                );
-            }
 
             const itemSubtotal = price * quantity;
             subtotal += itemSubtotal;
@@ -127,26 +119,6 @@ router.post("/", async (req, res) =>    {
                 item.price,
                 item.subtotal
             ]);
-
-            const [updateResult] = await connection.query(`
-                UPDATE products
-                SET
-                    stock_ready = stock_ready - ?,
-                    stock_sold = stock_sold + ?
-                WHERE id = ?
-                  AND stock_ready >= ?
-            `, [
-                item.quantity,
-                item.quantity,
-                item.product_id,
-                item.quantity
-            ]);
-
-            if (updateResult.affectedRows !== 1) {
-                throw new Error(
-                    `Gagal memperbarui stok ${item.product_name}`
-                );
-            }
         }
 
         await connection.commit();

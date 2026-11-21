@@ -6,12 +6,22 @@ import { supabase, supabaseConfigMissing } from "./supabase";
 const ExportPage = defineAsyncComponent(() => import("./components/ExportPage.vue"));
 const HistoryPage = defineAsyncComponent(() => import("./components/HistoryPage.vue"));
 const InventoryPage = defineAsyncComponent(() => import("./components/InventoryPage.vue"));
+const CategoriesPage = defineAsyncComponent(() => import("./components/CategoriesPage.vue"));
+const ChargesPage = defineAsyncComponent(() => import("./components/ChargesPage.vue"));
+const PaymentMethodsPage = defineAsyncComponent(() => import("./components/PaymentMethodsPage.vue"));
 const RecipesSalesPage = defineAsyncComponent(() => import("./components/RecipesSalesPage.vue"));
 const RequestOrderPage = defineAsyncComponent(() => import("./components/RequestOrderPage.vue"));
 const SchedulePage = defineAsyncComponent(() => import("./components/SchedulePage.vue"));
 const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"));
 const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"));
 
+const managementPageIds = new Set(["categories", "catalog", "users"]);
+const operationalPageIds = new Set(["inventory", "requestOrder", "history"]);
+const dashboardSalesPeriods = [
+  { id: "today", label: "Hari ini" },
+  { id: "7days", label: "7 hari" },
+  { id: "month", label: "Bulan ini" }
+];
 const roleLabels = {
   admin: "Admin",
   waiter: "Waiter",
@@ -31,6 +41,10 @@ const pages = [
   { id: "inventory", label: "Daily Inventory" },
   { id: "requestOrder", label: "Request Order" },
   { id: "recipes", label: "Resep", roles: ["admin", "tester", "barista", "kitchen"] },
+  { id: "categories", label: "Kelola Kategori", roles: ["admin"] },
+  { id: "tax", label: "Tax", roles: ["admin"] },
+  { id: "additionalFee", label: "Additional Fee", roles: ["admin"] },
+  { id: "paymentMethods", label: "Payment Methods", roles: ["admin"] },
   { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
   { id: "history", label: "History" },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
@@ -63,6 +77,21 @@ const dashboardClosingSubmitted = ref(false);
 const dashboardCatalogCount = ref(0);
 const dashboardShift = ref("");
 const dashboardShiftError = ref("");
+const dashboardSalesPeriod = ref("today");
+const dashboardSales = ref({
+  total_sales: 0,
+  order_count: 0,
+  average_order: 0,
+  items_sold: 0,
+  daily_sales: [],
+  top_products: [],
+  order_types: {
+    "Dine In": { order_count: 0, total_sales: 0 },
+    "Take Away": { order_count: 0, total_sales: 0 }
+  }
+});
+const dashboardSalesPending = ref(false);
+const dashboardSalesError = ref("");
 const bootstrapAvailable = ref(false);
 const bootstrapPending = ref(false);
 const bootstrapError = ref("");
@@ -73,6 +102,7 @@ let realtimeRetryTimer;
 let realtimeRetryDelay = 1000;
 let realtimeGeneration = 0;
 let realtimeEverConnected = false;
+let dashboardSalesRefreshTimer;
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
 const displayName = computed(() =>
@@ -84,19 +114,85 @@ const displayName = computed(() =>
 const visiblePages = computed(() => role.value === "Kasir"
   ? pages.filter(page => page.id === "kasir")
   : pages.filter(page => !page.roles || page.roles.includes(role.value)));
+const dashboardNavigationPages = computed(() =>
+  visiblePages.value.filter(page => page.id === "dashboard")
+);
+const navigationPages = computed(() =>
+  visiblePages.value.filter(page =>
+    page.id !== "dashboard" &&
+    !managementPageIds.has(page.id) &&
+    !operationalPageIds.has(page.id)
+  )
+);
+const operationalPages = computed(() =>
+  visiblePages.value.filter(page => operationalPageIds.has(page.id))
+);
+const managementPages = computed(() =>
+  visiblePages.value.filter(page => managementPageIds.has(page.id))
+);
 const isAdmin = computed(() => role.value === "admin");
 const isTester = computed(() => role.value === "tester");
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
+const operationalDropdown = ref(null);
+const manageDropdown = ref(null);
 
-function todayJakarta() {
+function dateInJakarta(date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
     year: "numeric",
     month: "2-digit",
     day: "2-digit"
-  }).formatToParts(new Date());
+  }).formatToParts(date);
   const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
+}
+
+function todayJakarta() {
+  return dateInJakarta(new Date());
+}
+
+function shiftCalendarDate(dateText, amount) {
+  const [year, month, day] = dateText.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day + amount));
+  return date.toISOString().slice(0, 10);
+}
+
+function salesDateRange(period) {
+  const endDate = todayJakarta();
+  const startDate = period === "today"
+    ? endDate
+    : period === "month"
+      ? `${endDate.slice(0, 7)}-01`
+      : shiftCalendarDate(endDate, -6);
+  return { startDate, endDate };
+}
+
+function formatCurrency(value) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0
+  }).format(Number(value) || 0);
+}
+
+function formatSalesDate(dateText) {
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "2-digit",
+    month: "short",
+    timeZone: "UTC"
+  }).format(new Date(`${dateText}T12:00:00Z`));
+}
+
+function salesBarWidth(amount) {
+  const maximum = Math.max(0, ...dashboardSales.value.daily_sales.map(day => Number(day.total_sales) || 0));
+  const value = Number(amount) || 0;
+  return maximum > 0 ? `${Math.max(value / maximum * 100, value > 0 ? 2 : 0)}%` : "0%";
+}
+
+function validSalesNumber(value, label) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) throw new Error(`Nilai ${label} dari ringkasan penjualan tidak valid.`);
+  return number;
 }
 
 function normalizeCatalogItems(items, area) {
@@ -136,6 +232,66 @@ async function loadCatalog(area = catalogArea.value) {
   } finally {
     pagePending.value = false;
   }
+}
+
+async function loadDashboardSales(period = dashboardSalesPeriod.value) {
+  dashboardSalesPending.value = true;
+  dashboardSalesError.value = "";
+  try {
+    const { startDate, endDate } = salesDateRange(period);
+    const { data, error } = await supabase.rpc("get_admin_sales_summary", {
+      p_start_date: startDate,
+      p_end_date: endDate
+    });
+    if (error) throw error;
+    if (
+      !data ||
+      typeof data !== "object" ||
+      !Array.isArray(data.daily_sales) ||
+      !Array.isArray(data.top_products) ||
+      !data.order_types
+    ) {
+      throw new Error("Format ringkasan penjualan dari Supabase tidak valid.");
+    }
+
+    dashboardSales.value = {
+      total_sales: validSalesNumber(data.total_sales, "omzet"),
+      order_count: validSalesNumber(data.order_count, "jumlah transaksi"),
+      average_order: validSalesNumber(data.average_order, "rata-rata transaksi"),
+      items_sold: validSalesNumber(data.items_sold, "jumlah menu terjual"),
+      daily_sales: data.daily_sales.map(day => ({
+        date: String(day.date),
+        total_sales: validSalesNumber(day.total_sales, "omzet harian"),
+        order_count: validSalesNumber(day.order_count, "transaksi harian")
+      })),
+      top_products: data.top_products.map(product => ({
+        name: String(product.name || ""),
+        quantity_sold: validSalesNumber(product.quantity_sold, "jumlah menu terlaris"),
+        sales_total: validSalesNumber(product.sales_total, "penjualan menu terlaris")
+      })),
+      order_types: {
+        "Dine In": {
+          order_count: validSalesNumber(data.order_types["Dine In"]?.order_count, "transaksi Dine In"),
+          total_sales: validSalesNumber(data.order_types["Dine In"]?.total_sales, "omzet Dine In")
+        },
+        "Take Away": {
+          order_count: validSalesNumber(data.order_types["Take Away"]?.order_count, "transaksi Take Away"),
+          total_sales: validSalesNumber(data.order_types["Take Away"]?.total_sales, "omzet Take Away")
+        }
+      }
+    };
+  } catch (error) {
+    console.error("Gagal memuat ringkasan penjualan:", error);
+    dashboardSalesError.value = `Ringkasan penjualan gagal dimuat: ${error.message}`;
+  } finally {
+    dashboardSalesPending.value = false;
+  }
+}
+
+function selectDashboardSalesPeriod(period) {
+  if (!dashboardSalesPeriods.some(option => option.id === period) || period === dashboardSalesPeriod.value) return;
+  dashboardSalesPeriod.value = period;
+  void loadDashboardSales(period);
 }
 
 async function loadDashboard() {
@@ -213,7 +369,10 @@ async function loadDashboard() {
       );
     }
 
-    await loadDashboardShift(date);
+    await Promise.all([
+      loadDashboardShift(date),
+      isAdmin.value ? loadDashboardSales() : Promise.resolve()
+    ]);
   } catch (error) {
     console.error("Gagal memuat dashboard:", error);
     pageError.value = `Dashboard gagal dimuat: ${error.message}`;
@@ -358,6 +517,8 @@ async function logout() {
 
 function navigateTo(pageId) {
   if (!visiblePages.value.some(page => page.id === pageId)) return;
+  if (operationalDropdown.value) operationalDropdown.value.open = false;
+  if (manageDropdown.value) manageDropdown.value.open = false;
   activePage.value = pageId;
   void loadActivePage();
 }
@@ -448,6 +609,14 @@ function dispatchRealtimeDataUpdated(table) {
   }));
 }
 
+function scheduleDashboardSalesRefresh() {
+  if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
+  dashboardSalesRefreshTimer = window.setTimeout(() => {
+    dashboardSalesRefreshTimer = undefined;
+    if (activePage.value === "dashboard" && isAdmin.value) void loadDashboardSales();
+  }, 180);
+}
+
 function refreshAfterRealtimeReconnect() {
   const tables = ["inventory_catalog_items", "inventory_area_columns", "work_schedules"];
   if (role.value !== "Kasir") {
@@ -456,8 +625,16 @@ function refreshAfterRealtimeReconnect() {
   if (role.value === "admin" || role.value === "barista" || role.value === "kitchen") {
     tables.push("barista_recipes_shared");
   }
-  if (role.value === "admin" || role.value === "Kasir") {
+  if (role.value === "admin" || role.value === "Kasir" || role.value === "barista") {
     tables.push("products");
+    tables.push("categories");
+  }
+  if (role.value === "admin" || role.value === "Kasir") {
+    tables.push("kasir_charges");
+    tables.push("payment_methods");
+  }
+  if (role.value === "admin") {
+    tables.push("orders");
   }
 
   tables.forEach(dispatchRealtimeDataUpdated);
@@ -541,6 +718,40 @@ function startRealtime() {
       });
   }
 
+  if (role.value === "admin") {
+      channel = channel
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "orders"
+          }, () => {
+            dispatchRealtimeDataUpdated("orders");
+            scheduleDashboardSalesRefresh();
+          })
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "order_items"
+        }, scheduleDashboardSalesRefresh);
+  }
+
+  if (role.value === "admin" || role.value === "Kasir") {
+    channel = channel.on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "kasir_charges"
+    }, () => {
+        dispatchRealtimeDataUpdated("kasir_charges");
+    });
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "payment_methods"
+    }, () => {
+      dispatchRealtimeDataUpdated("payment_methods");
+    });
+  }
+
   if (role.value === "admin" || role.value === "barista" || role.value === "kitchen") {
     channel = channel.on("postgres_changes", {
       event: "*",
@@ -553,7 +764,7 @@ function startRealtime() {
     });
   }
 
-  if (role.value === "admin" || role.value === "Kasir") {
+  if (role.value === "admin" || role.value === "Kasir" || role.value === "barista") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -561,6 +772,15 @@ function startRealtime() {
     }, () => {
       window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
         detail: { table: "products" }
+      }));
+    });
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "categories"
+    }, () => {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table: "categories" }
       }));
     });
   }
@@ -777,6 +997,7 @@ onMounted(async () => {
 onUnmounted(() => {
   authSubscription?.unsubscribe();
   stopRealtime();
+  if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
 });
 </script>
 
@@ -853,7 +1074,7 @@ onUnmounted(() => {
     <div class="app-layout">
       <nav class="navigation" aria-label="Navigasi utama">
         <button
-          v-for="page in visiblePages"
+          v-for="page in dashboardNavigationPages"
           :key="page.id"
           type="button"
           :class="{ active: activePage === page.id }"
@@ -861,6 +1082,59 @@ onUnmounted(() => {
         >
           {{ page.label }}
         </button>
+        <details
+          v-if="operationalPages.length"
+          ref="operationalDropdown"
+          class="nav-dropdown"
+          :class="{ active: operationalPages.some(page => activePage === page.id) }"
+        >
+          <summary :class="{ active: operationalPages.some(page => activePage === page.id) }">
+            Operasional
+          </summary>
+          <div class="nav-dropdown-menu">
+            <button
+              v-for="page in operationalPages"
+              :key="page.id"
+              type="button"
+              :class="{ active: activePage === page.id }"
+              :aria-current="activePage === page.id ? 'page' : undefined"
+              @click="navigateTo(page.id)"
+            >
+              {{ page.label }}
+            </button>
+          </div>
+        </details>
+        <button
+          v-for="page in navigationPages"
+          :key="page.id"
+          type="button"
+          :class="{ active: activePage === page.id }"
+          @click="navigateTo(page.id)"
+        >
+          {{ page.label }}
+        </button>
+        <details
+          v-if="managementPages.length"
+          ref="manageDropdown"
+          class="nav-dropdown"
+          :class="{ active: managementPages.some(page => activePage === page.id) }"
+        >
+          <summary :class="{ active: managementPages.some(page => activePage === page.id) }">
+            Kelola
+          </summary>
+          <div class="nav-dropdown-menu">
+            <button
+              v-for="page in managementPages"
+              :key="page.id"
+              type="button"
+              :class="{ active: activePage === page.id }"
+              :aria-current="activePage === page.id ? 'page' : undefined"
+              @click="navigateTo(page.id)"
+            >
+              {{ page.label }}
+            </button>
+          </div>
+        </details>
       </nav>
 
       <main class="content">
@@ -880,6 +1154,89 @@ onUnmounted(() => {
           <div v-if="isTester" class="notice">
             Mode Testing: aktivitas inventory tetap lokal; katalog dan jadwal shift mengikuti konfigurasi bersama Admin.
           </div>
+          <section v-if="isAdmin" class="dashboard-sales">
+            <div class="dashboard-sales-heading">
+              <div>
+                <p class="eyebrow">RINGKASAN PENJUALAN</p>
+                <h2>Penjualan {{ dashboardSalesPeriod === "today" ? "hari ini" : dashboardSalesPeriod === "7days" ? "7 hari terakhir" : "bulan ini" }}</h2>
+                <p class="muted">Tanggal mengikuti zona waktu Asia/Jakarta.</p>
+              </div>
+              <div class="dashboard-period-filter" role="group" aria-label="Periode penjualan">
+                <button
+                  v-for="period in dashboardSalesPeriods"
+                  :key="period.id"
+                  type="button"
+                  :class="{ active: dashboardSalesPeriod === period.id }"
+                  :aria-pressed="dashboardSalesPeriod === period.id"
+                  :disabled="dashboardSalesPending"
+                  @click="selectDashboardSalesPeriod(period.id)"
+                >
+                  {{ period.label }}
+                </button>
+              </div>
+            </div>
+            <p v-if="dashboardSalesError" class="notice error" role="alert">
+              {{ dashboardSalesError }}
+              <button class="dashboard-retry" type="button" :disabled="dashboardSalesPending" @click="loadDashboardSales()">
+                Coba lagi
+              </button>
+            </p>
+            <p v-else-if="dashboardSalesPending" class="muted">Memuat ringkasan penjualan...</p>
+            <template v-else>
+              <div class="dashboard-sales-stats">
+                <article class="card dashboard-sales-stat highlight">
+                  <small>Omzet</small>
+                  <strong>{{ formatCurrency(dashboardSales.total_sales) }}</strong>
+                </article>
+                <article class="card dashboard-sales-stat">
+                  <small>Transaksi</small>
+                  <strong>{{ dashboardSales.order_count }}</strong>
+                </article>
+                <article class="card dashboard-sales-stat">
+                  <small>Rata-rata per transaksi</small>
+                  <strong>{{ formatCurrency(dashboardSales.average_order) }}</strong>
+                </article>
+                <article class="card dashboard-sales-stat">
+                  <small>Menu terjual</small>
+                  <strong>{{ dashboardSales.items_sold }}</strong>
+                </article>
+              </div>
+              <div class="dashboard-sales-details">
+                <section class="card dashboard-sales-panel">
+                  <h2>Tren penjualan</h2>
+                  <p v-if="!dashboardSales.daily_sales.length" class="muted">Belum ada data penjualan.</p>
+                  <div v-else class="dashboard-sales-chart">
+                    <div v-for="day in dashboardSales.daily_sales" :key="day.date" class="dashboard-sales-chart-row">
+                      <span>{{ formatSalesDate(day.date) }}</span>
+                      <div class="dashboard-sales-bar-track" aria-hidden="true">
+                        <span :style="{ width: salesBarWidth(day.total_sales) }"></span>
+                      </div>
+                      <strong>{{ formatCurrency(day.total_sales) }}</strong>
+                    </div>
+                  </div>
+                </section>
+                <section class="card dashboard-sales-panel">
+                  <h2>Menu terlaris</h2>
+                  <p v-if="!dashboardSales.top_products.length" class="muted">Belum ada menu terjual.</p>
+                  <ol v-else class="dashboard-top-products">
+                    <li v-for="product in dashboardSales.top_products" :key="product.name">
+                      <span><strong>{{ product.name }}</strong><small>{{ product.quantity_sold }} item</small></span>
+                      <strong>{{ formatCurrency(product.sales_total) }}</strong>
+                    </li>
+                  </ol>
+                  <h3 class="dashboard-order-type-title">Jenis pesanan</h3>
+                  <div class="dashboard-order-type-row">
+                    <span>Dine In · {{ dashboardSales.order_types["Dine In"].order_count }} transaksi</span>
+                    <strong>{{ formatCurrency(dashboardSales.order_types["Dine In"].total_sales) }}</strong>
+                  </div>
+                  <div class="dashboard-order-type-row">
+                    <span>Take Away · {{ dashboardSales.order_types["Take Away"].order_count }} transaksi</span>
+                    <strong>{{ formatCurrency(dashboardSales.order_types["Take Away"].total_sales) }}</strong>
+                  </div>
+                </section>
+              </div>
+            </template>
+          </section>
           <p v-if="dashboardShift" class="notice">
             Hari ini: <strong>{{ dashboardShift }}</strong>
           </p>
@@ -960,6 +1317,29 @@ onUnmounted(() => {
           :user="user"
           :role="role"
           mode="recipes"
+        />
+
+        <CategoriesPage
+          v-else-if="activePage === 'categories'"
+          :user="user"
+        />
+
+        <ChargesPage
+          v-else-if="activePage === 'tax'"
+          key="tax"
+          charge-type="tax"
+          page-title="Tax"
+        />
+
+        <ChargesPage
+          v-else-if="activePage === 'additionalFee'"
+          key="additional-fee"
+          charge-type="additional_fee"
+          page-title="Additional Fee"
+        />
+
+        <PaymentMethodsPage
+          v-else-if="activePage === 'paymentMethods'"
         />
 
         <RecipesSalesPage

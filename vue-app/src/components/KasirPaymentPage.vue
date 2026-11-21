@@ -1,0 +1,351 @@
+<script setup>
+import { computed } from "vue";
+
+const props = defineProps({
+  receipt: { type: Object, required: true },
+  paymentMethods: { type: Array, required: true },
+  selectedPaymentMethodId: { type: [Number, String], default: null },
+  cashReceived: { type: String, default: "" },
+  methodsLoading: { type: Boolean, default: false },
+  methodsError: { type: String, default: "" },
+  processing: { type: Boolean, default: false },
+  completed: { type: Boolean, default: false },
+  receiptWarning: { type: String, default: "" }
+});
+
+const emit = defineEmits(["select-method", "confirm", "back", "finish", "retry", "cash-digit", "cash-backspace", "cash-clear"]);
+const selectedMethod = computed(() => props.paymentMethods.find(
+  method => String(method.id) === String(props.selectedPaymentMethodId)
+) || null);
+const isCashMethod = computed(() => {
+  const title = props.completed
+    ? props.receipt.paymentMethodTitle
+    : selectedMethod.value?.title;
+  return String(title || "").trim().toLocaleLowerCase("id-ID") === "tunai";
+});
+const cashReceivedAmount = computed(() => {
+  const amount = props.completed
+    ? Number(props.receipt.cashReceived)
+    : Number(props.cashReceived);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+});
+const cashChangeDue = computed(() => props.completed
+  ? Number(props.receipt.changeDue) || 0
+  : Math.max(0, cashReceivedAmount.value - (Number(props.receipt.total) || 0))
+);
+const cashShortfall = computed(() =>
+  Math.max(0, (Number(props.receipt.total) || 0) - cashReceivedAmount.value)
+);
+
+function formatRupiah(value) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0
+  }).format(Number(value) || 0);
+}
+
+function formatTimestamp(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("id-ID");
+}
+</script>
+
+<template>
+  <section class="kasir-payment-layout">
+    <div class="kasir-payment-receipt-column">
+      <article class="kasir-payment-receipt">
+        <header class="kasir-payment-receipt-header">
+          <strong>KOPINISI HUB</strong>
+          <span>NOTA PEMBAYARAN</span>
+          <b v-if="receipt.orderId">#{{ receipt.orderId }}</b>
+          <time v-if="receipt.createdAt">{{ formatTimestamp(receipt.createdAt) }}</time>
+        </header>
+
+        <dl class="kasir-payment-customer">
+          <div><dt>Pelanggan</dt><dd>{{ receipt.customerName || "—" }}</dd></div>
+          <div><dt>Jenis pesanan</dt><dd>{{ receipt.orderType || "—" }}</dd></div>
+        </dl>
+
+        <div class="kasir-payment-receipt-items">
+          <article v-for="item in receipt.items" :key="item.id" class="kasir-payment-receipt-item">
+            <div class="kasir-payment-line">
+              <span>{{ item.name }} × {{ item.quantity }}</span>
+              <strong>{{ formatRupiah(item.subtotal) }}</strong>
+            </div>
+            <small>{{ formatRupiah(item.price) }} / item</small>
+            <small v-if="item.notes" class="kasir-payment-item-notes">Catatan: {{ item.notes }}</small>
+          </article>
+        </div>
+
+        <div class="kasir-payment-receipt-totals">
+          <div><span>Subtotal</span><strong>{{ formatRupiah(receipt.subtotal) }}</strong></div>
+          <div v-for="charge in receipt.charges" :key="charge.id">
+            <span>{{ charge.title }} ({{ Math.trunc(Number(charge.percentage)) }}%)</span>
+            <strong>{{ formatRupiah(charge.amount) }}</strong>
+          </div>
+          <div class="kasir-payment-grand-total">
+            <span>Total</span>
+            <strong>{{ formatRupiah(receipt.total) }}</strong>
+          </div>
+          <div class="kasir-payment-selected-method">
+            <span>Metode</span>
+            <strong>{{ receipt.paymentMethodTitle || "Pilih metode" }}</strong>
+          </div>
+          <div v-if="isCashMethod">
+            <span>Uang diterima</span>
+            <strong>{{ formatRupiah(cashReceivedAmount) }}</strong>
+          </div>
+          <div v-if="isCashMethod && (completed || (cashReceivedAmount > 0 && cashShortfall === 0))">
+            <span>Kembalian</span>
+            <strong>{{ formatRupiah(cashChangeDue) }}</strong>
+          </div>
+        </div>
+      </article>
+      <p v-if="receiptWarning" class="kasir-payment-warning" role="alert">{{ receiptWarning }}</p>
+    </div>
+
+    <section class="kasir-payment-panel" aria-labelledby="kasir-payment-title">
+      <template v-if="completed">
+        <div class="kasir-payment-complete">
+          <span class="kasir-payment-check" aria-hidden="true">✓</span>
+          <p class="kasir-payment-eyebrow">TRANSAKSI TERSIMPAN</p>
+          <h1 id="kasir-payment-title">Pembayaran berhasil</h1>
+          <p>Pesanan #{{ receipt.orderId }} dicatat dengan metode {{ receipt.paymentMethodTitle }}.</p>
+          <strong class="kasir-payment-due">{{ formatRupiah(receipt.total) }}</strong>
+          <button class="kasir-checkout" type="button" @click="emit('finish')">Selesai</button>
+        </div>
+      </template>
+      <template v-else>
+        <div>
+          <p class="kasir-payment-eyebrow">LANGKAH PEMBAYARAN</p>
+          <h1 id="kasir-payment-title">Pilih metode pembayaran</h1>
+          <p class="kasir-payment-hint">Pilih metode yang digunakan pelanggan, lalu konfirmasi pembayaran.</p>
+        </div>
+
+        <p v-if="methodsLoading" class="kasir-payment-state" role="status">Memuat metode pembayaran...</p>
+        <div v-else-if="methodsError" class="kasir-payment-error" role="alert">
+          <span>{{ methodsError }}</span>
+          <button type="button" :disabled="processing" @click="emit('retry')">Coba lagi</button>
+        </div>
+        <div v-else-if="!paymentMethods.length" class="kasir-payment-state">
+          Belum ada metode pembayaran aktif. Minta Admin menambahkan metode pembayaran.
+        </div>
+        <div v-else class="kasir-payment-methods" role="group" aria-label="Metode pembayaran">
+          <button
+            v-for="method in paymentMethods"
+            :key="method.id"
+            type="button"
+            class="kasir-payment-method"
+            :class="{ active: String(selectedPaymentMethodId) === String(method.id) }"
+            :aria-pressed="String(selectedPaymentMethodId) === String(method.id)"
+            :disabled="processing"
+            @click="emit('select-method', method.id)"
+          >
+            <span class="kasir-payment-radio" aria-hidden="true">
+              {{ String(selectedPaymentMethodId) === String(method.id) ? "✓" : "" }}
+            </span>
+            <strong>{{ method.title }}</strong>
+          </button>
+        </div>
+
+        <section v-if="isCashMethod" class="kasir-cash-entry" aria-label="Masukkan nominal tunai">
+          <div class="kasir-cash-display">
+            <span>Nominal yang diberikan pelanggan</span>
+            <output>{{ formatRupiah(cashReceivedAmount) }}</output>
+          </div>
+          <div class="kasir-cash-keypad" role="group" aria-label="Numpad tunai">
+            <button
+              v-for="digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9']"
+              :key="digit"
+              type="button"
+              :disabled="processing"
+              @click="emit('cash-digit', digit)"
+            >
+              {{ digit }}
+            </button>
+            <button class="kasir-cash-clear" type="button" :disabled="processing" @click="emit('cash-clear')">
+              C
+            </button>
+            <button type="button" :disabled="processing" @click="emit('cash-digit', '0')">0</button>
+            <button
+              class="kasir-cash-backspace"
+              type="button"
+              aria-label="Hapus digit terakhir"
+              :disabled="processing"
+              @click="emit('cash-backspace')"
+            >
+              ⌫
+            </button>
+          </div>
+          <p
+            class="kasir-cash-change"
+            :class="{ insufficient: cashShortfall > 0 }"
+            role="status"
+          >
+            {{ cashShortfall > 0
+              ? `Uang kurang ${formatRupiah(cashShortfall)}`
+              : `Kembalian ${formatRupiah(cashChangeDue)}` }}
+          </p>
+        </section>
+
+        <div class="kasir-payment-actions">
+          <button class="kasir-payment-back" type="button" :disabled="processing" @click="emit('back')">
+            Kembali
+          </button>
+          <button
+            class="kasir-checkout"
+            type="button"
+            :disabled="!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError) || processing || (isCashMethod && cashShortfall > 0)"
+            @click="emit('confirm')"
+          >
+            {{ processing ? "Menyimpan pesanan..." : `Konfirmasi · ${formatRupiah(receipt.total)}` }}
+          </button>
+        </div>
+      </template>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.kasir-payment-layout {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: minmax(240px, 0.65fr) minmax(0, 1.35fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.kasir-payment-receipt-column,
+.kasir-payment-panel {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 14px;
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid var(--kasir-border);
+  border-radius: 14px;
+  background: #f3f8f6;
+}
+
+.kasir-payment-receipt {
+  width: min(100%, 310px);
+  padding: 20px 17px;
+  background: white;
+  color: #23332d;
+  box-shadow: 0 8px 26px rgb(26 55 42 / 10%);
+  font-size: 12px;
+}
+
+.kasir-payment-receipt-header {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed #b8c5bd;
+  text-align: center;
+}
+
+.kasir-payment-receipt-header strong { font-size: 15px; letter-spacing: 0.08em; }
+.kasir-payment-receipt-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
+.kasir-payment-receipt-header time { color: #64746d; font-size: 10px; }
+
+.kasir-payment-customer {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 11px 0;
+  border-bottom: 1px dashed #b8c5bd;
+}
+
+.kasir-payment-customer div,
+.kasir-payment-receipt-totals > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kasir-payment-customer dt { color: #64746d; }
+.kasir-payment-customer dd { margin: 0; font-weight: 650; text-align: right; }
+.kasir-payment-receipt-items { display: grid; gap: 10px; padding: 12px 0; }
+.kasir-payment-receipt-item { display: grid; gap: 3px; }
+.kasir-payment-line { display: flex; justify-content: space-between; gap: 10px; }
+.kasir-payment-line span { overflow-wrap: anywhere; }
+.kasir-payment-receipt-item small { color: #64746d; }
+.kasir-payment-item-notes { white-space: pre-wrap; }
+.kasir-payment-receipt-totals { display: grid; gap: 8px; padding-top: 11px; border-top: 1px dashed #b8c5bd; }
+.kasir-payment-receipt-totals > div > span { min-width: 0; overflow-wrap: anywhere; }
+.kasir-payment-receipt-totals > div > strong { flex: 0 0 auto; text-align: right; }
+.kasir-payment-grand-total { padding-top: 9px; border-top: 1px solid #dfe7e2; font-size: 14px; }
+.kasir-payment-selected-method { color: #52635b; }
+.kasir-payment-warning { width: min(100%, 310px); margin: 0; color: #9f3430; font-size: 12px; }
+
+.kasir-payment-panel {
+  justify-items: stretch;
+  align-content: start;
+  gap: 18px;
+  padding: clamp(20px, 4vw, 42px);
+  background: #fff;
+}
+
+.kasir-payment-panel h1 { margin: 0; color: var(--kasir-ink); font-size: clamp(22px, 3vw, 30px); }
+.kasir-payment-eyebrow { margin: 0 0 6px; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: 0.12em; }
+.kasir-payment-hint { margin: 8px 0 0; color: var(--kasir-muted); }
+.kasir-payment-methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.kasir-payment-method {
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  gap: 11px;
+  padding: 12px;
+  border: 1px solid var(--kasir-border);
+  border-radius: 11px;
+  background: #fff;
+  color: var(--kasir-ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.kasir-payment-method.active { border-color: var(--kasir-primary); background: #eff8f4; }
+.kasir-payment-method:disabled { cursor: not-allowed; opacity: .65; }
+.kasir-payment-radio { display: grid; width: 22px; height: 22px; flex: 0 0 auto; place-items: center; border: 1px solid #b9c9c1; border-radius: 50%; color: var(--kasir-primary); font-size: 13px; font-weight: 800; }
+.kasir-payment-method.active .kasir-payment-radio { border-color: var(--kasir-primary); }
+.kasir-cash-entry { display: grid; max-width: 430px; gap: 10px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 12px; background: #f7faf8; }
+.kasir-cash-display { display: grid; gap: 5px; }
+.kasir-cash-display span { color: var(--kasir-muted); font-size: 13px; }
+.kasir-cash-display output { min-height: 48px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font-size: 20px; font-weight: 750; text-align: right; }
+.kasir-cash-keypad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.kasir-cash-keypad button { min-height: 48px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-size: 18px; font-weight: 750; }
+.kasir-cash-keypad button:hover:not(:disabled) { border-color: var(--kasir-primary); background: #eff8f4; }
+.kasir-cash-keypad button:disabled { cursor: not-allowed; opacity: .6; }
+.kasir-cash-keypad .kasir-cash-clear { color: #a43535; }
+.kasir-cash-change { margin: 0; color: var(--kasir-primary-dark); font-size: 14px; font-weight: 750; }
+.kasir-cash-change.insufficient { color: #a43535; }
+.kasir-payment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin-top: auto; }
+.kasir-payment-actions button { min-height: 42px; padding: 9px 15px; border-radius: 22px; font-weight: 700; }
+.kasir-payment-back { border: 1px solid var(--kasir-border); background: white; color: var(--kasir-ink); }
+.kasir-payment-panel .kasir-checkout { min-height: 42px; padding: 9px 15px; border: 0; border-radius: 22px; background: var(--kasir-primary); color: #fff; cursor: pointer; font-weight: 700; }
+.kasir-payment-panel .kasir-checkout:hover:not(:disabled) { background: var(--kasir-primary-dark); }
+.kasir-payment-panel .kasir-checkout:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-payment-state { margin: 0; padding: 16px; border-radius: 10px; background: #f3f8f6; color: var(--kasir-muted); }
+.kasir-payment-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border: 1px solid #f1c2bc; border-radius: 10px; background: #fff4f2; color: #9c3025; }
+.kasir-payment-error button { border: 1px solid currentColor; border-radius: 8px; padding: 7px 10px; background: white; color: inherit; font: inherit; font-weight: 700; }
+.kasir-payment-error button:disabled { opacity: 0.55; }
+.kasir-payment-complete { display: grid; justify-items: center; gap: 12px; align-content: center; min-height: 100%; text-align: center; }
+.kasir-payment-complete h1,
+.kasir-payment-complete p { margin: 0; }
+.kasir-payment-complete p:not(.kasir-payment-eyebrow) { color: var(--kasir-muted); }
+.kasir-payment-check { display: grid; width: 58px; height: 58px; place-items: center; border-radius: 50%; background: #e4f5ec; color: var(--kasir-primary); font-size: 30px; font-weight: 800; }
+.kasir-payment-due { color: var(--kasir-primary-dark); font-size: 25px; }
+.kasir-payment-complete .kasir-checkout { min-width: 150px; }
+
+@media (max-width: 760px) {
+  .kasir-payment-layout { grid-template-columns: minmax(0, 1fr); }
+  .kasir-payment-receipt-column { overflow: visible; }
+  .kasir-payment-panel { min-height: 360px; }
+}
+</style>

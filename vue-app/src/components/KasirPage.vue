@@ -1,6 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import KasirPaymentPage from "./KasirPaymentPage.vue";
+import OrderDetailsDialog from "./OrderDetailsDialog.vue";
+
+const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 
 defineProps({
   logoutError: { type: String, default: "" }
@@ -11,17 +15,34 @@ const activeView = ref("menu");
 const searchQuery = ref("");
 const selectedMenuGroup = ref("Semua");
 const selectedSubcategory = ref("Semua");
-const orderType = ref("Dine In");
+const orderType = ref("");
+const customerName = ref("");
+const customerDialogStep = ref("");
+const customerNameDraft = ref("");
+const customerDialogError = ref("");
+const draftOrderType = ref("");
 const products = ref([]);
+const kasirCharges = ref([]);
+const chargesLoaded = ref(false);
+const chargesLoading = ref(false);
+const chargesError = ref("");
+const paymentMethods = ref([]);
+const paymentMethodsLoading = ref(false);
+const paymentMethodsError = ref("");
+const selectedPaymentMethodId = ref(null);
+const cashReceivedInput = ref("");
 const cart = ref([]);
+const editingCartItem = ref(null);
+const draftCustomizationOptions = ref([]);
+const draftCustomizationNote = ref("");
 const orders = ref([]);
-const stockDrafts = ref({});
+const selectedOrder = ref(null);
 const loadingProducts = ref(false);
 const loadingOrders = ref(false);
-const savingStock = ref(false);
 const checkingOut = ref(false);
-const deletingOrderId = ref(null);
 const checkoutRequestId = ref("");
+const completedOrder = ref(null);
+const receiptWarning = ref("");
 const errorMessage = ref("");
 const statusMessage = ref("");
 
@@ -55,13 +76,67 @@ const subtotal = computed(() => cart.value.reduce(
   (total, item) => total + Number(item.price) * item.quantity,
   0
 ));
-const changedStockProducts = computed(() => products.value.filter(product =>
-  String(stockDrafts.value[product.id] ?? "") !== String(product.stock_ready)
+const taxCharges = computed(() => kasirCharges.value.filter(charge => charge.charge_type === "tax"));
+const additionalFeeCharges = computed(() =>
+  kasirCharges.value.filter(charge => charge.charge_type === "additional_fee")
+);
+const taxTotal = computed(() => taxCharges.value.reduce(
+  (total, charge) => total + chargeAmount(charge),
+  0
 ));
-const invalidStock = computed(() => products.value.some(product => {
-  const value = stockDrafts.value[product.id];
-  return value === "" || !Number.isSafeInteger(Number(value)) || Number(value) < 0;
-}));
+const additionalFeeTotal = computed(() => additionalFeeCharges.value.reduce(
+  (total, charge) => total + chargeAmount(charge),
+  0
+));
+const grandTotal = computed(() => subtotal.value + taxTotal.value + additionalFeeTotal.value);
+const selectedPaymentMethod = computed(() => paymentMethods.value.find(
+  method => String(method.id) === String(selectedPaymentMethodId.value)
+) || null);
+const isCashSelected = computed(() =>
+  String(selectedPaymentMethod.value?.title || "").trim().toLocaleLowerCase("id-ID") === "tunai"
+);
+const cashReceivedAmount = computed(() => {
+  const amount = Number(cashReceivedInput.value);
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : 0;
+});
+const cashChangeDue = computed(() => Math.max(0, cashReceivedAmount.value - grandTotal.value));
+const paymentPreview = computed(() => completedOrder.value || {
+  orderId: null,
+  customerName: customerName.value,
+  orderType: orderType.value,
+  createdAt: "",
+  items: cart.value.map(item => ({
+    id: item.cartItemId,
+    name: item.name,
+    quantity: item.quantity,
+    price: Number(item.price),
+    subtotal: Number(item.price) * item.quantity,
+    notes: cartItemNotes(item)
+  })),
+  charges: [
+    ...taxCharges.value.map(charge => ({
+      id: `tax-${charge.id}`,
+      title: charge.title,
+      percentage: Number(charge.percentage),
+      amount: chargeAmount(charge)
+    })),
+    ...additionalFeeCharges.value.map(charge => ({
+      id: `fee-${charge.id}`,
+      title: charge.title,
+      percentage: Number(charge.percentage),
+      amount: chargeAmount(charge)
+    }))
+  ],
+  subtotal: subtotal.value,
+  total: grandTotal.value,
+  cashReceived: cashReceivedAmount.value,
+  changeDue: cashChangeDue.value,
+  paymentMethodTitle: selectedPaymentMethod.value?.title || ""
+});
+
+function chargeAmount(charge) {
+  return Math.round(subtotal.value * Number(charge.percentage) / 100);
+}
 
 function formatRupiah(value) {
   return new Intl.NumberFormat("id-ID", {
@@ -69,6 +144,13 @@ function formatRupiah(value) {
     currency: "IDR",
     maximumFractionDigits: 0
   }).format(Number(value) || 0);
+}
+
+function getProductImageUrl(imageReference) {
+  const reference = String(imageReference || "").trim();
+  if (!reference) return "";
+  if (/^https?:\/\//i.test(reference)) return reference;
+  return supabase?.storage.from(KASIR_MENU_IMAGE_BUCKET).getPublicUrl(reference).data.publicUrl || "";
 }
 
 function selectMenuGroup(group) {
@@ -83,7 +165,7 @@ async function loadProducts() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     const { data: productRows, error: productsError } = await supabase
       .from("products")
-      .select("id, name, description, price, category_id, stock_ready, stock_sold, image_url, is_active")
+      .select("id, name, description, price, category_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
       .eq("is_active", true)
       .order("id", { ascending: true });
     if (productsError) throw productsError;
@@ -102,14 +184,12 @@ async function loadProducts() {
       category_name: categoryById.get(String(product.category_id))?.name || null,
       menu_group: categoryById.get(String(product.category_id))?.menu_group || "Minuman",
       price: Number(product.price),
-      stock_ready: Number(product.stock_ready),
-      stock_sold: Number(product.stock_sold)
+      image_url: getProductImageUrl(product.image_url),
+      is_sold_out: Boolean(product.is_sold_out),
+      menu_stock_limit: Number(product.menu_stock_limit),
+      menu_stock_remaining: Number(product.menu_stock_remaining)
     }));
     products.value = loadedProducts;
-    stockDrafts.value = Object.fromEntries(loadedProducts.map(product => [
-      product.id,
-      String(Number(product.stock_ready))
-    ]));
   } catch (error) {
     console.error("Gagal memuat menu Kasir:", error);
     errorMessage.value = `Menu gagal dimuat: ${error.message}`;
@@ -118,111 +198,362 @@ async function loadProducts() {
   }
 }
 
+async function loadKasirCharges() {
+  if (!supabase) {
+    chargesLoaded.value = false;
+    chargesError.value = "Konfigurasi Supabase belum tersedia.";
+    return;
+  }
+
+  chargesLoading.value = true;
+  chargesError.value = "";
+  try {
+    const { data, error } = await supabase
+      .from("kasir_charges")
+      .select("id, charge_type, title, percentage, is_active, sort_order")
+      .eq("is_active", true)
+      .order("charge_type", { ascending: true })
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    kasirCharges.value = (data || []).map(charge => {
+      const percentage = Number(charge.percentage);
+      if (
+        !["tax", "additional_fee"].includes(charge.charge_type) ||
+        !String(charge.title || "").trim() ||
+        !Number.isFinite(percentage) ||
+        percentage < 0 ||
+        percentage > 100
+      ) {
+        throw new Error("Data Tax atau Additional Fee dari Supabase tidak valid.");
+      }
+      return { ...charge, percentage };
+    });
+    chargesLoaded.value = true;
+  } catch (error) {
+    console.error("Gagal memuat Tax dan Additional Fee:", error);
+    chargesLoaded.value = false;
+    chargesError.value = `Tarif Kasir gagal dimuat: ${error.message}`;
+  } finally {
+    chargesLoading.value = false;
+  }
+}
+
+async function loadPaymentMethods() {
+  if (!supabase) {
+    paymentMethodsError.value = "Konfigurasi Supabase belum tersedia.";
+    paymentMethods.value = [];
+    selectedPaymentMethodId.value = null;
+    return;
+  }
+
+  paymentMethodsLoading.value = true;
+  paymentMethodsError.value = "";
+  try {
+    const { data, error } = await supabase
+      .from("payment_methods")
+      .select("id, title, is_active, sort_order")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    const loadedMethods = (data || []).map(method => {
+      const id = Number(method.id);
+      const title = String(method.title || "").trim();
+      if (!Number.isSafeInteger(id) || id <= 0 || !title) {
+        throw new Error("Data metode pembayaran dari Supabase tidak valid.");
+      }
+      return { ...method, id, title };
+    });
+    paymentMethods.value = loadedMethods;
+    if (!loadedMethods.some(method => String(method.id) === String(selectedPaymentMethodId.value))) {
+      const nextMethodId = loadedMethods[0]?.id || null;
+      if (String(nextMethodId) !== String(selectedPaymentMethodId.value)) {
+        cashReceivedInput.value = "";
+      }
+      selectedPaymentMethodId.value = nextMethodId;
+    }
+  } catch (error) {
+    console.error("Gagal memuat metode pembayaran:", error);
+    paymentMethodsError.value = `Metode pembayaran gagal dimuat: ${error.message}`;
+  } finally {
+    paymentMethodsLoading.value = false;
+  }
+}
+
 function addToCart(product) {
-  const existingItem = cart.value.find(item => item.id === product.id);
-  const requestedQuantity = (existingItem?.quantity || 0) + 1;
-  if (requestedQuantity > Number(product.stock_ready)) {
-    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersedia ${Number(product.stock_ready)}.`;
+  const existingItem = cart.value.find(item =>
+    item.id === product.id &&
+    item.customizationOptions.length === 0 &&
+    !item.customizationNote
+  );
+  const requestedQuantity = cart.value
+    .filter(item => item.id === product.id)
+    .reduce((total, item) => total + item.quantity, 0) + 1;
+  if (product.is_sold_out) {
+    errorMessage.value = `${product.name} sedang Sold Out.`;
+    return;
+  }
+  if (product.menu_stock_limit > 0 && requestedQuantity > product.menu_stock_remaining) {
+    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersisa ${product.menu_stock_remaining}.`;
     return;
   }
   errorMessage.value = "";
   checkoutRequestId.value = "";
   if (existingItem) {
-    existingItem.quantity = requestedQuantity;
+    existingItem.quantity += 1;
   } else {
     cart.value.push({
+      cartItemId: crypto.randomUUID(),
       id: product.id,
       name: product.name,
       price: Number(product.price),
-      quantity: 1
+      quantity: 1,
+      customizationOptions: [],
+      customizationNote: ""
     });
   }
 }
 
-function changeQuantity(productId, amount) {
-  const item = cart.value.find(cartItem => cartItem.id === productId);
-  const product = products.value.find(menuItem => menuItem.id === productId);
-  if (!item || !product) return;
+function cartItemNotes(item) {
+  return [
+    ...item.customizationOptions,
+    item.customizationNote ? `Catatan: ${item.customizationNote}` : ""
+  ].filter(Boolean).join(" · ");
+}
+
+function openCartItemCustomization(item) {
+  editingCartItem.value = item;
+  draftCustomizationOptions.value = [...item.customizationOptions];
+  draftCustomizationNote.value = item.customizationNote;
+}
+
+function saveCartItemCustomization() {
+  if (!editingCartItem.value) return;
+  editingCartItem.value.customizationOptions = [...draftCustomizationOptions.value];
+  editingCartItem.value.customizationNote = draftCustomizationNote.value.trim();
+  checkoutRequestId.value = "";
+  editingCartItem.value = null;
+}
+
+function changeQuantity(cartItemId, amount) {
+  const item = cart.value.find(cartItem => cartItem.cartItemId === cartItemId);
+  if (!item) return;
   const nextQuantity = item.quantity + amount;
-  if (nextQuantity > Number(product.stock_ready)) {
-    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersedia ${Number(product.stock_ready)}.`;
+  const product = products.value.find(menuItem => menuItem.id === item.id);
+  if (nextQuantity > item.quantity && product?.is_sold_out) {
+    errorMessage.value = `${product.name} sedang Sold Out.`;
+    return;
+  }
+  if (
+    nextQuantity > item.quantity &&
+    product?.menu_stock_limit > 0 &&
+    cart.value
+      .filter(cartItem => cartItem.id === product.id)
+      .reduce((total, cartItem) => total + cartItem.quantity, 0) + amount >
+      product.menu_stock_remaining
+  ) {
+    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersisa ${product.menu_stock_remaining}.`;
     return;
   }
   errorMessage.value = "";
   checkoutRequestId.value = "";
   if (nextQuantity <= 0) {
-    cart.value = cart.value.filter(cartItem => cartItem.id !== productId);
+    cart.value = cart.value.filter(cartItem => cartItem.cartItemId !== cartItemId);
   } else {
     item.quantity = nextQuantity;
   }
 }
 
-function removeFromCart(productId) {
+function removeFromCart(cartItemId) {
   checkoutRequestId.value = "";
-  cart.value = cart.value.filter(item => item.id !== productId);
+  cart.value = cart.value.filter(item => item.cartItemId !== cartItemId);
 }
 
-function setOrderType(value) {
-  if (orderType.value !== value) checkoutRequestId.value = "";
-  orderType.value = value;
+function openCustomerDialog() {
+  customerNameDraft.value = customerName.value;
+  draftOrderType.value = orderType.value;
+  customerDialogError.value = "";
+  customerDialogStep.value = "name";
+}
+
+function continueToOrderType() {
+  const name = customerNameDraft.value.trim();
+  if (!name || name.length > 100) {
+    customerDialogError.value = "Nama pelanggan wajib diisi (maksimal 100 karakter).";
+    return;
+  }
+  customerNameDraft.value = name;
+  customerDialogError.value = "";
+  customerDialogStep.value = "orderType";
+}
+
+function saveCustomerDetails() {
+  if (!draftOrderType.value) {
+    customerDialogError.value = "Pilih Dine In atau Take Away.";
+    return;
+  }
+  customerName.value = customerNameDraft.value.trim();
+  orderType.value = draftOrderType.value;
+  checkoutRequestId.value = "";
+  customerDialogError.value = "";
+  customerDialogStep.value = "";
 }
 
 async function checkout() {
-  if (!cart.value.length || checkingOut.value) return;
-  checkingOut.value = true;
+  if (!cart.value.length || checkingOut.value || paymentMethodsLoading.value) return;
+  if (chargesLoading.value || !chargesLoaded.value || chargesError.value) return;
+  if (!customerName.value || !orderType.value) {
+    errorMessage.value = "Tambahkan pelanggan dan pilih jenis pesanan sebelum checkout.";
+    return;
+  }
   errorMessage.value = "";
   statusMessage.value = "";
+  paymentMethodsError.value = "";
+  receiptWarning.value = "";
+  completedOrder.value = null;
+  cashReceivedInput.value = "";
+  activeView.value = "payment";
+  await loadPaymentMethods();
+}
+
+function selectPaymentMethod(methodId) {
+  if (!paymentMethods.value.some(method => String(method.id) === String(methodId))) return;
+  if (String(selectedPaymentMethodId.value) !== String(methodId)) {
+    cashReceivedInput.value = "";
+  }
+  selectedPaymentMethodId.value = methodId;
+  errorMessage.value = "";
+}
+
+function addCashDigit(digit) {
+  if (!isCashSelected.value || !/^\d$/.test(String(digit))) return;
+  const next = `${cashReceivedInput.value}${digit}`.replace(/^0+(?=\d)/, "");
+  if (next.length > 12) return;
+  cashReceivedInput.value = next;
+}
+
+function removeCashDigit() {
+  if (!isCashSelected.value) return;
+  cashReceivedInput.value = cashReceivedInput.value.slice(0, -1);
+}
+
+function clearCashAmount() {
+  cashReceivedInput.value = "";
+}
+
+function returnToCart() {
+  if (checkingOut.value) return;
+  activeView.value = "menu";
+  cashReceivedInput.value = "";
+  errorMessage.value = "";
+}
+
+async function confirmPayment() {
+  if (
+    !cart.value.length ||
+    checkingOut.value ||
+    !paymentMethods.value.length ||
+    !selectedPaymentMethod.value
+  ) return;
+  if (isCashSelected.value && cashReceivedAmount.value < grandTotal.value) {
+    errorMessage.value = `Nominal tunai kurang ${formatRupiah(grandTotal.value - cashReceivedAmount.value)}.`;
+    return;
+  }
+  checkingOut.value = true;
+  errorMessage.value = "";
+  receiptWarning.value = "";
   try {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     if (!checkoutRequestId.value) checkoutRequestId.value = crypto.randomUUID();
     const { data: result, error } = await supabase.rpc("checkout_kasir_order", {
       p_checkout_id: checkoutRequestId.value,
+      p_customer_name: customerName.value,
       p_order_type: orderType.value,
       p_items: cart.value.map(item => ({
         product_id: item.id,
-        quantity: item.quantity
-      }))
+        quantity: item.quantity,
+        notes: cartItemNotes(item)
+      })),
+      p_payment_method_id: selectedPaymentMethod.value.id,
+      p_cash_received: isCashSelected.value ? cashReceivedAmount.value : null
     });
     if (error) throw error;
     if (!result?.order_id) throw new Error("Respons checkout Supabase tidak valid.");
-    statusMessage.value = `Transaksi #${result.order_id} berhasil · ${formatRupiah(result.total)}.`;
-    cart.value = [];
-    checkoutRequestId.value = "";
-    await loadProducts();
-    if (activeView.value === "history") await loadOrders();
+
+    const preview = paymentPreview.value;
+    const fallbackReceipt = {
+      ...preview,
+      orderId: result.order_id,
+      customerName: result.customer_name || customerName.value,
+      orderType: result.order_type || orderType.value,
+      createdAt: result.created_at || new Date().toISOString(),
+      subtotal: Number(result.subtotal ?? subtotal.value),
+      total: Number(result.total ?? grandTotal.value),
+      cashReceived: Number(result.cash_received ?? cashReceivedAmount.value),
+      changeDue: Number(result.change_due ?? cashChangeDue.value),
+      paymentMethodTitle: result.payment_method_title || selectedPaymentMethod.value.title
+    };
+    try {
+      const { data: savedOrder, error: detailError } = await supabase
+        .from("orders")
+        .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
+        .eq("id", result.order_id)
+        .single();
+      if (detailError) throw detailError;
+      completedOrder.value = {
+        ...fallbackReceipt,
+        orderId: savedOrder.id,
+        customerName: savedOrder.customer_name || "—",
+        orderType: savedOrder.order_type || "—",
+        paymentMethodTitle: savedOrder.payment_method_title || fallbackReceipt.paymentMethodTitle,
+        createdAt: savedOrder.created_at || fallbackReceipt.createdAt,
+        subtotal: Number(savedOrder.subtotal),
+        total: Number(savedOrder.total),
+        cashReceived: Number(savedOrder.cash_received),
+        changeDue: Number(savedOrder.change_due),
+        items: (savedOrder.order_items || []).map(item => ({
+          id: item.id,
+          name: item.product_name,
+          quantity: Number(item.quantity),
+          price: Number(item.price),
+          subtotal: Number(item.subtotal),
+          notes: item.notes || ""
+        })),
+        charges: (savedOrder.order_charges || []).map(charge => ({
+          id: charge.id,
+          title: charge.charge_title,
+          percentage: Number(charge.percentage),
+          amount: Number(charge.amount)
+        }))
+      };
+    } catch (detailError) {
+      console.error("Pesanan tersimpan, tetapi detail nota gagal dimuat:", detailError);
+      completedOrder.value = fallbackReceipt;
+      receiptWarning.value =
+        `Pesanan tersimpan, tetapi rincian nota gagal dimuat: ${detailError.message || "Kesalahan tidak diketahui."}`;
+    }
   } catch (error) {
     console.error("Checkout Kasir gagal:", error);
-    errorMessage.value = `Checkout gagal: ${error.message}`;
+    errorMessage.value = `Pembayaran gagal disimpan: ${error.message}`;
   } finally {
     checkingOut.value = false;
   }
 }
 
-async function deleteOrder(order) {
-  if (deletingOrderId.value !== null) return;
-  const confirmed = window.confirm(
-    `Batalkan transaksi #${order.id}? Stok menu akan dikembalikan, Out bahan resep dibalikkan, dan riwayat transaksi dihapus.`
-  );
-  if (!confirmed) return;
-
-  deletingOrderId.value = order.id;
-  errorMessage.value = "";
-  statusMessage.value = "";
-  try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
-    const { error } = await supabase.rpc("delete_kasir_order", {
-      p_order_id: order.id
-    });
-    if (error) throw error;
-    orders.value = orders.value.filter(item => item.id !== order.id);
-    await loadProducts();
-    statusMessage.value = `Transaksi #${order.id} dibatalkan; stok menu dan Out bahan sudah dikembalikan.`;
-  } catch (error) {
-    console.error("Gagal membatalkan transaksi Kasir:", error);
-    errorMessage.value = `Transaksi gagal dibatalkan: ${error.message}`;
-  } finally {
-    deletingOrderId.value = null;
-  }
+function finishPayment() {
+  if (!completedOrder.value) return;
+  statusMessage.value =
+    `Transaksi #${completedOrder.value.orderId} berhasil · ${formatRupiah(completedOrder.value.total)}.`;
+  cart.value = [];
+  customerName.value = "";
+  orderType.value = "";
+  checkoutRequestId.value = "";
+  selectedPaymentMethodId.value = null;
+  cashReceivedInput.value = "";
+  completedOrder.value = null;
+  receiptWarning.value = "";
+  activeView.value = "menu";
 }
 
 async function loadOrders() {
@@ -232,7 +563,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     const { data, error } = await supabase
       .from("orders")
-      .select("id, order_type, total, created_at")
+      .select("id, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
       .order("id", { ascending: false })
       .limit(100);
     if (error) throw error;
@@ -245,46 +576,25 @@ async function loadOrders() {
   }
 }
 
-async function saveStock() {
-  if (savingStock.value || invalidStock.value || !changedStockProducts.value.length) return;
-  savingStock.value = true;
-  errorMessage.value = "";
-  statusMessage.value = "";
-  try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
-    for (const product of changedStockProducts.value) {
-      const stockReady = Number(stockDrafts.value[product.id]);
-      const { error } = await supabase.rpc("update_kasir_product_stock", {
-        p_product_id: product.id,
-        p_stock_ready: stockReady
-      });
-      if (error) throw error;
-      product.stock_ready = stockReady;
-    }
-    statusMessage.value = "Perubahan stok berhasil disimpan.";
-  } catch (error) {
-    console.error("Gagal menyimpan stok Kasir:", error);
-    errorMessage.value = `Stok gagal disimpan: ${error.message}`;
-  } finally {
-    savingStock.value = false;
-  }
-}
-
 function onSharedDataUpdated(event) {
   if (event.detail?.table === "products") void loadProducts();
+  if (event.detail?.table === "kasir_charges") void loadKasirCharges();
+  if (event.detail?.table === "payment_methods" && activeView.value === "payment" && !completedOrder.value) {
+    void loadPaymentMethods();
+  }
 }
 
 watch(activeView, view => {
   errorMessage.value = "";
   statusMessage.value = "";
   if (view === "menu") void loadProducts();
-  if (view === "stock") void loadProducts();
   if (view === "history") void loadOrders();
 });
 
 onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   void loadProducts();
+  void loadKasirCharges();
 });
 
 onUnmounted(() => {
@@ -293,24 +603,36 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="kasir-page" :class="{ 'kasir-menu-view': activeView === 'menu' }">
+  <main
+    class="kasir-page"
+    :class="{
+      'kasir-menu-view': activeView === 'menu',
+      'kasir-payment-view': activeView === 'payment'
+    }"
+  >
     <header class="kasir-heading">
       <div>
         <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
         <h1>Kasir</h1>
       </div>
       <div class="kasir-heading-actions">
-        <nav class="kasir-tabs" aria-label="Menu Kasir">
+        <nav v-if="activeView !== 'payment'" class="kasir-tabs" aria-label="Menu Kasir">
           <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">
             ☕ Menu
           </button>
           <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">
             📋 History
           </button>
-          <button type="button" :class="{ active: activeView === 'stock' }" @click="activeView = 'stock'">
-            📦 Stok
-          </button>
         </nav>
+        <button
+          v-else
+          class="kasir-payment-header-back"
+          type="button"
+          :disabled="checkingOut || Boolean(completedOrder)"
+          @click="returnToCart"
+        >
+          ← Kembali ke keranjang
+        </button>
         <button class="kasir-logout" type="button" @click="emit('logout')">Keluar</button>
       </div>
     </header>
@@ -319,7 +641,28 @@ onUnmounted(() => {
     <p v-if="errorMessage" class="kasir-notice error" role="alert">{{ errorMessage }}</p>
     <p v-if="statusMessage" class="kasir-notice success" role="status">{{ statusMessage }}</p>
 
-    <div v-if="activeView === 'menu'" class="kasir-layout">
+    <KasirPaymentPage
+      v-if="activeView === 'payment'"
+      :receipt="paymentPreview"
+      :payment-methods="paymentMethods"
+      :selected-payment-method-id="selectedPaymentMethodId"
+      :cash-received="cashReceivedInput"
+      :methods-loading="paymentMethodsLoading"
+      :methods-error="paymentMethodsError"
+      :processing="checkingOut"
+      :completed="Boolean(completedOrder)"
+      :receipt-warning="receiptWarning"
+      @select-method="selectPaymentMethod"
+      @cash-digit="addCashDigit"
+      @cash-backspace="removeCashDigit"
+      @cash-clear="clearCashAmount"
+      @confirm="confirmPayment"
+      @back="returnToCart"
+      @finish="finishPayment"
+      @retry="loadPaymentMethods"
+    />
+
+    <div v-else-if="activeView === 'menu'" class="kasir-layout">
       <main class="kasir-menu">
         <div class="kasir-search">
           <label class="sr-only" for="kasir-search">Cari menu</label>
@@ -375,7 +718,7 @@ onUnmounted(() => {
             :key="product.id"
             class="kasir-product"
             type="button"
-            :disabled="Number(product.stock_ready) <= 0 || Number(product.price) <= 0"
+            :disabled="Number(product.price) <= 0 || product.is_sold_out || (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0)"
             :aria-label="`Tambah ${product.name} ke keranjang`"
             @click="addToCart(product)"
           >
@@ -390,12 +733,10 @@ onUnmounted(() => {
               <h3>{{ product.name }}</h3>
               <p>{{ product.description || product.category_name || "Menu KoPinisi" }}</p>
               <strong>{{ Number(product.price) > 0 ? formatRupiah(product.price) : "Harga belum diatur" }}</strong>
-              <small v-if="Number(product.price) <= 0 && Number(product.stock_ready) <= 0">
-                Harga dan stok belum diatur
-              </small>
+              <small v-if="product.is_sold_out">Sold Out</small>
+              <small v-else-if="product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0">Stok habis</small>
               <small v-else-if="Number(product.price) <= 0">Harga belum diatur</small>
-              <small v-else-if="Number(product.stock_ready) <= 0">Stok belum diatur</small>
-              <small v-else>Stok: {{ Number(product.stock_ready) }} · klik untuk tambah</small>
+              <small v-else-if="product.menu_stock_limit > 0">Stok: {{ product.menu_stock_remaining }} · klik untuk tambah</small>
             </div>
           </button>
         </div>
@@ -403,87 +744,67 @@ onUnmounted(() => {
 
       <aside class="kasir-cart" aria-label="Keranjang">
         <h2>Keranjang</h2>
-        <div class="kasir-order-type" role="group" aria-label="Jenis pesanan">
-          <button type="button" :class="{ active: orderType === 'Dine In' }" @click="setOrderType('Dine In')">
-            Dine In
-          </button>
-          <button type="button" :class="{ active: orderType === 'Take Away' }" @click="setOrderType('Take Away')">
-            Take Away
-          </button>
-        </div>
         <div class="kasir-cart-items">
           <p v-if="!cart.length" class="kasir-empty">Belum ada menu dipilih.</p>
-          <article v-for="item in cart" :key="item.id" class="kasir-cart-item">
-            <div>
+          <article v-for="item in cart" :key="item.cartItemId" class="kasir-cart-item">
+            <button
+              class="kasir-cart-item-customize"
+              type="button"
+              :aria-label="`Catatan untuk ${item.name}`"
+              @click="openCartItemCustomization(item)"
+            >
               <strong>{{ item.name }}</strong>
               <small>{{ formatRupiah(item.price) }}</small>
-            </div>
+              <span>{{ cartItemNotes(item) || "Tambah catatan atau pilihan" }}</span>
+            </button>
             <div class="kasir-quantity">
-              <button type="button" :aria-label="`Kurangi ${item.name}`" @click="changeQuantity(item.id, -1)">−</button>
+              <button type="button" :aria-label="`Kurangi ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
               <span>{{ item.quantity }}</span>
-              <button type="button" :aria-label="`Tambah ${item.name}`" @click="changeQuantity(item.id, 1)">+</button>
-              <button class="remove" type="button" :aria-label="`Hapus ${item.name}`" @click="removeFromCart(item.id)">×</button>
+              <button type="button" :aria-label="`Tambah ${item.name}`" @click="changeQuantity(item.cartItemId, 1)">+</button>
+              <button class="remove" type="button" :aria-label="`Hapus ${item.name}`" @click="removeFromCart(item.cartItemId)">×</button>
             </div>
           </article>
         </div>
+        <button
+          class="kasir-customer-trigger"
+          type="button"
+          :aria-label="customerName ? `Ubah pelanggan ${customerName}` : 'Tambah pelanggan'"
+          @click="openCustomerDialog"
+        >
+          {{ customerName ? `${customerName} · ${orderType}` : "+ Pelanggan" }}
+        </button>
         <div class="kasir-summary">
           <div class="kasir-summary-row"><span>Subtotal</span><span>{{ formatRupiah(subtotal) }}</span></div>
-          <div class="kasir-summary-row"><span>Pajak</span><span>{{ formatRupiah(0) }}</span></div>
-          <div class="kasir-summary-row total"><strong>Total</strong><strong>{{ formatRupiah(subtotal) }}</strong></div>
-          <button class="kasir-checkout" type="button" :disabled="!cart.length || checkingOut" @click="checkout">
+          <div v-for="charge in taxCharges" :key="`tax-${charge.id}`" class="kasir-summary-row">
+            <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
+            <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
+          </div>
+          <div v-for="charge in additionalFeeCharges" :key="`fee-${charge.id}`" class="kasir-summary-row">
+            <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
+            <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
+          </div>
+          <p v-if="chargesError" class="kasir-charge-error" role="alert">
+            {{ chargesError }}
+            <button class="kasir-charge-retry" type="button" :disabled="chargesLoading" @click="loadKasirCharges">
+              Coba lagi
+            </button>
+          </p>
+          <p v-else-if="chargesLoading" class="kasir-charge-loading">Memuat tarif...</p>
+          <div class="kasir-summary-row total">
+            <strong>Total</strong>
+            <strong>{{ formatRupiah(grandTotal) }}</strong>
+          </div>
+          <button
+            class="kasir-checkout"
+            type="button"
+            :disabled="!cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut"
+            @click="checkout"
+          >
             {{ checkingOut ? "Memproses..." : "Checkout" }}
           </button>
         </div>
       </aside>
     </div>
-
-    <section v-else-if="activeView === 'stock'" class="kasir-stock">
-      <div class="kasir-subheading">
-        <div>
-          <h2>Stok Menu</h2>
-          <p>Kelola stok tersedia dan jumlah terjual.</p>
-        </div>
-        <button class="kasir-refresh" type="button" :disabled="loadingProducts" @click="loadProducts">
-          {{ loadingProducts ? "Memuat..." : "Muat ulang" }}
-        </button>
-      </div>
-      <p v-if="loadingProducts" class="kasir-empty">Memuat data stok...</p>
-      <div v-else class="kasir-table-wrap">
-        <table class="kasir-table">
-          <thead><tr><th>No</th><th>Nama Menu</th><th>Stok Tersedia</th><th>Stok Terjual</th></tr></thead>
-          <tbody>
-            <tr v-for="(product, index) in products" :key="product.id">
-              <td>{{ index + 1 }}</td>
-              <td>{{ product.name }}</td>
-              <td>
-                <input
-                  v-model="stockDrafts[product.id]"
-                  type="number"
-                  min="0"
-                  step="1"
-                  :aria-label="`Stok tersedia ${product.name}`"
-                />
-              </td>
-              <td>{{ Number(product.stock_sold).toLocaleString("id-ID") }}</td>
-            </tr>
-            <tr v-if="!products.length && !loadingProducts">
-              <td colspan="4" class="kasir-empty">Belum ada data menu.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="kasir-save-row">
-        <span>{{ products.length }} menu</span>
-        <button
-          class="kasir-checkout"
-          type="button"
-          :disabled="savingStock || invalidStock || !changedStockProducts.length"
-          @click="saveStock"
-        >
-          {{ savingStock ? "Menyimpan..." : "Simpan perubahan" }}
-        </button>
-      </div>
-    </section>
 
     <section v-else class="kasir-orders">
       <div class="kasir-subheading">
@@ -498,31 +819,153 @@ onUnmounted(() => {
       <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
       <div v-else class="kasir-table-wrap">
         <table class="kasir-table">
-          <thead><tr><th>No. Pesanan</th><th>Jenis</th><th>Total</th><th>Waktu</th><th>Aksi</th></tr></thead>
+          <thead><tr><th>No. Pesanan</th><th>Pelanggan</th><th>Jenis</th><th>Total</th><th>Waktu</th><th>Aksi</th></tr></thead>
           <tbody>
             <tr v-for="order in orders" :key="order.id">
               <td>#{{ order.id }}</td>
+              <td>{{ order.customer_name || "—" }}</td>
               <td>{{ order.order_type }}</td>
               <td>{{ formatRupiah(order.total) }}</td>
               <td>{{ order.created_at ? new Date(order.created_at).toLocaleString("id-ID") : "—" }}</td>
               <td>
                 <button
-                  class="kasir-delete-order"
+                  class="kasir-order-detail"
                   type="button"
-                  :disabled="deletingOrderId !== null"
-                  @click="deleteOrder(order)"
+                  @click="selectedOrder = order"
                 >
-                  {{ deletingOrderId === order.id ? "Membatalkan..." : "Hapus" }}
+                  Detail Nota
                 </button>
               </td>
             </tr>
             <tr v-if="!orders.length && !loadingOrders">
-              <td colspan="5" class="kasir-empty">Belum ada transaksi.</td>
+              <td colspan="6" class="kasir-empty">Belum ada transaksi.</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
+
+    <OrderDetailsDialog :order="selectedOrder" @close="selectedOrder = null" />
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
+        <div
+          v-if="customerDialogStep"
+          class="kasir-customization-overlay"
+          @click.self="customerDialogStep = ''"
+        >
+          <section
+            class="kasir-customization-dialog"
+            role="dialog"
+            aria-modal="true"
+            :aria-labelledby="customerDialogStep === 'name' ? 'kasir-customer-name-title' : 'kasir-order-type-title'"
+          >
+            <template v-if="customerDialogStep === 'name'">
+              <h2 id="kasir-customer-name-title">Tambah Pelanggan</h2>
+              <p>Tulis nama pelanggan untuk transaksi ini.</p>
+              <label class="kasir-customization-note">
+                Nama pelanggan
+                <input
+                  v-model="customerNameDraft"
+                  type="text"
+                  maxlength="100"
+                  autocomplete="off"
+                  placeholder="Nama pelanggan"
+                  @keydown.enter.prevent="continueToOrderType"
+                />
+              </label>
+            </template>
+            <template v-else>
+              <h2 id="kasir-order-type-title">Jenis Pesanan</h2>
+              <p>Pesanan atas nama {{ customerNameDraft }}.</p>
+              <div class="kasir-customer-order-types" role="group" aria-label="Pilih jenis pesanan">
+                <button
+                  type="button"
+                  :class="{ active: draftOrderType === 'Dine In' }"
+                  :aria-pressed="draftOrderType === 'Dine In'"
+                  @click="draftOrderType = 'Dine In'; customerDialogError = ''"
+                >
+                  Dine In
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: draftOrderType === 'Take Away' }"
+                  :aria-pressed="draftOrderType === 'Take Away'"
+                  @click="draftOrderType = 'Take Away'; customerDialogError = ''"
+                >
+                  Take Away
+                </button>
+              </div>
+            </template>
+            <p v-if="customerDialogError" class="kasir-customization-error" role="alert">
+              {{ customerDialogError }}
+            </p>
+            <div class="kasir-customization-actions">
+              <template v-if="customerDialogStep === 'name'">
+                <button type="button" @click="customerDialogStep = ''">Batal</button>
+                <button class="kasir-checkout" type="button" @click="continueToOrderType">Lanjut</button>
+              </template>
+              <template v-else>
+                <button type="button" @click="customerDialogStep = 'name'">Kembali</button>
+                <button
+                  class="kasir-checkout"
+                  type="button"
+                  :disabled="!draftOrderType"
+                  @click="saveCustomerDetails"
+                >
+                  Lanjut transaksi
+                </button>
+              </template>
+            </div>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
+        <div
+          v-if="editingCartItem"
+          class="kasir-customization-overlay"
+          @click.self="editingCartItem = null"
+        >
+          <section
+            class="kasir-customization-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kasir-customization-title"
+          >
+            <h2 id="kasir-customization-title">Catatan {{ editingCartItem.name }}</h2>
+            <p>Pilih penyesuaian untuk menu ini.</p>
+            <label class="kasir-customization-option">
+              <input v-model="draftCustomizationOptions" type="checkbox" value="Less sweet" />
+              <span>Less sweet</span>
+            </label>
+            <label class="kasir-customization-option">
+              <input v-model="draftCustomizationOptions" type="checkbox" value="Less ice" />
+              <span>Less ice</span>
+            </label>
+            <label class="kasir-customization-option">
+              <input v-model="draftCustomizationOptions" type="checkbox" value="Strong" />
+              <span>Strong</span>
+            </label>
+            <label class="kasir-customization-note">
+              Catatan tambahan
+              <textarea
+                v-model="draftCustomizationNote"
+                maxlength="300"
+                rows="3"
+                placeholder="Contoh: es dipisah"
+              ></textarea>
+            </label>
+            <div class="kasir-customization-actions">
+              <button type="button" @click="editingCartItem = null">Batal</button>
+              <button class="kasir-checkout" type="button" @click="saveCartItemCustomization">Simpan</button>
+            </div>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
   </main>
 </template>
 
@@ -542,7 +985,7 @@ onUnmounted(() => {
   color: var(--kasir-ink);
 }
 
-.kasir-heading, .kasir-subheading, .kasir-menu-title, .kasir-save-row {
+.kasir-heading, .kasir-subheading, .kasir-menu-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -553,7 +996,9 @@ onUnmounted(() => {
 .kasir-heading h1 { margin: 3px 0 0; font-size: 25px; }
 .kasir-eyebrow { margin: 0; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
 .kasir-heading-actions { display: flex; align-items: center; gap: 10px; }
-.kasir-tabs, .kasir-categories, .kasir-order-type { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-payment-header-back { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; }
+.kasir-payment-header-back:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-tabs, .kasir-categories { display: flex; flex-wrap: wrap; gap: 8px; }
 .kasir-categories {
   width: 100%;
   flex-wrap: nowrap;
@@ -563,7 +1008,7 @@ onUnmounted(() => {
   scrollbar-width: thin;
 }
 .kasir-categories button { flex: 0 0 auto; white-space: nowrap; }
-.kasir-tabs button, .kasir-categories button, .kasir-order-type button, .kasir-refresh, .kasir-logout {
+.kasir-tabs button, .kasir-categories button, .kasir-refresh, .kasir-logout {
   min-height: 38px;
   padding: 8px 13px;
   border: 1px solid var(--kasir-border);
@@ -581,8 +1026,8 @@ onUnmounted(() => {
 .kasir-notice { margin: 12px 0; padding: 11px 13px; border-radius: 9px; font-size: 13px; }
 .kasir-notice.error { background: #fff0ef; color: #9f3430; }
 .kasir-notice.success { background: #eff6f4; color: #31574e; }
-.kasir-layout { display: grid; min-height: calc(100vh - 145px); grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: stretch; }
-.kasir-menu, .kasir-cart, .kasir-stock, .kasir-orders {
+.kasir-layout { display: grid; min-height: calc(100vh - 145px); grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: stretch; }
+.kasir-menu, .kasir-cart, .kasir-orders {
   min-width: 0;
   padding: 18px;
   border: 1px solid var(--kasir-border);
@@ -592,55 +1037,90 @@ onUnmounted(() => {
 .kasir-search { margin-bottom: 15px; }
 .kasir-search input { border-radius: 22px; }
 .kasir-categories { margin-bottom: 20px; }
-.kasir-subcategories { margin-top: -12px; }
-.kasir-subcategories button { min-height: 34px; padding: 6px 11px; font-size: 13px; }
+.kasir-subcategories { margin-top: -12px; flex-wrap: wrap; overflow: visible; }
+.kasir-subcategories button { min-height: 32px; padding: 5px 9px; font-size: 12px; }
 .kasir-menu-title { margin-bottom: 12px; }
 .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; }
 .kasir-refresh { min-height: 34px; padding: 6px 11px; }
 .kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 12px; }
-.kasir-product { display: flex; min-width: 0; flex-direction: column; padding: 11px; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; }
+.kasir-product { position: relative; isolation: isolate; display: flex; min-width: 0; min-height: 210px; aspect-ratio: 1; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; }
+.kasir-product::after { position: absolute; z-index: 1; inset: 32% 0 0; background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .8)); content: ""; pointer-events: none; }
 .kasir-product:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kasir-primary); background: #f7fbf9; }
 .kasir-product:focus-visible { outline: 3px solid var(--kasir-primary); outline-offset: 2px; }
 .kasir-product:disabled { cursor: not-allowed; opacity: .65; }
-.kasir-product-image { width: 100%; height: 100px; border-radius: 8px; object-fit: cover; background: var(--kasir-soft); }
-.kasir-product-placeholder { display: grid; place-items: center; font-size: 38px; }
-.kasir-product-info { display: grid; flex: 1; align-content: start; gap: 6px; padding: 10px 0; }
-.kasir-product-info h3 { margin: 0; font-size: 14px; }
-.kasir-product-info p, .kasir-product-info small, .kasir-subheading p { margin: 0; color: var(--kasir-muted); font-size: 12px; }
-.kasir-product-info strong { color: var(--kasir-primary-dark); font-size: 13px; }
+.kasir-product-image { position: absolute; z-index: 0; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; object-fit: cover; background: var(--kasir-soft); }
+.kasir-product-placeholder { display: grid; place-items: center; background: linear-gradient(145deg, #dcefe9, #f1e7db); font-size: 72px; }
+.kasir-product-info { position: relative; z-index: 2; display: grid; width: 100%; flex: 1; align-content: end; gap: 6px; padding: 14px; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); }
+.kasir-product-info h3 { margin: 0; color: #fff; font-size: 14px; }
+.kasir-product-info p, .kasir-product-info small { margin: 0; color: rgba(255, 255, 255, .9); font-size: 12px; }
+.kasir-subheading p { margin: 0; color: var(--kasir-muted); font-size: 12px; }
+.kasir-product-info strong { color: #fff; font-size: 13px; }
 .kasir-checkout { min-height: 40px; padding: 9px 13px; border: 0; border-radius: 22px; background: var(--kasir-primary); color: #fff; font-weight: 700; }
 .kasir-checkout:hover:not(:disabled) { background: var(--kasir-primary-dark); }
 .kasir-checkout:disabled { cursor: not-allowed; opacity: .55; }
-.kasir-delete-order { min-height: 32px; padding: 6px 11px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font-weight: 700; }
-.kasir-delete-order:hover:not(:disabled) { background: #f7e5e5; }
-.kasir-delete-order:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-order-detail { min-height: 32px; padding: 6px 11px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #f3f8f6; color: var(--kasir-primary-dark); font-weight: 700; white-space: nowrap; }
+.kasir-order-detail:hover { background: #d7eee6; }
 .kasir-cart { display: flex; flex-direction: column; }
 .kasir-cart h2 { margin-bottom: 16px; }
-.kasir-order-type { margin-bottom: 15px; }
-.kasir-order-type button { flex: 1; padding-inline: 5px; font-size: 12px; }
 .kasir-cart-items { flex: 1; min-height: 100px; }
 .kasir-empty { padding: 22px 8px; color: #9a9088; text-align: center; font-size: 13px; }
 .kasir-cart-item { display: grid; gap: 9px; margin-bottom: 10px; padding: 11px; border-radius: 9px; background: #f3f8f6; }
-.kasir-cart-item > div:first-child { display: grid; gap: 4px; }
-.kasir-cart-item strong { font-size: 13px; }
-.kasir-cart-item small { color: var(--kasir-primary-dark); }
+.kasir-cart-item-customize { display: grid; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; }
+.kasir-cart-item-customize strong { font-size: 13px; }
+.kasir-cart-item-customize small { color: var(--kasir-primary-dark); }
+.kasir-cart-item-customize span { color: var(--kasir-muted); font-size: 11px; }
+.kasir-customer-trigger { width: 100%; min-height: 40px; margin: 0 0 12px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.kasir-customer-trigger:hover { background: #d7eee6; }
 .kasir-quantity { display: flex; align-items: center; gap: 8px; }
 .kasir-quantity button { width: 27px; height: 27px; border: 0; border-radius: 6px; background: var(--kasir-soft); color: var(--kasir-primary-dark); }
 .kasir-quantity button.remove { margin-left: auto; background: #f1dede; color: #a33; }
-.kasir-summary { margin-top: 15px; padding: 14px; border-radius: 11px; background: #f3f8f6; }
+.kasir-summary { max-height: 55%; margin-top: 15px; overflow-y: auto; padding: 14px; border-radius: 11px; background: #f3f8f6; }
 .kasir-summary-row { display: flex; justify-content: space-between; margin-bottom: 12px; color: #75675e; font-size: 13px; }
+.kasir-summary-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.kasir-summary-row > span:last-child { flex: 0 0 auto; white-space: nowrap; }
 .kasir-summary-row.total { margin: 0 0 15px; padding-top: 13px; border-top: 1px solid var(--kasir-border); color: var(--kasir-ink); font-size: 15px; }
 .kasir-summary .kasir-checkout { width: 100%; }
+.kasir-charge-error, .kasir-charge-loading { margin: 0 0 10px; font-size: 11px; }
+.kasir-charge-error { color: #9f3430; }
+.kasir-charge-retry { margin-left: 4px; padding: 2px 6px; border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit; font: inherit; font-weight: 700; }
+.kasir-charge-loading { color: var(--kasir-muted); }
 .kasir-subheading { margin-bottom: 18px; }
 .kasir-subheading p { margin-top: 5px; }
 .kasir-table-wrap { overflow-x: auto; border: 1px solid var(--kasir-border); border-radius: 10px; }
 .kasir-table { width: 100%; border-collapse: collapse; background: white; }
 .kasir-table th, .kasir-table td { padding: 12px; border-bottom: 1px solid var(--kasir-border); text-align: left; }
 .kasir-table th { background: #f3f8f6; font-size: 12px; }
-.kasir-table td input { max-width: 140px; min-height: 36px; }
-.kasir-save-row { margin-top: 14px; color: var(--kasir-muted); font-size: 13px; }
-.kasir-save-row .kasir-checkout { border-radius: 10px; }
+.kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); }
+.kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
+.kasir-popup-enter-active, .kasir-popup-leave-active { transition: opacity .18s ease; }
+.kasir-popup-enter-active .kasir-customization-dialog, .kasir-popup-leave-active .kasir-customization-dialog { transition: opacity .18s ease, transform .18s cubic-bezier(.2, .8, .2, 1); }
+.kasir-popup-enter-from, .kasir-popup-leave-to { opacity: 0; }
+.kasir-popup-enter-from .kasir-customization-dialog, .kasir-popup-leave-to .kasir-customization-dialog { opacity: 0; transform: translateY(12px) scale(.96); }
+.kasir-customization-dialog h2, .kasir-customization-dialog p { margin: 0; }
+.kasir-customization-dialog h2 { font-size: 18px; }
+.kasir-customization-dialog p { color: var(--kasir-muted); font-size: 13px; }
+.kasir-customization-option { display: flex; min-height: 42px; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--kasir-border); border-radius: 9px; }
+.kasir-customization-option input { width: 18px; height: 18px; accent-color: var(--kasir-primary); }
+.kasir-customization-note { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
+.kasir-customization-note input { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; font-weight: 400; }
+.kasir-customization-note textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; }
+.kasir-customer-order-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.kasir-customer-order-types button { min-height: 42px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; }
+.kasir-customer-order-types button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; }
+.kasir-customization-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.kasir-customization-actions button { min-height: 38px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; }
+.kasir-customization-actions button:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-customization-actions .kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .kasir-popup-enter-active,
+  .kasir-popup-leave-active,
+  .kasir-popup-enter-active .kasir-customization-dialog,
+  .kasir-popup-leave-active .kasir-customization-dialog {
+    transition-duration: .01ms;
+  }
+}
 
 @media (max-width: 900px) {
   .kasir-layout { grid-template-columns: minmax(0, 1fr); }
@@ -657,10 +1137,23 @@ onUnmounted(() => {
     overflow: hidden;
   }
 
+  .kasir-page.kasir-payment-view {
+    display: flex;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .kasir-page.kasir-payment-view .kasir-payment-layout {
+    flex: 1 1 auto;
+  }
+
   .kasir-page.kasir-menu-view .kasir-layout {
     flex: 1 1 auto;
     min-height: 0;
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) 340px;
   }
 
   .kasir-page.kasir-menu-view .kasir-menu {
@@ -701,7 +1194,7 @@ onUnmounted(() => {
   }
 
   .kasir-page.kasir-menu-view .kasir-layout {
-    grid-template-columns: minmax(0, 1fr) 210px;
+    grid-template-columns: minmax(0, 1fr) 250px;
     gap: 8px;
   }
 
@@ -711,8 +1204,16 @@ onUnmounted(() => {
   }
 
   .kasir-page.kasir-menu-view .kasir-products {
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+    gap: 7px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product {
+    min-height: 200px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product-info {
+    padding: 10px;
   }
 }
 
@@ -722,7 +1223,7 @@ onUnmounted(() => {
   .kasir-tabs { width: 100%; }
   .kasir-tabs button { flex: 1; }
   .kasir-logout { align-self: flex-end; }
-  .kasir-menu, .kasir-cart, .kasir-stock, .kasir-orders { padding: 13px; }
+  .kasir-menu, .kasir-cart, .kasir-orders { padding: 13px; }
   .kasir-products { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

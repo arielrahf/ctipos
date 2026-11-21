@@ -1,0 +1,342 @@
+<script setup>
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { supabase } from "../supabase";
+
+const props = defineProps({
+  chargeType: { type: String, required: true },
+  pageTitle: { type: String, required: true }
+});
+
+const charges = ref([]);
+const drafts = ref({});
+const newCharge = ref({ title: "", percentage: "" });
+const loading = ref(false);
+const saving = ref(false);
+const deletingId = ref(null);
+const errorMessage = ref("");
+const statusMessage = ref("");
+
+function describeError(error) {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const details = [error.message, error.details, error.hint]
+      .filter(value => typeof value === "string" && value);
+    if (error.code) details.push(`Kode: ${error.code}`);
+    return details.join(" — ") || JSON.stringify(error);
+  }
+  return String(error);
+}
+
+function validateCharge(titleValue, percentageValue) {
+  const title = String(titleValue || "").trim();
+  const rawPercentage = String(percentageValue ?? "").trim();
+  if (!rawPercentage) {
+    return { error: "Persentase wajib diisi." };
+  }
+  const percentage = Number(percentageValue);
+  if (!title || title.length > 80) {
+    return { error: "Judul wajib diisi dan maksimal 80 karakter." };
+  }
+  if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) {
+    return { error: "Persentase harus berupa angka antara 0 dan 100." };
+  }
+  return { title, percentage };
+}
+
+async function loadCharges() {
+  if (!supabase) {
+    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    return;
+  }
+
+  loading.value = true;
+  errorMessage.value = "";
+  try {
+    const { data, error } = await supabase
+      .from("kasir_charges")
+      .select("id, charge_type, title, percentage, is_active, sort_order")
+      .eq("charge_type", props.chargeType)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    charges.value = data || [];
+    drafts.value = Object.fromEntries(charges.value.map(charge => [
+      String(charge.id),
+      {
+        title: charge.title,
+        percentage: String(charge.percentage),
+        is_active: Boolean(charge.is_active)
+      }
+    ]));
+  } catch (error) {
+    console.error(`Gagal memuat pengaturan ${props.pageTitle}:`, error);
+    errorMessage.value = `${props.pageTitle} gagal dimuat: ${describeError(error)}`;
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function addCharge() {
+  if (saving.value) return;
+  const validated = validateCharge(newCharge.value.title, newCharge.value.percentage);
+  if (validated.error) {
+    errorMessage.value = validated.error;
+    return;
+  }
+
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const nextSortOrder = charges.value.reduce(
+      (maximum, charge) => Math.max(maximum, Number(charge.sort_order) || 0),
+      -1
+    ) + 1;
+    const { error } = await supabase
+      .from("kasir_charges")
+      .insert({
+        charge_type: props.chargeType,
+        title: validated.title,
+        percentage: validated.percentage,
+        is_active: true,
+        sort_order: nextSortOrder
+      });
+    if (error) throw error;
+    newCharge.value = { title: "", percentage: "" };
+    statusMessage.value = `${props.pageTitle} "${validated.title}" berhasil ditambahkan.`;
+    await loadCharges();
+  } catch (error) {
+    console.error(`Gagal menambahkan ${props.pageTitle}:`, error);
+    errorMessage.value = `${props.pageTitle} gagal ditambahkan: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function saveCharge(charge) {
+  if (saving.value) return;
+  const draft = drafts.value[String(charge.id)];
+  if (!draft) return;
+  const validated = validateCharge(draft.title, draft.percentage);
+  if (validated.error) {
+    errorMessage.value = validated.error;
+    return;
+  }
+
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const { error } = await supabase
+      .from("kasir_charges")
+      .update({
+        title: validated.title,
+        percentage: validated.percentage,
+        is_active: Boolean(draft.is_active)
+      })
+      .eq("id", charge.id)
+      .eq("charge_type", props.chargeType);
+    if (error) throw error;
+    statusMessage.value = `${props.pageTitle} "${validated.title}" berhasil diperbarui.`;
+    await loadCharges();
+  } catch (error) {
+    console.error(`Gagal memperbarui ${props.pageTitle}:`, error);
+    errorMessage.value = `${props.pageTitle} gagal diperbarui: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function deleteCharge(charge) {
+  if (saving.value) return;
+  if (!window.confirm(`Hapus ${props.pageTitle} "${charge.title}"?`)) return;
+
+  saving.value = true;
+  deletingId.value = charge.id;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const { error } = await supabase
+      .from("kasir_charges")
+      .delete()
+      .eq("id", charge.id)
+      .eq("charge_type", props.chargeType);
+    if (error) throw error;
+    statusMessage.value = `${props.pageTitle} "${charge.title}" berhasil dihapus.`;
+    await loadCharges();
+  } catch (error) {
+    console.error(`Gagal menghapus ${props.pageTitle}:`, error);
+    errorMessage.value = `${props.pageTitle} gagal dihapus: ${describeError(error)}`;
+  } finally {
+    deletingId.value = null;
+    saving.value = false;
+  }
+}
+
+function onSharedDataUpdated(event) {
+  if (event.detail?.table === "kasir_charges") void loadCharges();
+}
+
+watch(() => props.chargeType, () => {
+  newCharge.value = { title: "", percentage: "" };
+  statusMessage.value = "";
+  void loadCharges();
+});
+
+onMounted(() => {
+  window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  void loadCharges();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+});
+</script>
+
+<template>
+  <section class="page-section charges-page">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">PENGATURAN KASIR</p>
+        <h1>{{ pageTitle }}</h1>
+        <p class="muted">
+          Tambahkan beberapa tarif. Setiap persentase dihitung dari subtotal menu dan tarif nonaktif tidak diterapkan.
+        </p>
+      </div>
+      <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadCharges">
+        {{ loading ? "Memuat..." : "Muat ulang" }}
+      </button>
+    </div>
+
+    <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
+
+    <section class="card charge-create-card">
+      <h2>Tambah {{ pageTitle }}</h2>
+      <form class="charge-create-form" @submit.prevent="addCharge">
+        <label>
+          Judul
+          <input
+            v-model="newCharge.title"
+            maxlength="80"
+            placeholder="Contoh: Pajak Restoran"
+            :disabled="saving"
+            required
+          />
+        </label>
+        <label>
+          Persentase (%)
+          <input
+            v-model="newCharge.percentage"
+            type="number"
+            min="0"
+            max="100"
+            step="0.01"
+            placeholder="Contoh: 10"
+            :disabled="saving"
+            required
+          />
+        </label>
+        <button class="primary-button" type="submit" :disabled="saving">
+          {{ saving ? "Menyimpan..." : `Tambah ${pageTitle}` }}
+        </button>
+      </form>
+    </section>
+
+    <section class="card charge-list-card">
+      <div class="charge-list-heading">
+        <h2>Daftar {{ pageTitle }}</h2>
+        <span>{{ charges.length }} tarif</span>
+      </div>
+      <p v-if="loading && !charges.length" class="muted">Memuat daftar tarif...</p>
+      <p v-else-if="!charges.length" class="muted">Belum ada tarif {{ pageTitle }}.</p>
+      <div v-else class="charge-list">
+        <article v-for="charge in charges" :key="charge.id" class="charge-entry">
+          <div class="charge-fields">
+            <label>
+              Judul
+              <input v-model="drafts[String(charge.id)].title" maxlength="80" :disabled="saving" />
+            </label>
+            <label>
+              Persentase (%)
+              <input
+                v-model="drafts[String(charge.id)].percentage"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                :disabled="saving"
+              />
+            </label>
+            <label class="charge-active">
+              <input v-model="drafts[String(charge.id)].is_active" type="checkbox" :disabled="saving" />
+              Aktif di Kasir
+            </label>
+          </div>
+          <div class="charge-actions">
+            <button class="primary-button" type="button" :disabled="saving" @click="saveCharge(charge)">
+              {{ saving ? "Menyimpan..." : "Simpan" }}
+            </button>
+            <button
+              class="charge-delete-button"
+              type="button"
+              :disabled="saving"
+              @click="deleteCharge(charge)"
+            >
+              {{ deletingId === charge.id ? "Menghapus..." : "Hapus" }}
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.charge-create-card, .charge-list-card { margin-bottom: 14px; }
+.charge-create-card h2, .charge-list-heading h2 { margin: 0; font-size: 17px; }
+.charge-create-form, .charge-fields {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(140px, .55fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.charge-create-form { margin-top: 14px; }
+.charge-create-form label, .charge-fields label {
+  display: grid;
+  gap: 6px;
+  color: #53656c;
+  font-size: 12px;
+  font-weight: 650;
+}
+.charge-create-form button, .charge-actions button { min-height: 42px; }
+.charge-list-heading, .charge-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.charge-list-heading { margin-bottom: 12px; }
+.charge-list-heading span { color: #6b7b82; font-size: 12px; }
+.charge-entry { flex-wrap: wrap; padding: 14px 0; border-top: 1px solid #edf1f0; }
+.charge-fields { flex: 1 1 450px; }
+.charge-active { grid-template-columns: auto 1fr !important; align-items: center; min-height: 42px; }
+.charge-active input { width: 18px; height: 18px; accent-color: #16735f; }
+.charge-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.charge-delete-button {
+  min-height: 40px;
+  padding: 9px 13px;
+  border: 1px solid #f1c7c4;
+  border-radius: 10px;
+  background: #fff;
+  color: #a43535;
+  font-weight: 700;
+}
+@media (max-width: 720px) {
+  .charge-create-form, .charge-fields { grid-template-columns: 1fr; }
+  .charge-create-form > button { width: 100%; }
+  .charge-actions { width: 100%; }
+  .charge-actions button { flex: 1; }
+}
+</style>

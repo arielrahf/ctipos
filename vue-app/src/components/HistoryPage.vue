@@ -6,6 +6,7 @@ import {
   inventoryExportColumnDescriptors,
   normalizeInventoryColumnLayout
 } from "../domain/inventory.js";
+import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -21,6 +22,14 @@ const emit = defineEmits(["area-change"]);
 const records = ref([]);
 const pending = ref(false);
 const loadError = ref("");
+const cashierOrders = ref([]);
+const cashierOrdersPending = ref(false);
+const cashierOrdersError = ref("");
+const cashierOrderMessage = ref("");
+const selectedCashierOrder = ref(null);
+const deletingCashierOrder = ref(null);
+const cashierOrderDeletePending = ref(false);
+const cashierOrderDeleteError = ref("");
 const pageIndex = ref(0);
 const expandedDates = ref(new Set());
 const deletingDate = ref("");
@@ -64,6 +73,7 @@ const showLegacyDaily = computed(() =>
 );
 const canDelete = computed(() => props.role === "admin" || props.isTester);
 const canExport = computed(() => props.role === "admin" || props.isTester);
+const canViewCashierHistory = computed(() => props.role === "admin");
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
 
 const detailColumns = computed(() => {
@@ -150,6 +160,14 @@ function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("id-ID");
+}
+
+function formatRupiah(value) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0
+  }).format(Number(value) || 0);
 }
 
 function valueForCell(item, column, shift) {
@@ -276,6 +294,27 @@ async function loadHistory() {
     }
   } finally {
     if (request === requestVersion.value) pending.value = false;
+  }
+}
+
+async function loadCashierOrders() {
+  if (!canViewCashierHistory.value) return;
+  cashierOrdersPending.value = true;
+  cashierOrdersError.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const { data, error } = await supabase
+      .from("orders")
+      .select("id, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .order("id", { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    cashierOrders.value = data || [];
+  } catch (error) {
+    console.error("Gagal memuat History Kasir di Admin:", error);
+    cashierOrdersError.value = `History Kasir gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    cashierOrdersPending.value = false;
   }
 }
 
@@ -690,6 +729,9 @@ async function exportCurrentWeek() {
 
 function onSharedDataUpdated(event) {
   const table = event.detail?.table;
+  if (canViewCashierHistory.value && table === "orders") {
+    void loadCashierOrders();
+  }
   if (
     (!props.isTester && ["inventory_sessions", "inventory_daily_movements"].includes(table)) ||
     ["inventory_catalog_items", "inventory_area_columns"].includes(table)
@@ -713,6 +755,42 @@ function startDelete(day) {
   if (!canDelete.value || pending.value) return;
   deleteError.value = "";
   deletingDate.value = day.date;
+}
+
+function startDeleteCashierOrder(order) {
+  if (!canViewCashierHistory.value || cashierOrderDeletePending.value) return;
+  cashierOrderDeleteError.value = "";
+  deletingCashierOrder.value = order;
+}
+
+function cancelDeleteCashierOrder() {
+  if (cashierOrderDeletePending.value) return;
+  deletingCashierOrder.value = null;
+  cashierOrderDeleteError.value = "";
+}
+
+async function confirmDeleteCashierOrder() {
+  const order = deletingCashierOrder.value;
+  if (!order || !canViewCashierHistory.value || cashierOrderDeletePending.value) return;
+  cashierOrderDeleteError.value = "";
+  cashierOrderDeletePending.value = true;
+
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const { error } = await supabase.rpc("delete_kasir_order", {
+      p_order_id: order.id
+    });
+    if (error) throw error;
+    if (selectedCashierOrder.value?.id === order.id) selectedCashierOrder.value = null;
+    deletingCashierOrder.value = null;
+    cashierOrderMessage.value = `Pesanan #${order.id} dihapus dan stok bahan dikembalikan.`;
+    await loadCashierOrders();
+  } catch (error) {
+    console.error("Gagal menghapus pesanan Kasir dari Admin:", error);
+    cashierOrderDeleteError.value = `Gagal menghapus pesanan: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    cashierOrderDeletePending.value = false;
+  }
 }
 
 function cancelDelete() {
@@ -775,6 +853,7 @@ watch([area, currentWeek], () => {
 onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   void loadHistory();
+  void loadCashierOrders();
 });
 
 onUnmounted(() => {
@@ -948,6 +1027,77 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <section v-if="canViewCashierHistory" class="cashier-history-section">
+      <header class="cashier-history-heading">
+        <div>
+          <p class="eyebrow">RIWAYAT TRANSAKSI POS</p>
+          <h2>History Kasir</h2>
+          <p class="intro">Transaksi terbaru beserta detail nota.</p>
+        </div>
+        <button
+          type="button"
+          class="secondary"
+          :disabled="cashierOrdersPending"
+          @click="loadCashierOrders"
+        >
+          {{ cashierOrdersPending ? "Memuat..." : "Muat ulang" }}
+        </button>
+      </header>
+
+      <div v-if="cashierOrdersError" class="notice error" role="alert">
+        <span>{{ cashierOrdersError }}</span>
+        <button type="button" class="secondary" @click="loadCashierOrders">Coba lagi</button>
+      </div>
+      <p v-if="cashierOrderMessage" class="notice success" role="status">
+        {{ cashierOrderMessage }}
+      </p>
+      <div v-if="cashierOrdersPending && !cashierOrders.length" class="panel state-message" role="status">
+        Memuat History Kasir…
+      </div>
+      <div v-else-if="!cashierOrdersPending && !cashierOrdersError && !cashierOrders.length" class="panel state-message">
+        Belum ada transaksi Kasir.
+      </div>
+      <div v-else-if="cashierOrders.length" class="panel table-scroll">
+        <table class="history-table cashier-orders-table">
+          <thead>
+            <tr>
+              <th>No. Pesanan</th>
+              <th>Pelanggan</th>
+              <th>Jenis</th>
+              <th>Total</th>
+              <th>Waktu</th>
+              <th>Nota</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="order in cashierOrders" :key="order.id">
+              <td>#{{ order.id }}</td>
+              <td>{{ order.customer_name || "—" }}</td>
+              <td>{{ order.order_type || "—" }}</td>
+              <td>{{ formatRupiah(order.total) }}</td>
+              <td>{{ formatTimestamp(order.created_at) }}</td>
+              <td>
+                <button type="button" class="order-detail-button" @click="selectedCashierOrder = order">
+                  Detail Nota
+                </button>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  class="delete-button"
+                  :disabled="cashierOrderDeletePending"
+                  @click="startDeleteCashierOrder(order)"
+                >
+                  Hapus
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <div v-if="deletingDate" class="confirmation-backdrop" role="presentation">
       <section
         class="confirmation-dialog"
@@ -975,6 +1125,39 @@ onUnmounted(() => {
         </div>
       </section>
     </div>
+
+    <div v-if="deletingCashierOrder" class="confirmation-backdrop" role="presentation">
+      <section
+        class="confirmation-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-cashier-order-title"
+        aria-describedby="delete-cashier-order-description"
+      >
+        <h2 id="delete-cashier-order-title">Hapus Pesanan Kasir?</h2>
+        <p id="delete-cashier-order-description">
+          Pesanan #{{ deletingCashierOrder.id }} akan dihapus permanen dan Out bahan resepnya dikembalikan.
+        </p>
+        <p v-if="cashierOrderDeleteError" class="notice error" role="alert">
+          {{ cashierOrderDeleteError }}
+        </p>
+        <div class="dialog-actions">
+          <button type="button" class="secondary" :disabled="cashierOrderDeletePending" @click="cancelDeleteCashierOrder">
+            Batal
+          </button>
+          <button
+            type="button"
+            class="delete-button"
+            :disabled="cashierOrderDeletePending"
+            @click="confirmDeleteCashierOrder"
+          >
+            {{ cashierOrderDeletePending ? "Menghapus…" : "Hapus permanen" }}
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <OrderDetailsDialog :order="selectedCashierOrder" @close="selectedCashierOrder = null" />
   </section>
 </template>
 
@@ -987,6 +1170,7 @@ onUnmounted(() => {
 
 .page-heading,
 .heading-actions,
+.cashier-history-heading,
 .week-toolbar,
 .pagination,
 .dialog-actions {
@@ -999,6 +1183,19 @@ onUnmounted(() => {
 .page-heading h1 {
   margin: 0.15rem 0 0.35rem;
   font-size: clamp(1.6rem, 3vw, 2rem);
+}
+
+.cashier-history-section {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.cashier-history-heading {
+  flex-wrap: wrap;
+}
+
+.cashier-history-heading h2 {
+  margin: 0.15rem 0 0.35rem;
 }
 
 .eyebrow {
@@ -1127,6 +1324,10 @@ onUnmounted(() => {
   min-width: 720px;
 }
 
+.cashier-orders-table {
+  min-width: 800px;
+}
+
 .history-table th,
 .history-table td,
 .items-table th,
@@ -1154,6 +1355,10 @@ onUnmounted(() => {
   width: 2.3rem;
   padding: 0.25rem !important;
   color: #356c52 !important;
+}
+
+.order-detail-button {
+  white-space: nowrap;
 }
 
 .delete-button {
@@ -1242,6 +1447,7 @@ onUnmounted(() => {
 
 @media (max-width: 700px) {
   .page-heading,
+  .cashier-history-heading,
   .week-toolbar {
     align-items: stretch;
     flex-direction: column;

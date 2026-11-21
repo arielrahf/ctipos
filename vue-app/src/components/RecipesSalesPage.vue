@@ -32,6 +32,10 @@ const RECIPE_SALES_KEY = "diw_v02_testing_recipe_sales";
 const RECIPE_OVERRIDES_KEY = "diw_v02_testing_recipe_overrides";
 const CUSTOM_RECIPES_KEY = "diw_v02_testing_custom_recipes";
 const TESTING_INVENTORY_KEY = "diw_v02_testing";
+const MAX_KASIR_PRICE = 9999999999.99;
+const MAX_KASIR_MENU_STOCK = 2147483647;
+const MAX_KASIR_MENU_IMAGE_SIZE = 5 * 1024 * 1024;
+const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const RECIPE_AREA_LABELS = { waiter: "Waiter", barista: "Barista", kitchen: "Kitchen" };
 const RECIPE_ALIASES = {
   "air mineral": "AIR MINERAL",
@@ -70,6 +74,8 @@ const duplicateSharedRecipes = ref([]);
 const archivedSharedRecipeIds = ref(new Set());
 const kasirProducts = ref([]);
 const kasirPriceDrafts = ref({});
+const kasirStockDrafts = ref({});
+const refreshKasirProductsAfterApply = ref(false);
 const menuCategories = ref([]);
 const isAddingSubcategory = ref(false);
 const subcategoryDraft = ref("");
@@ -144,6 +150,11 @@ const visibleRecipes = computed(() => {
     (!query || recipeKey(recipe.name).includes(query))
   );
 });
+const changedKasirProducts = computed(() =>
+  kasirProducts.value.filter(product =>
+    String(kasirPriceDrafts.value[String(product.id)] ?? "") !== String(product.price)
+  )
+);
 const currentSales = computed(() => recipeSalesByDate.value[recipeDate.value] || {});
 const recipeUsage = computed(() => calculateRecipeUsage(currentSales.value));
 const recipeTotals = computed(() =>
@@ -201,6 +212,10 @@ function isAdmin() {
   return String(props.role || "").trim().toLowerCase() === "admin";
 }
 
+function canManageBaristaAvailability() {
+  return isBarista() || (isAdmin() && sharedRecipeArea.value === "barista");
+}
+
 function isSharedRecipeUser() {
   return isAdmin() || isBarista() || isKitchen();
 }
@@ -217,8 +232,8 @@ function setStatus(message, type = "notice") {
   emit("status", { message, type });
 }
 
-function reportError(error, prefix = "") {
-  const errorMessage = error instanceof Error
+function describeError(error) {
+  return error instanceof Error
     ? error.message
     : typeof error === "string"
       ? error
@@ -231,7 +246,10 @@ function reportError(error, prefix = "") {
           ].filter(value => typeof value === "string" && value).join(" — ") ||
           JSON.stringify(error)
         : String(error);
-  const message = `${prefix}${errorMessage}`;
+}
+
+function reportError(error, prefix = "") {
+  const message = `${prefix}${describeError(error)}`;
   setStatus(message, "error");
   emit("error", message);
 }
@@ -348,18 +366,30 @@ async function loadMenuCategories() {
 }
 
 async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
-  if (!isAdmin()) return;
+  if (!isAdmin() && !isBarista()) return;
   const { data, error } = await supabase
     .from("products")
-    .select("id, name, price, recipe_area")
+    .select("id, name, price, recipe_area, image_url, is_sold_out, menu_stock_limit, menu_stock_remaining")
     .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
   if (recipeArea !== sharedRecipeArea.value) return;
-  kasirProducts.value = data || [];
-  kasirPriceDrafts.value = Object.fromEntries(
-    kasirProducts.value.map(product => [String(product.id), String(product.price)])
+  const previousProducts = new Map(
+    kasirProducts.value.map(product => [String(product.id), product])
   );
+  const nextProducts = data || [];
+  const nextStockDrafts = {};
+  kasirPriceDrafts.value = Object.fromEntries(nextProducts.map(product => {
+    const id = String(product.id);
+    const previousProduct = previousProducts.get(id);
+    const previousDraft = kasirPriceDrafts.value[id];
+    nextStockDrafts[id] = kasirStockDrafts.value[id] ?? "";
+    const hasUnsavedChange = previousProduct &&
+      String(previousDraft ?? "") !== String(previousProduct.price);
+    return [id, hasUnsavedChange ? previousDraft : String(product.price)];
+  }));
+  kasirStockDrafts.value = nextStockDrafts;
+  kasirProducts.value = nextProducts;
 }
 
 function kasirProductForRecipe(recipe) {
@@ -367,6 +397,13 @@ function kasirProductForRecipe(recipe) {
   return kasirProducts.value.find(product =>
     product.recipe_area === sharedRecipeArea.value && recipeKey(product.name) === name
   ) || null;
+}
+
+function getKasirProductImageUrl(imagePath) {
+  const reference = String(imagePath || "").trim();
+  if (!reference) return "";
+  if (/^https?:\/\//i.test(reference)) return reference;
+  return supabase?.storage.from(KASIR_MENU_IMAGE_BUCKET).getPublicUrl(reference).data.publicUrl || "";
 }
 
 async function loadSharedRecipes() {
@@ -436,8 +473,11 @@ async function loadSharedRecipes() {
     await syncKasirMenuProducts(sharedRecipes.value, recipeArea);
     if (recipeArea !== sharedRecipeArea.value) return;
     await loadMenuCategories();
+  }
+  if (isAdmin() || isBarista()) {
     await loadKasirProducts(recipeArea);
   }
+  if (recipeArea !== sharedRecipeArea.value) return;
   if (recipeArea === "kitchen" && !sharedRecipes.value.length) {
     setStatus("Belum ada resep Kitchen. Resep akan muncul setelah Admin menambahkannya.", "notice");
     return;
@@ -1051,11 +1091,196 @@ async function archiveSharedRecipe(recipe) {
   }
 }
 
+function parseKasirPriceDraft(product) {
+  const rawPrice = String(kasirPriceDrafts.value[String(product.id)] ?? "").trim();
+  const price = rawPrice ? Number(rawPrice) : Number.NaN;
+  return Number.isFinite(price) && price >= 0 && price <= MAX_KASIR_PRICE
+    ? price
+    : null;
+}
+
+function parseKasirMenuStockDraft(product) {
+  const rawStock = String(kasirStockDrafts.value[String(product.id)] ?? "").trim();
+  if (!rawStock) return 0;
+  const stock = Number(rawStock);
+  return Number.isSafeInteger(stock) && stock >= 0 && stock <= MAX_KASIR_MENU_STOCK
+    ? stock
+    : null;
+}
+
+function refreshKasirProductsIfNeeded() {
+  if (!refreshKasirProductsAfterApply.value) return;
+  refreshKasirProductsAfterApply.value = false;
+  void loadKasirProducts().catch(error =>
+    reportError(error, "Gagal memuat ulang harga Kasir: ")
+  );
+}
+
+async function saveBaristaMenuStock(recipe) {
+  const product = kasirProductForRecipe(recipe);
+  if (!canManageBaristaAvailability() || !product || applying.value || !supabase) return;
+  const stock = parseKasirMenuStockDraft(product);
+  if (stock === null) {
+    reportError(`Stok ${recipe.name} harus berupa bilangan bulat antara 0 dan ${MAX_KASIR_MENU_STOCK}.`);
+    return;
+  }
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_barista_menu_availability", {
+      p_product_id: product.id,
+      p_action: "set_stock",
+      p_stock: stock
+    });
+    if (error) throw error;
+    product.menu_stock_limit = stock;
+    product.menu_stock_remaining = stock;
+    kasirStockDrafts.value[String(product.id)] = "";
+    setStatus(
+      stock === 0
+        ? `Stok ${recipe.name} diatur unlimited.`
+        : `Stok ${recipe.name} diatur menjadi ${stock}.`,
+      "good"
+    );
+  } catch (error) {
+    reportError(error, `Gagal mengatur stok ${recipe.name}: `);
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
+}
+
+async function setBaristaMenuSoldOut(recipe, soldOut) {
+  const product = kasirProductForRecipe(recipe);
+  if (!canManageBaristaAvailability() || !product || applying.value || !supabase) return;
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_barista_menu_availability", {
+      p_product_id: product.id,
+      p_action: soldOut ? "sold_out" : "cancel_sold_out"
+    });
+    if (error) throw error;
+    product.is_sold_out = soldOut;
+    if (!soldOut) {
+      product.menu_stock_limit = 0;
+      product.menu_stock_remaining = 0;
+      kasirStockDrafts.value[String(product.id)] = "";
+    }
+    setStatus(
+      soldOut
+        ? `${recipe.name} ditandai Sold Out di Kasir.`
+        : `${recipe.name} tersedia kembali dengan stok unlimited.`,
+      "good"
+    );
+  } catch (error) {
+    reportError(
+      error,
+      soldOut
+        ? `Gagal menandai ${recipe.name} Sold Out: `
+        : `Gagal membatalkan Sold Out ${recipe.name}: `
+    );
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
+}
+
+async function uploadBaristaMenuImage(recipe, event) {
+  const input = event.target;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+
+  const extensionByType = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp"
+  };
+  const extension = extensionByType[file.type];
+  if (!extension) {
+    reportError("Format gambar harus JPG, PNG, atau WebP.");
+    return;
+  }
+  if (file.size <= 0 || file.size > MAX_KASIR_MENU_IMAGE_SIZE) {
+    reportError("Ukuran gambar harus lebih dari 0 dan maksimal 5 MB.");
+    return;
+  }
+
+  const product = kasirProductForRecipe(recipe);
+  if (!isAdmin() || sharedRecipeArea.value !== "barista" || !product || applying.value || !supabase) return;
+
+  const imagePath = `barista/${product.id}/${crypto.randomUUID()}.${extension}`;
+  const previousImagePath = String(product.image_url || "");
+  let uploaded = false;
+  applying.value = true;
+  try {
+    const storage = supabase.storage.from(KASIR_MENU_IMAGE_BUCKET);
+    const { error: uploadError } = await storage.upload(imagePath, file, {
+      cacheControl: "3600",
+      contentType: file.type,
+      upsert: false
+    });
+    if (uploadError) {
+      const message = describeError(uploadError);
+      if (message.toLowerCase().includes("row-level security")) {
+        throw new Error(
+          `${message} Unggah gambar hanya tersedia untuk Admin. Pastikan policy bucket kasir-menu-images sudah diterapkan dari supabase_setup.sql.`
+        );
+      }
+      throw uploadError;
+    }
+    uploaded = true;
+
+    const { error: saveError } = await supabase.rpc("update_barista_menu_image", {
+      p_product_id: product.id,
+      p_image_path: imagePath
+    });
+    if (saveError) {
+      const { error: cleanupError } = await storage.remove([imagePath]);
+      uploaded = false;
+      if (cleanupError) {
+        throw new Error(
+          `${describeError(saveError)} Gagal membersihkan file sementara ${imagePath}: ${describeError(cleanupError)}`
+        );
+      }
+      throw saveError;
+    }
+
+    uploaded = false;
+    product.image_url = imagePath;
+    let status = `Gambar ${recipe.name} berhasil disimpan.`;
+    let statusType = "good";
+    if (previousImagePath.startsWith(`barista/${product.id}/`) && previousImagePath !== imagePath) {
+      const { error: removeError } = await storage.remove([previousImagePath]);
+      if (removeError) {
+        status = `Gambar baru ${recipe.name} tersimpan, tetapi gambar lama gagal dihapus: ${describeError(removeError)}`;
+        statusType = "warn";
+      }
+    }
+    setStatus(status, statusType);
+  } catch (error) {
+    let message = describeError(error);
+    if (uploaded) {
+      const { error: cleanupError } = await supabase.storage
+        .from(KASIR_MENU_IMAGE_BUCKET)
+        .remove([imagePath]);
+      if (cleanupError) {
+        message += ` Gagal membersihkan file sementara ${imagePath}: ${describeError(cleanupError)}`;
+      }
+    }
+    reportError(message, `Gagal mengunggah gambar ${recipe.name}: `);
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
+}
+
 async function saveKasirProductPrice(recipe) {
   const product = kasirProductForRecipe(recipe);
   if (!isAdmin() || !product || applying.value || !supabase) return;
-  const price = Number(kasirPriceDrafts.value[String(product.id)]);
-  if (!Number.isFinite(price) || price < 0 || price > 9999999999.99) {
+  const price = parseKasirPriceDraft(product);
+  if (price === null) {
     reportError("Harga harus berupa angka antara 0 dan 9.999.999.999,99.");
     return;
   }
@@ -1074,6 +1299,62 @@ async function saveKasirProductPrice(recipe) {
     reportError(error, "Gagal menyimpan harga produk: ");
   } finally {
     applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
+}
+
+async function saveAllKasirProductPrices() {
+  if (!isAdmin() || applying.value || !supabase) return;
+  const productsToSave = changedKasirProducts.value;
+  if (!productsToSave.length) return;
+
+  const invalidProducts = productsToSave.filter(product =>
+    parseKasirPriceDraft(product) === null
+  );
+  if (invalidProducts.length) {
+    reportError(
+      `Periksa harga yang belum valid: ${invalidProducts.map(product => product.name).join(", ")}.`
+    );
+    return;
+  }
+
+  applying.value = true;
+  try {
+    const results = await Promise.allSettled(productsToSave.map(async product => {
+      const price = parseKasirPriceDraft(product);
+      const { error } = await supabase.rpc("update_kasir_product_price", {
+        p_product_id: product.id,
+        p_price: price
+      });
+      if (error) throw error;
+      return { product, price: Math.round(price * 100) / 100 };
+    }));
+
+    let savedCount = 0;
+    const failures = [];
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") {
+        const { product, price } = result.value;
+        product.price = price;
+        kasirPriceDrafts.value[String(product.id)] = String(price);
+        savedCount += 1;
+      } else {
+        failures.push(
+          `${productsToSave[index].name}: ${describeError(result.reason)}`
+        );
+      }
+    });
+
+    if (failures.length) {
+      reportError(
+        `Harga tersimpan sebagian (${savedCount}/${productsToSave.length}). Gagal: ${failures.join("; ")}`
+      );
+    } else {
+      setStatus(`Berhasil menyimpan ${savedCount} harga Kasir.`, "good");
+    }
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
   }
 }
 
@@ -1369,7 +1650,11 @@ function onSharedDataUpdated(event) {
   if (event.detail?.table === "barista_recipes_shared" && isSharedRecipeUser()) {
     void loadSharedRecipes().catch(error => reportError(error, "Gagal memuat ulang resep bersama: "));
   }
-  if (event.detail?.table === "products" && isAdmin()) {
+  if (event.detail?.table === "products" && (isAdmin() || isBarista())) {
+    if (applying.value) {
+      refreshKasirProductsAfterApply.value = true;
+      return;
+    }
     void loadKasirProducts().catch(error => reportError(error, "Gagal memuat ulang harga Kasir: "));
   }
 }
@@ -1393,7 +1678,9 @@ onBeforeUnmount(() => {
               ? "Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep."
               : isAdmin()
                 ? `Kelola menu ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, takaran resep, dan harga produk yang langsung digunakan Kasir.`
-                : "Lihat judul, kategori, dan takaran resep bersama."
+                : isBarista()
+                  ? "Atur Sold Out dan stok menu Barista yang langsung digunakan Kasir."
+                  : "Lihat judul, kategori, dan takaran resep bersama."
             : "Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan." }}
         </p>
       </div>
@@ -1406,6 +1693,16 @@ onBeforeUnmount(() => {
           @click="startCreatingRecipe"
         >
           Tambah Menu
+        </button>
+        <button
+          v-if="isAdmin()"
+          class="primary-button"
+          type="button"
+          :disabled="applying || !changedKasirProducts.length"
+          @click="saveAllKasirProductPrices"
+        >
+          Simpan semua perubahan
+          <span v-if="changedKasirProducts.length">({{ changedKasirProducts.length }})</span>
         </button>
         <button
           v-if="isTester()"
@@ -1493,6 +1790,7 @@ onBeforeUnmount(() => {
                 <th>Takaran resep per menu</th>
                 <th v-if="isTester()">Terjual</th>
                 <th v-if="isAdmin()">Harga Kasir</th>
+                <th v-if="canManageBaristaAvailability()">Ketersediaan Kasir</th>
                 <th v-if="isAdmin() || isTester()">Aksi</th>
               </tr>
             </thead>
@@ -1532,7 +1830,7 @@ onBeforeUnmount(() => {
                       v-model="kasirPriceDrafts[String(kasirProductForRecipe(recipe).id)]"
                       type="number"
                       min="0"
-                      max="9999999999.99"
+                      :max="MAX_KASIR_PRICE"
                       step="0.01"
                       :aria-label="`Harga Kasir ${recipe.name}`"
                       :disabled="applying"
@@ -1545,6 +1843,60 @@ onBeforeUnmount(() => {
                     >Simpan</button>
                   </div>
                   <span v-else class="muted">Produk belum tersinkron</span>
+                </td>
+                <td v-if="canManageBaristaAvailability()">
+                  <div v-if="kasirProductForRecipe(recipe)" class="recipe-availability-editor">
+                    <small class="recipe-availability-status">
+                      {{ kasirProductForRecipe(recipe).is_sold_out
+                        ? "Sold Out"
+                        : kasirProductForRecipe(recipe).menu_stock_limit > 0
+                          ? `Sisa ${kasirProductForRecipe(recipe).menu_stock_remaining} dari ${kasirProductForRecipe(recipe).menu_stock_limit}`
+                          : "Stok unlimited" }}
+                    </small>
+                    <div class="recipe-availability-stock">
+                      <input
+                        v-model="kasirStockDrafts[String(kasirProductForRecipe(recipe).id)]"
+                        type="number"
+                        min="0"
+                        :max="MAX_KASIR_MENU_STOCK"
+                        step="1"
+                        :aria-label="`Atur stok ${recipe.name}`"
+                        placeholder="Kosong/0 = unlimited"
+                        :disabled="applying"
+                      />
+                      <button
+                        class="secondary-button"
+                        type="button"
+                        :disabled="applying"
+                        @click="saveBaristaMenuStock(recipe)"
+                      >Atur Stok</button>
+                    </div>
+                    <button
+                      :class="kasirProductForRecipe(recipe).is_sold_out ? 'secondary-button' : 'sold-out-button'"
+                      type="button"
+                      :disabled="applying"
+                      @click="setBaristaMenuSoldOut(recipe, !kasirProductForRecipe(recipe).is_sold_out)"
+                    >
+                      {{ kasirProductForRecipe(recipe).is_sold_out ? "Cancel Sold Out" : "Sold Out" }}
+                    </button>
+                    <img
+                      v-if="kasirProductForRecipe(recipe).image_url"
+                      class="recipe-image-preview"
+                      :src="getKasirProductImageUrl(kasirProductForRecipe(recipe).image_url)"
+                      alt=""
+                    />
+                    <label v-if="isAdmin()" class="secondary-button recipe-image-upload">
+                      <span>{{ kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar" }}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        :aria-label="`Unggah gambar ${recipe.name}`"
+                        :disabled="applying"
+                        @change="uploadBaristaMenuImage(recipe, $event)"
+                      />
+                    </label>
+                  </div>
+                  <span v-else class="muted">Produk belum tersinkron oleh Admin</span>
                 </td>
                 <td v-if="isAdmin() || isTester()">
                   <div class="recipe-actions">
@@ -1567,7 +1919,7 @@ onBeforeUnmount(() => {
                 </td>
               </tr>
               <tr v-if="!visibleRecipes.length">
-                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (isAdmin() || isTester() ? 1 : 0)" class="empty-cell">
+                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (canManageBaristaAvailability() ? 1 : 0) + (isAdmin() || isTester() ? 1 : 0)" class="empty-cell">
                   {{ !recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok." }}
                 </td>
               </tr>
@@ -1901,6 +2253,17 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-price-editor > span { color: #64748b; font-size: .85rem; }
 .recipe-price-editor input { min-width: 100px; }
 .recipe-price-editor button { min-height: 36px; padding: 6px 9px; white-space: nowrap; }
+.recipe-availability-editor { display: grid; min-width: 220px; gap: 7px; }
+.recipe-availability-status { color: #475569; }
+.recipe-availability-stock { display: flex; align-items: center; gap: 6px; }
+.recipe-availability-stock input { min-width: 120px; }
+.recipe-availability-stock button, .recipe-availability-editor > button { min-height: 36px; padding: 6px 9px; white-space: nowrap; }
+.recipe-image-preview { width: 100%; height: 88px; border-radius: 8px; object-fit: cover; background: #e8f4f0; }
+.recipe-image-upload { position: relative; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; overflow: hidden; padding: 6px 10px; white-space: nowrap; }
+.recipe-image-upload input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
+.sold-out-button { min-height: 36px; padding: 6px 10px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font: inherit; font-size: .86rem; font-weight: 700; white-space: nowrap; }
+.sold-out-button:hover:not(:disabled) { background: #f7e5e5; }
+.sold-out-button:disabled { cursor: not-allowed; opacity: .55; }
 .pill { color: #9a3412; }
 .edit-recipe-button { min-height: 36px; padding: 6px 10px; white-space: nowrap; }
 .recipe-actions { display: flex; flex-wrap: wrap; gap: 7px; }
