@@ -64,6 +64,8 @@ create table if not exists public.inventory_area_columns (
 
 create table if not exists public.barista_recipes_shared (
   id text primary key check (length(trim(id)) > 0),
+  recipe_area text not null default 'barista'
+    check (recipe_area in ('barista', 'kitchen')),
   name text not null check (length(trim(name)) > 0),
   category text not null check (length(trim(category)) > 0),
   ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
@@ -73,6 +75,22 @@ create table if not exists public.barista_recipes_shared (
 );
 alter table public.barista_recipes_shared
   add column if not exists is_active boolean not null default true;
+alter table public.barista_recipes_shared
+  add column if not exists recipe_area text not null default 'barista';
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.barista_recipes_shared'::regclass
+      and conname = 'barista_recipes_shared_recipe_area_check'
+  ) then
+    alter table public.barista_recipes_shared
+      add constraint barista_recipes_shared_recipe_area_check
+      check (recipe_area in ('barista', 'kitchen'));
+  end if;
+end;
+$$;
 
 -- Migrasi tabel dari versi waiter satu-area.
 alter table public.inventory_sessions
@@ -554,7 +572,15 @@ drop policy if exists "barista users can read shared recipes" on public.barista_
 create policy "barista users can read shared recipes"
 on public.barista_recipes_shared for select
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('admin', 'barista')
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  or (
+    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'barista'
+    and recipe_area = 'barista'
+  )
+  or (
+    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'kitchen'
+    and recipe_area = 'kitchen'
+  )
 );
 
 drop policy if exists "barista users can insert shared recipes" on public.barista_recipes_shared;
@@ -822,6 +848,8 @@ create table if not exists public.products (
   category_id bigint references public.categories(id) on delete set null,
   stock_ready integer not null default 0 check (stock_ready >= 0),
   stock_sold integer not null default 0 check (stock_sold >= 0),
+  recipe_area text not null default 'barista'
+    check (recipe_area in ('barista', 'kitchen')),
   is_active boolean not null default true,
   image_url text,
   created_at timestamptz not null default now(),
@@ -829,6 +857,22 @@ create table if not exists public.products (
 );
 alter table public.products
   add column if not exists is_active boolean not null default true;
+alter table public.products
+  add column if not exists recipe_area text not null default 'barista';
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.products'::regclass
+      and conname = 'products_recipe_area_check'
+  ) then
+    alter table public.products
+      add constraint products_recipe_area_check
+      check (recipe_area in ('barista', 'kitchen'));
+  end if;
+end;
+$$;
 
 do $$
 begin
@@ -1160,7 +1204,10 @@ $$;
 
 drop function if exists public.sync_kasir_products_from_barista_recipes();
 
-create or replace function public.sync_kasir_products_from_barista_recipes(p_menus jsonb)
+create or replace function public.sync_kasir_products_from_barista_recipes(
+  p_menus jsonb,
+  p_recipe_area text
+)
 returns integer
 language plpgsql
 security definer
@@ -1172,6 +1219,9 @@ declare
 begin
   if actor_role <> 'admin' then
     raise exception 'Hanya admin yang dapat menyinkronkan menu dari resep.';
+  end if;
+  if coalesce(p_recipe_area, '') not in ('barista', 'kitchen') then
+    raise exception 'Area resep untuk sinkronisasi menu tidak valid.';
   end if;
   if jsonb_typeof(p_menus) is distinct from 'array' then
     raise exception 'Format daftar menu resep tidak valid.';
@@ -1185,13 +1235,15 @@ begin
     where jsonb_typeof(menu.value) is distinct from 'object'
       or length(trim(coalesce(menu.value ->> 'name', ''))) not between 1 and 80
       or length(trim(coalesce(menu.value ->> 'category', ''))) not between 1 and 40
+      or coalesce(menu.value ->> 'recipe_area', p_recipe_area) <> p_recipe_area
   ) then
-    raise exception 'Judul atau kategori menu resep tidak valid.';
+    raise exception 'Area, judul, atau kategori menu resep tidak valid.';
   end if;
   if exists (
     select public.normalize_kasir_recipe_name(menu.value ->> 'name')
     from jsonb_array_elements(p_menus) as menu(value)
-    group by public.normalize_kasir_recipe_name(menu.value ->> 'name')
+    group by public.normalize_kasir_recipe_name(menu.value ->> 'name'),
+      menu.value ->> 'recipe_area'
     having count(*) > 1
   ) then
     raise exception 'Judul menu resep duplikat.';
@@ -1205,9 +1257,11 @@ begin
   on conflict (name) do nothing;
 
   insert into public.products (
-    name, description, price, category_id, stock_ready, stock_sold, is_active
+    name, description, price, category_id, stock_ready, stock_sold,
+    recipe_area, is_active
   )
-  select trim(menu.value ->> 'name'), null, 0, category.id, 0, 0, true
+  select trim(menu.value ->> 'name'), null, 0, category.id, 0, 0,
+    p_recipe_area, true
   from jsonb_array_elements(p_menus) as menu(value)
   join public.categories as category
     on category.name = trim(menu.value ->> 'category')
@@ -1216,6 +1270,7 @@ begin
     from public.products as product
     where public.normalize_kasir_recipe_name(product.name)
       = public.normalize_kasir_recipe_name(menu.value ->> 'name')
+      and product.recipe_area = p_recipe_area
   );
   get diagnostics inserted_products = row_count;
 
@@ -1225,26 +1280,54 @@ begin
     from jsonb_array_elements(p_menus) as menu(value)
     where public.normalize_kasir_recipe_name(menu.value ->> 'name')
       = public.normalize_kasir_recipe_name(product.name)
+      and coalesce(menu.value ->> 'recipe_area', p_recipe_area) = product.recipe_area
   ),
-  updated_at = now()
-  where exists (
-    select 1
+  category_id = coalesce((
+    select category.id
     from jsonb_array_elements(p_menus) as menu(value)
+    join public.categories as category
+      on category.name = trim(menu.value ->> 'category')
     where public.normalize_kasir_recipe_name(menu.value ->> 'name')
       = public.normalize_kasir_recipe_name(product.name)
-  ) or exists (
-    select 1
-    from public.barista_recipes_shared as recipe
-    where not recipe.is_active
-      and public.normalize_kasir_recipe_name(recipe.name)
-        = public.normalize_kasir_recipe_name(product.name)
-  );
+      and coalesce(menu.value ->> 'recipe_area', p_recipe_area) = product.recipe_area
+    limit 1
+  ), product.category_id),
+  updated_at = now()
+  where product.recipe_area = p_recipe_area
+    and (
+      exists (
+        select 1
+        from jsonb_array_elements(p_menus) as menu(value)
+        where public.normalize_kasir_recipe_name(menu.value ->> 'name')
+          = public.normalize_kasir_recipe_name(product.name)
+          and coalesce(menu.value ->> 'recipe_area', p_recipe_area) = product.recipe_area
+      ) or exists (
+        select 1
+        from public.barista_recipes_shared as recipe
+        where not recipe.is_active
+          and recipe.recipe_area = product.recipe_area
+          and public.normalize_kasir_recipe_name(recipe.name)
+            = public.normalize_kasir_recipe_name(product.name)
+      )
+    );
   return inserted_products;
 end;
 $$;
 
+create or replace function public.sync_kasir_products_from_barista_recipes(p_menus jsonb)
+returns integer
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  select public.sync_kasir_products_from_barista_recipes(p_menus, 'barista');
+$$;
+
+alter function public.sync_kasir_products_from_barista_recipes(jsonb, text) owner to postgres;
 alter function public.sync_kasir_products_from_barista_recipes(jsonb) owner to postgres;
+revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb, text) from public, anon;
 revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb) from public, anon;
+grant execute on function public.sync_kasir_products_from_barista_recipes(jsonb, text) to authenticated;
 grant execute on function public.sync_kasir_products_from_barista_recipes(jsonb) to authenticated;
 
 create or replace function public.kasir_recipe_inventory_name(p_name text)
@@ -1647,20 +1730,22 @@ begin
     select count(*) into recipe_match_count
     from public.barista_recipes_shared
     where is_active
+      and recipe_area = product_row.recipe_area
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(product_row.name);
     if recipe_match_count = 0 then
-      raise exception 'Resep untuk menu "%" tidak ditemukan. Minta Barista membuka halaman Resep agar resep tersinkronisasi.',
-        product_row.name;
+      raise exception 'Resep untuk menu "%" pada area % tidak ditemukan. Minta Admin memeriksa sinkronisasi resep.',
+        product_row.name, product_row.recipe_area;
     end if;
     if recipe_match_count > 1 then
-      raise exception 'Ada lebih dari satu resep dengan judul "%". Barista perlu memperbaiki judul resep sebelum checkout.',
-        product_row.name;
+      raise exception 'Ada lebih dari satu resep dengan judul "%" pada area %. Admin perlu memperbaiki judul resep sebelum checkout.',
+        product_row.name, product_row.recipe_area;
     end if;
 
     select * into recipe_row
     from public.barista_recipes_shared
     where is_active
+      and recipe_area = product_row.recipe_area
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(product_row.name)
     limit 1;
@@ -1814,20 +1899,24 @@ declare
   inventory_name text;
 begin
   for order_item in
-    select id, product_name, quantity
-    from public.order_items
-    where order_id = p_order_id
-    order by id
+    select item.id, item.product_name, item.quantity,
+      coalesce(product.recipe_area, 'barista') as recipe_area
+    from public.order_items as item
+    left join public.products as product on product.id = item.product_id
+    where item.order_id = p_order_id
+    order by item.id
   loop
     select count(*) into recipe_match_count
     from public.barista_recipes_shared
     where is_active
+      and recipe_area = order_item.recipe_area
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(order_item.product_name);
     if recipe_match_count = 0 then
       select count(*) into recipe_match_count
       from public.barista_recipes_shared
-      where public.normalize_kasir_recipe_name(name)
+      where recipe_area = order_item.recipe_area
+        and public.normalize_kasir_recipe_name(name)
         = public.normalize_kasir_recipe_name(order_item.product_name);
     end if;
     if recipe_match_count <> 1 then
@@ -1837,7 +1926,8 @@ begin
 
     select * into recipe_row
     from public.barista_recipes_shared
-    where public.normalize_kasir_recipe_name(name)
+    where recipe_area = order_item.recipe_area
+      and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(order_item.product_name)
     order by is_active desc, updated_at desc, id
     limit 1;

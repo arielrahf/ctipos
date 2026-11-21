@@ -225,7 +225,7 @@ test("custom Testing recipes validate name, category, and inventory-backed ingre
   );
 });
 
-test("shared Barista recipes accept bundled IDs and reject duplicate records", () => {
+test("shared recipes normalize their area and reject duplicate records", () => {
   const rows = normalizeSharedRecipes([{
     id: "coffee-mocha",
     name: "Coffee Mocha",
@@ -234,6 +234,7 @@ test("shared Barista recipes accept bundled IDs and reject duplicate records", (
   }]);
 
   assert.equal(rows[0].id, "coffee-mocha");
+  assert.equal(rows[0].recipe_area, "barista");
   assert.deepEqual(rows[0].ingredients, [["Milk", 120, "ml", "barista"]]);
   assert.throws(
     () => normalizeSharedRecipes([
@@ -285,7 +286,24 @@ test("Kasir menu titles sync even when a bundled recipe has incomplete ingredien
     }
   ]);
 
-  assert.deepEqual(rows, [{ name: "Hot Black Tea", category: "Non Coffee" }]);
+  assert.deepEqual(rows, [{
+    name: "Hot Black Tea",
+    category: "Non Coffee",
+    recipe_area: "barista"
+  }]);
+});
+
+test("Kasir menu rows keep Kitchen recipes separate from Barista titles", () => {
+  assert.deepEqual(
+    normalizeKasirMenuRows([
+      { name: "Iced Tea", category: "Minuman" }
+    ], "kitchen"),
+    [{ name: "Iced Tea", category: "Minuman", recipe_area: "kitchen" }]
+  );
+  assert.throws(
+    () => normalizeKasirMenuRows([{ name: "Iced Tea", category: "Minuman" }], "waiter"),
+    /Area resep/
+  );
 });
 
 test("recipe editor only accepts positive amounts for existing inventory ingredients", () => {

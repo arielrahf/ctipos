@@ -84,7 +84,13 @@ export function normalizeCustomRecipes(value) {
 }
 
 export function normalizeSharedRecipes(value) {
-  return normalizeRecipeRecords(value, false);
+  return normalizeRecipeRecords(value, false).map((recipe, index) => {
+    const recipeArea = String(value[index]?.recipe_area || "barista").trim().toLowerCase();
+    if (!["barista", "kitchen"].includes(recipeArea)) {
+      throw new Error(`Area resep bersama pada baris ${index + 1} tidak valid.`);
+    }
+    return { ...recipe, recipe_area: recipeArea };
+  });
 }
 
 export function partitionSharedRecipes(value) {
@@ -107,9 +113,13 @@ export function partitionSharedRecipes(value) {
   return { recipes, duplicates };
 }
 
-export function normalizeKasirMenuRows(recipes) {
+export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
   if (!Array.isArray(recipes)) {
     throw new Error("Format daftar resep untuk menu Kasir tidak valid.");
+  }
+  const normalizedArea = String(recipeArea || "").trim().toLowerCase();
+  if (!["barista", "kitchen"].includes(normalizedArea)) {
+    throw new Error("Area resep untuk menu Kasir tidak valid.");
   }
 
   const rows = new Map();
@@ -120,7 +130,7 @@ export function normalizeKasirMenuRows(recipes) {
       throw new Error("Judul atau kategori resep untuk menu Kasir tidak valid.");
     }
     const key = name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
-    if (!rows.has(key)) rows.set(key, { name, category });
+    if (!rows.has(key)) rows.set(key, { name, category, recipe_area: normalizedArea });
   }
   return [...rows.values()];
 }

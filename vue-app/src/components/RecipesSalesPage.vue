@@ -60,6 +60,7 @@ const RECIPE_ALIASES = {
 
 const recipeDate = ref(todayJakarta());
 const salesDate = ref(todayJakarta());
+const selectedRecipeArea = ref("barista");
 const category = ref("");
 const search = ref("");
 const catalogs = ref({ waiter: [], barista: [], kitchen: [] });
@@ -87,14 +88,26 @@ const bundledRecipes = computed(() =>
     ? window.baristaRecipes
     : []
 );
+const sharedRecipeArea = computed(() =>
+  isAdmin()
+    ? selectedRecipeArea.value
+    : isKitchen()
+      ? "kitchen"
+      : "barista"
+);
 const sharedRecipes = computed(() => {
   const sharedById = new Map(sharedRecipeRows.value.map(recipe => [recipe.id, recipe]));
   const bundledIds = new Set(bundledRecipes.value.map(recipe => recipe.id));
+  const baristaRecipes = sharedRecipeArea.value === "barista"
+    ? bundledRecipes.value
+        .filter(recipe => !archivedSharedRecipeIds.value.has(recipe.id))
+        .map(recipe => sharedById.get(recipe.id) || recipe)
+    : [];
   return [
-    ...bundledRecipes.value
-      .filter(recipe => !archivedSharedRecipeIds.value.has(recipe.id))
-      .map(recipe => sharedById.get(recipe.id) || recipe),
-    ...sharedRecipeRows.value.filter(recipe => !bundledIds.has(recipe.id))
+    ...baristaRecipes,
+    ...sharedRecipeRows.value.filter(recipe =>
+      recipe.recipe_area === sharedRecipeArea.value && !bundledIds.has(recipe.id)
+    )
   ];
 });
 const recipeSourceRecipes = computed(() => [
@@ -166,12 +179,16 @@ function isBarista() {
   return String(props.role || "").trim().toLowerCase() === "barista";
 }
 
+function isKitchen() {
+  return String(props.role || "").trim().toLowerCase() === "kitchen";
+}
+
 function isAdmin() {
   return String(props.role || "").trim().toLowerCase() === "admin";
 }
 
 function isSharedRecipeUser() {
-  return isAdmin() || isBarista();
+  return isAdmin() || isBarista() || isKitchen();
 }
 
 function canViewRecipes() {
@@ -279,27 +296,29 @@ async function loadCatalogs() {
     return [area, normalizeCatalog(data)];
   }));
   catalogs.value = Object.fromEntries(results);
-  if (!catalogs.value.barista.length) {
-    setStatus("Katalog Barista bersama belum memiliki barang.", "warn");
+  if (!catalogs.value[sharedRecipeArea.value].length) {
+    setStatus(`Katalog ${RECIPE_AREA_LABELS[sharedRecipeArea.value]} belum memiliki barang.`, "warn");
   }
 }
 
-async function syncKasirMenuProducts(recipes) {
-  const menus = normalizeKasirMenuRows(recipes);
+async function syncKasirMenuProducts(recipes, recipeArea = sharedRecipeArea.value) {
+  const menus = normalizeKasirMenuRows(recipes, recipeArea);
   const { error } = await supabase.rpc(
     "sync_kasir_products_from_barista_recipes",
-    { p_menus: menus }
+    { p_menus: menus, p_recipe_area: recipeArea }
   );
   if (error) throw error;
 }
 
-async function loadKasirProducts() {
+async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
   if (!isAdmin()) return;
   const { data, error } = await supabase
     .from("products")
-    .select("id, name, price")
+    .select("id, name, price, recipe_area")
+    .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
+  if (recipeArea !== sharedRecipeArea.value) return;
   kasirProducts.value = data || [];
   kasirPriceDrafts.value = Object.fromEntries(
     kasirProducts.value.map(product => [String(product.id), String(product.price)])
@@ -308,26 +327,34 @@ async function loadKasirProducts() {
 
 function kasirProductForRecipe(recipe) {
   const name = recipeKey(recipe.name);
-  return kasirProducts.value.find(product => recipeKey(product.name) === name) || null;
+  return kasirProducts.value.find(product =>
+    product.recipe_area === sharedRecipeArea.value && recipeKey(product.name) === name
+  ) || null;
 }
 
 async function loadSharedRecipes() {
   if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  const recipeArea = sharedRecipeArea.value;
   const { data, error } = await supabase
     .from("barista_recipes_shared")
-    .select("id, name, category, ingredients, is_active, updated_at")
+    .select("id, recipe_area, name, category, ingredients, is_active, updated_at")
+    .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
+  if (recipeArea !== sharedRecipeArea.value) return;
 
   let sharedRows = data || [];
   const sharedIds = new Set(sharedRows.map(recipe => recipe.id));
-  const missingBundledRecipes = bundledRecipes.value.filter(item => !sharedIds.has(item.id));
+  const missingBundledRecipes = recipeArea === "barista"
+    ? bundledRecipes.value.filter(item => !sharedIds.has(item.id))
+    : [];
   if (missingBundledRecipes.length && isAdmin()) {
     const { error: seedError } = await supabase
       .from("barista_recipes_shared")
       .upsert(
         missingBundledRecipes.map(recipe => ({
           ...recipe,
+          recipe_area: "barista",
           updated_by: props.user.id,
           is_active: true
         })),
@@ -337,10 +364,12 @@ async function loadSharedRecipes() {
 
     const { data: refreshedRows, error: refreshError } = await supabase
       .from("barista_recipes_shared")
-      .select("id, name, category, ingredients, is_active, updated_at")
+      .select("id, recipe_area, name, category, ingredients, is_active, updated_at")
+      .eq("recipe_area", recipeArea)
       .order("name", { ascending: true });
     if (refreshError) throw refreshError;
     sharedRows = refreshedRows || [];
+    if (recipeArea !== sharedRecipeArea.value) return;
   }
   archivedSharedRecipeIds.value = new Set(
     sharedRows.filter(recipe => recipe.is_active === false).map(recipe => recipe.id)
@@ -351,7 +380,9 @@ async function loadSharedRecipes() {
     try {
       validSharedRows.push(...normalizeSharedRecipes([recipe]));
     } catch (error) {
-      const bundledRecipe = bundledRecipes.value.find(item => item.id === recipe.id);
+      const bundledRecipe = recipeArea === "barista"
+        ? bundledRecipes.value.find(item => item.id === recipe.id)
+        : null;
       if (!bundledRecipe) throw error;
       console.error(`Resep bawaan "${recipe.name}" belum lengkap:`, error);
       incompleteBundledRecipes.push(recipe.name);
@@ -360,11 +391,17 @@ async function loadSharedRecipes() {
   const { recipes: validRecipes, duplicates } = partitionSharedRecipes(
     validSharedRows
   );
+  if (recipeArea !== sharedRecipeArea.value) return;
   sharedRecipeRows.value = validRecipes;
   duplicateSharedRecipes.value = duplicates;
   if (isAdmin()) {
-    await syncKasirMenuProducts(sharedRecipes.value);
-    await loadKasirProducts();
+    await syncKasirMenuProducts(sharedRecipes.value, recipeArea);
+    if (recipeArea !== sharedRecipeArea.value) return;
+    await loadKasirProducts(recipeArea);
+  }
+  if (recipeArea === "kitchen" && !sharedRecipes.value.length) {
+    setStatus("Belum ada resep Kitchen. Resep akan muncul setelah Admin menambahkannya.", "notice");
+    return;
   }
   if (duplicates.length) {
     setStatus(
@@ -562,12 +599,22 @@ function startCreatingRecipe() {
   recipeDraft.value = {
     name: "",
     category: category.value || "",
-    ingredients: [{ area: "barista", name: "", amount: "", unit: "g" }]
+    ingredients: [{
+      area: sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista",
+      name: "",
+      amount: "",
+      unit: "g"
+    }]
   };
 }
 
 function addRecipeIngredient() {
-  recipeDraft.value.ingredients.push({ area: "barista", name: "", amount: "", unit: "g" });
+  recipeDraft.value.ingredients.push({
+    area: sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista",
+    name: "",
+    amount: "",
+    unit: "g"
+  });
 }
 
 function removeRecipeIngredient(index) {
@@ -642,6 +689,7 @@ async function saveRecipeEdit() {
     if (isCreatingRecipe.value) {
       const newRecipe = {
         id: `${shared ? "shared" : "custom"}-${crypto.randomUUID()}`,
+        ...(shared ? { recipe_area: sharedRecipeArea.value } : {}),
         name: recipeName,
         category: recipeCategory,
         ingredients
@@ -660,7 +708,7 @@ async function saveRecipeEdit() {
       closeRecipeEditor(true);
       setStatus(
         shared
-          ? `Menu ${recipeName} ditambahkan dan dibagikan ke semua perangkat Barista.`
+          ? `Menu ${recipeName} ditambahkan dan dibagikan ke semua perangkat ${RECIPE_AREA_LABELS[sharedRecipeArea.value]}.`
           : `Menu ${recipeName} ditambahkan ke resep Testing.`,
         "good"
       );
@@ -671,13 +719,14 @@ async function saveRecipeEdit() {
       applying.value = true;
       await persistSharedRecipe({
         id: editingRecipe.value.id,
+        recipe_area: sharedRecipeArea.value,
         name: editingRecipe.value.name,
         category: editingRecipe.value.category,
         ingredients
       });
       closeRecipeEditor(true);
       setStatus(
-        `Resep ${recipeName} diperbarui dan dibagikan ke semua perangkat Barista.`,
+        `Resep ${recipeName} diperbarui dan dibagikan ke semua perangkat ${RECIPE_AREA_LABELS[sharedRecipeArea.value]}.`,
         "good"
       );
       return;
@@ -848,6 +897,7 @@ async function persistSharedRecipe(recipe) {
     .from("barista_recipes_shared")
     .upsert({
       ...recipe,
+      recipe_area: sharedRecipeArea.value,
       updated_by: props.user.id
     }, { onConflict: "id" });
   if (error) throw error;
@@ -856,8 +906,8 @@ async function persistSharedRecipe(recipe) {
     recipe
   ];
   sharedRecipeRows.value = normalizeSharedRecipes(nextSharedRows);
-  await syncKasirMenuProducts(sharedRecipes.value);
-  await loadKasirProducts();
+  await syncKasirMenuProducts(sharedRecipes.value, sharedRecipeArea.value);
+  await loadKasirProducts(sharedRecipeArea.value);
 }
 
 function canArchiveRecipe(recipe) {
@@ -1150,11 +1200,21 @@ watch(
   }
 );
 
+watch(selectedRecipeArea, (recipeArea, previousArea) => {
+  if (!isAdmin() || recipeArea === previousArea || props.mode !== "recipes") return;
+  category.value = "";
+  statusMessage.value = "";
+  closeRecipeEditor(true);
+  void loadSharedRecipes().catch(error =>
+    reportError(error, "Gagal memuat ulang resep: ")
+  );
+});
+
 onMounted(async () => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   if ((props.mode === "salesUpload" && !isTester()) ||
       (props.mode === "recipes" && !isTester() && !isSharedRecipeUser())) {
-    reportError("Upload Penjualan hanya tersedia untuk Testing; resep bersama tersedia untuk Admin dan Barista.");
+    reportError("Upload Penjualan hanya tersedia untuk Testing; resep bersama tersedia untuk Admin, Barista, dan Kitchen.");
     return;
   }
   try {
@@ -1177,7 +1237,7 @@ onMounted(async () => {
       loadCatalogs(),
       isSharedRecipeUser() ? loadSharedRecipes() : Promise.resolve()
     ]);
-    if (!recipes.value.length) {
+    if (!recipes.value.length && sharedRecipeArea.value !== "kitchen") {
       setStatus("Data resep tidak tersedia. Pastikan barista_recipes.js dimuat oleh aplikasi Vue.", "warn");
     } else if (isTester()) {
       const activeSales = currentSales.value;
@@ -1216,15 +1276,15 @@ onBeforeUnmount(() => {
     <header class="page-heading">
       <div>
         <p class="eyebrow">
-          {{ mode === "salesUpload" ? "IMPOR CAFEKU · TESTING" : isTester() ? "SIMULASI LOKAL TESTING" : isAdmin() ? "KELOLA RESEP & HARGA KASIR" : "RESEP BERSAMA BARISTA" }}
+          {{ mode === "salesUpload" ? "IMPOR CAFEKU · TESTING" : isTester() ? "SIMULASI LOKAL TESTING" : isAdmin() ? "KELOLA RESEP & HARGA KASIR" : `RESEP BERSAMA ${sharedRecipeArea === "kitchen" ? "KITCHEN" : "BARISTA"}` }}
         </p>
-        <h1>{{ mode === "recipes" ? "Resep Barista" : "Upload Penjualan" }}</h1>
+        <h1>{{ mode === "recipes" ? `Resep ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}` : "Upload Penjualan" }}</h1>
         <p class="muted">
           {{ mode === "recipes"
             ? isTester()
               ? "Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep."
               : isAdmin()
-                ? "Kelola menu, takaran resep, dan harga produk yang langsung digunakan Kasir."
+                ? `Kelola menu ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, takaran resep, dan harga produk yang langsung digunakan Kasir.`
                 : "Lihat judul, kategori, dan takaran resep bersama."
             : "Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan." }}
         </p>
@@ -1263,7 +1323,7 @@ onBeforeUnmount(() => {
 
     <p v-if="statusMessage" class="notice" :class="statusType" role="status">{{ statusMessage }}</p>
     <div v-if="!canViewRecipes()" class="notice error" role="alert">
-      Upload Penjualan hanya tersedia untuk Testing, sedangkan halaman Resep tersedia untuk Testing dan Barista.
+      Upload Penjualan hanya tersedia untuk Testing, sedangkan halaman Resep tersedia untuk Testing, Barista, dan Kitchen.
     </div>
 
     <template v-else-if="mode === 'recipes'">
@@ -1289,10 +1349,17 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </section>
-      <div class="toolbar card" :class="{ 'toolbar-barista': isSharedRecipeUser() }">
+      <div class="toolbar card" :class="{ 'toolbar-barista': isSharedRecipeUser(), 'toolbar-admin': isAdmin() }">
         <label v-if="isTester()">
           Tanggal simulasi
           <input v-model="recipeDate" type="date" />
+        </label>
+        <label v-if="isAdmin()">
+          Area resep
+          <select v-model="selectedRecipeArea" :disabled="applying">
+            <option value="barista">Barista</option>
+            <option value="kitchen">Kitchen</option>
+          </select>
         </label>
         <label>
           Kategori
@@ -1392,7 +1459,9 @@ onBeforeUnmount(() => {
                 </td>
               </tr>
               <tr v-if="!visibleRecipes.length">
-                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (isAdmin() || isTester() ? 1 : 0)" class="empty-cell">Tidak ada menu yang cocok.</td>
+                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (isAdmin() || isTester() ? 1 : 0)" class="empty-cell">
+                  {{ !recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok." }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -1640,6 +1709,7 @@ onBeforeUnmount(() => {
 .card { min-width: 0; padding: 16px; border: 1px solid #dfe7eb; border-radius: 12px; background: #fff; }
 .toolbar { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(180px, 1fr) auto; align-items: end; gap: 12px; }
 .toolbar-barista { grid-template-columns: minmax(180px, .8fr) minmax(220px, 1fr); }
+.toolbar-admin { grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(220px, 1fr); }
 .recipes-sales-page label { display: grid; gap: 6px; color: #334155; font-size: .9rem; font-weight: 600; }
 .recipes-sales-page input, .recipes-sales-page select { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font: inherit; }
 .sale-total { display: flex; align-items: baseline; gap: 6px; min-height: 42px; color: #475569; }
@@ -1711,6 +1781,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .primary-button:disabled, .secondary-button:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 720px) {
   .toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .toolbar-admin { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .search-field { grid-column: 1 / -1; }
   .upload-toolbar { grid-template-columns: 1fr; }
   .recipe-details-fields { grid-template-columns: 1fr; }
