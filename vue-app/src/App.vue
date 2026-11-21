@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
+import { getLoginSessionTimeRemaining } from "./domain/loginSession.js";
 
 const ExportPage = defineAsyncComponent(() => import("./components/ExportPage.vue"));
 const HistoryPage = defineAsyncComponent(() => import("./components/HistoryPage.vue"));
@@ -103,6 +104,9 @@ let realtimeRetryDelay = 1000;
 let realtimeGeneration = 0;
 let realtimeEverConnected = false;
 let dashboardSalesRefreshTimer;
+let loginExpiryTimer;
+
+const LOGIN_STARTED_AT_KEY = "kopinisihub.loginStartedAt";
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
 const displayName = computed(() =>
@@ -443,9 +447,72 @@ async function loadActivePage() {
   }
 }
 
-async function setAuthenticatedUser(nextUser) {
+function clearLoginExpiry() {
+  if (loginExpiryTimer) {
+    window.clearTimeout(loginExpiryTimer);
+    loginExpiryTimer = undefined;
+  }
+  localStorage.removeItem(LOGIN_STARTED_AT_KEY);
+}
+
+async function expireLoginSession(userId) {
+  if (user.value?.id !== userId) return;
+  if (loginExpiryTimer) {
+    window.clearTimeout(loginExpiryTimer);
+    loginExpiryTimer = undefined;
+  }
+
+  try {
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+    clearLoginExpiry();
+    user.value = null;
+    loginError.value = "Sesi login berakhir setelah 2 jam. Silakan masuk kembali.";
+  } catch (error) {
+    console.error("Logout otomatis sesi gagal:", error);
+    pageError.value = `Sesi login berakhir, tetapi logout otomatis gagal: ${error.message}`;
+    loginExpiryTimer = window.setTimeout(() => {
+      void expireLoginSession(userId);
+    }, 30_000);
+  }
+}
+
+async function configureLoginExpiry(nextUser, freshLogin = false) {
+  if (loginExpiryTimer) {
+    window.clearTimeout(loginExpiryTimer);
+    loginExpiryTimer = undefined;
+  }
+
+  const nextRole = nextUser.app_metadata?.role;
+  if (nextRole === "Kasir") {
+    localStorage.removeItem(LOGIN_STARTED_AT_KEY);
+    return true;
+  }
+
+  const now = Date.now();
+  const savedStart = freshLogin ? NaN : Number(localStorage.getItem(LOGIN_STARTED_AT_KEY));
+  const startedAt = Number.isFinite(savedStart) && savedStart > 0 && savedStart <= now
+    ? savedStart
+    : now;
+  localStorage.setItem(LOGIN_STARTED_AT_KEY, String(startedAt));
+
+  const remaining = getLoginSessionTimeRemaining(nextRole, startedAt, now);
+  if (remaining === null) return true;
+  if (remaining <= 0) {
+    await expireLoginSession(nextUser.id);
+    return false;
+  }
+
+  loginExpiryTimer = window.setTimeout(() => {
+    void expireLoginSession(nextUser.id);
+  }, remaining);
+  return true;
+}
+
+async function setAuthenticatedUser(nextUser, freshLogin = false) {
   user.value = nextUser;
   if (!nextUser) {
+    clearLoginExpiry();
     activePage.value = "dashboard";
     dashboardRows.value = [];
     catalogRows.value = [];
@@ -455,11 +522,13 @@ async function setAuthenticatedUser(nextUser) {
 
   const nextRole = nextUser.app_metadata?.role;
   if (nextRole && !Object.hasOwn(roleLabels, nextRole)) {
+    clearLoginExpiry();
     await supabase.auth.signOut();
     user.value = null;
     loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
     return;
   }
+  if (!await configureLoginExpiry(nextUser, freshLogin)) return;
   activePage.value = nextRole === "Kasir" ? "kasir" : "dashboard";
   selectedArea.value = canSelectArea.value ? "waiter" : role.value;
   await refreshBootstrapAvailability();
@@ -494,7 +563,7 @@ async function login() {
       password: password.value
     });
     if (error) throw error;
-    await setAuthenticatedUser(data.user);
+    await setAuthenticatedUser(data.user, true);
   } catch (error) {
     console.error("Login Supabase gagal:", error);
     loginError.value = `Gagal masuk: ${error.message}`;
@@ -512,6 +581,7 @@ async function logout() {
     pageError.value = `Gagal keluar: ${error.message}`;
     return;
   }
+  clearLoginExpiry();
   user.value = null;
 }
 
@@ -982,6 +1052,7 @@ onMounted(async () => {
 
   const { data } = supabase.auth.onAuthStateChange((_event, session) => {
     if (!session?.user) {
+      clearLoginExpiry();
       user.value = null;
       stopRealtime();
       return;
@@ -998,6 +1069,7 @@ onUnmounted(() => {
   authSubscription?.unsubscribe();
   stopRealtime();
   if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
+  if (loginExpiryTimer) window.clearTimeout(loginExpiryTimer);
 });
 </script>
 

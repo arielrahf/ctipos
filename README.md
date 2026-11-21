@@ -3,7 +3,7 @@
 ## Perubahan pada versi ini
 - Timestamp submit dirancang menggunakan waktu server PostgreSQL (`now()`), melalui kolom `submitted_at` dan trigger.
 - UI menampilkan sumber timestamp: server atau perangkat demo.
-- Sesi login Supabase dipulihkan otomatis saat halaman dimuat ulang, termasuk halaman aplikasi terakhir per akun, dan berakhir otomatis 2 jam setelah login; tombol Keluar tetap mengakhiri sesi.
+- Sesi login Supabase dipulihkan otomatis saat halaman dimuat ulang; role selain Kasir berakhir otomatis 2 jam setelah login, sedangkan sesi Kasir tidak memiliki batas waktu aplikasi. Tombol Keluar tetap mengakhiri sesi.
 - File SQL Supabase disertakan.
 - Branding aplikasi menggunakan nama KoPinisi Hub dengan subtitle "Ruang Kerja Tim KoPinisi"; sertakan `Kopinis Hub trans.webp` bersama `index.html` saat deploy.
 - Pesan peringatan, status, dan konfirmasi ditampilkan dengan dialog kustom KoPinisi Hub, bukan dialog bawaan browser.

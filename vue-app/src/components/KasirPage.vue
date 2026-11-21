@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import logoUrl from "../../../Kopinis Hub trans.webp";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 
@@ -611,9 +612,12 @@ onUnmounted(() => {
     }"
   >
     <header class="kasir-heading">
-      <div>
-        <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
-        <h1>Kasir</h1>
+      <div class="kasir-brand">
+        <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-brand-logo" />
+        <div>
+          <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
+          <h1>Kasir</h1>
+        </div>
       </div>
       <div class="kasir-heading-actions">
         <nav v-if="activeView !== 'payment'" class="kasir-tabs" aria-label="Menu Kasir">
@@ -992,6 +996,8 @@ onUnmounted(() => {
   gap: 16px;
 }
 
+.kasir-brand { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.kasir-brand-logo { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; }
 .kasir-heading { margin-bottom: 20px; }
 .kasir-heading h1 { margin: 3px 0 0; font-size: 25px; }
 .kasir-eyebrow { margin: 0; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
