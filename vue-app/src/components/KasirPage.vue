@@ -1,18 +1,34 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
+import {
+  buildShiftReport,
+  calculateShiftCashVariance,
+  summarizeShiftSales,
+  sumShiftRevenue
+} from "../domain/shiftReport.js";
+import { assignShiftOrderNumber } from "../domain/shiftOrderNumber.js";
+import { watchForToast } from "../domain/toast.js";
 import logoUrl from "../../../Kopinis Hub trans.webp";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
+const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
+const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
+const KASIR_SHIFTS_KEY = "kopinisihub.kasir.shifts.v1";
+let orderLoadRequestId = 0;
 
-defineProps({
-  logoutError: { type: String, default: "" }
+const props = defineProps({
+  employeeName: { type: String, default: "Kasir" },
+  employeeId: { type: String, default: "" }
 });
 const emit = defineEmits(["logout"]);
 
 const activeView = ref("menu");
+const menuDrawerOpen = ref(false);
 const searchQuery = ref("");
 const selectedMenuGroup = ref("Semua");
 const selectedSubcategory = ref("Semua");
@@ -30,6 +46,7 @@ const chargesError = ref("");
 const paymentMethods = ref([]);
 const paymentMethodsLoading = ref(false);
 const paymentMethodsError = ref("");
+const paymentMethodsLoaded = ref(false);
 const selectedPaymentMethodId = ref(null);
 const cashReceivedInput = ref("");
 const cart = ref([]);
@@ -38,6 +55,36 @@ const draftCustomizationOptions = ref([]);
 const draftCustomizationNote = ref("");
 const orders = ref([]);
 const selectedOrder = ref(null);
+const refunding = ref(false);
+const openOrders = ref([]);
+const showOpenOrders = ref(false);
+const activeDraftOrderId = ref("");
+const historyDate = ref(toLocalDateInput(new Date()));
+const shiftSessions = ref([]);
+const selectedShiftId = ref("");
+const openingCashInput = ref("");
+const closingCashInput = ref("");
+const cashierReady = ref(false);
+const cashierStartupPhase = ref("loadingShift");
+const cashierStartupProgress = ref(0);
+const cashierStartupStep = ref("");
+const cashierStartupError = ref("");
+const cashierStartupErrorType = ref("");
+const cashierStartupSyncing = ref(false);
+const endShiftOrders = ref([]);
+const endShiftRefunds = ref([]);
+const endShiftReportLoading = ref(false);
+const endShiftReportLoaded = ref(false);
+const endShiftReportError = ref("");
+const endShiftReportShiftId = ref("");
+const endingShift = ref(false);
+let endShiftReportRequestId = 0;
+const deviceSettings = ref({ receiptCopies: 1 });
+const syncing = ref(false);
+const lastSyncAt = ref("");
+const crewOrderForPrint = ref(null);
+const isOnline = ref(typeof navigator !== "undefined" ? navigator.onLine : false);
+
 const loadingProducts = ref(false);
 const loadingOrders = ref(false);
 const checkingOut = ref(false);
@@ -46,6 +93,14 @@ const completedOrder = ref(null);
 const receiptWarning = ref("");
 const errorMessage = ref("");
 const statusMessage = ref("");
+
+watchForToast(errorMessage);
+watchForToast(chargesError);
+watchForToast(paymentMethodsError);
+watchForToast(customerDialogError);
+watchForToast(receiptWarning);
+watchForToast(statusMessage, "success");
+watchForToast(endShiftReportError);
 
 const menuGroups = ["Semua", "Makanan", "Minuman"];
 const subcategories = computed(() => selectedMenuGroup.value === "Semua"
@@ -134,9 +189,176 @@ const paymentPreview = computed(() => completedOrder.value || {
   changeDue: cashChangeDue.value,
   paymentMethodTitle: selectedPaymentMethod.value?.title || ""
 });
+const selectedShift = computed(() =>
+  shiftSessions.value.find(item => item.id === selectedShiftId.value) || null
+);
+const selectedShiftOrders = computed(() => {
+  if (!selectedShift.value) return [];
+  const end = selectedShift.value.endedAt || new Date().toISOString();
+  const employeeId = selectedShift.value.employeeId || props.employeeId;
+  return orders.value.filter(order =>
+    order.created_at >= selectedShift.value.startedAt &&
+    order.created_at <= end &&
+    (!employeeId || String(order.created_by) === String(employeeId))
+  );
+});
+const selectedShiftSales = computed(() => summarizeShiftSales(selectedShiftOrders.value));
+const filteredOrders = computed(() => {
+  if (activeView.value === "history") {
+    return orders.value.filter(order =>
+      toLocalDateInput(order.created_at) === historyDate.value
+    );
+  }
+  if (activeView.value === "shift") return selectedShiftOrders.value;
+  return orders.value;
+});
+const currentShift = computed(() =>
+  shiftSessions.value.find(item => item.status === "open") || null
+);
+const endShiftSummary = computed(() =>
+  buildShiftReport(endShiftOrders.value, paymentMethods.value, endShiftRefunds.value)
+);
+const selectedShiftRevenue = computed(() => {
+  const shift = selectedShift.value;
+  if (!shift) return null;
+  if (Array.isArray(shift.endShiftReport?.paymentTotals)) {
+    return sumShiftRevenue(shift.endShiftReport.paymentTotals);
+  }
+  if (shift.id === endShiftReportShiftId.value && endShiftReportLoaded.value) {
+    return sumShiftRevenue(endShiftSummary.value.paymentTotals);
+  }
+  if (shift.status === "open" && shift.id === currentShift.value?.id) return null;
+  return selectedShiftOrders.value.reduce(
+    (total, order) => total + Math.max(
+      0,
+      (Number(order.total) || 0) - refundedAmountForShift(order, shift)
+    ),
+    0
+  );
+});
+const expectedClosingCash = computed(() =>
+  Number(currentShift.value?.openingCash || 0) + endShiftSummary.value.cashTotal
+);
+const closingCashValue = computed(() => {
+  const amount = parseCashInput(closingCashInput.value);
+  return amount !== null && Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
+});
+const closingCashVariance = computed(() =>
+  closingCashValue.value === null
+    ? null
+    : calculateShiftCashVariance(
+        currentShift.value?.openingCash || 0,
+        endShiftSummary.value.cashTotal,
+        closingCashValue.value
+      )
+);
+const closingCashVarianceLabel = computed(() => {
+  if (closingCashVariance.value === null) return "";
+  if (closingCashVariance.value === 0) return "Sesuai (Rp 0)";
+  const sign = closingCashVariance.value > 0 ? "+" : "-";
+  return `(${sign}${formatRupiah(Math.abs(closingCashVariance.value))})`;
+});
+
+function toLocalDateInput(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function formatTimestamp(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("id-ID");
+}
+
+function refundedQuantity(item) {
+  return (item.order_item_refunds || []).reduce(
+    (total, refund) => total + Number(refund.quantity || 0),
+    0
+  );
+}
+
+function refundedAmount(order) {
+  return (order.order_items || []).reduce(
+    (total, item) => total + (item.order_item_refunds || []).reduce(
+      (itemTotal, refund) => itemTotal + Number(refund.amount || 0),
+      0
+    ),
+    0
+  );
+}
+
+function refundedAmountForShift(order, shift) {
+  const shiftStart = new Date(shift.startedAt).getTime();
+  const shiftEnd = new Date(shift.endedAt || new Date().toISOString()).getTime();
+  return (order.order_items || []).reduce(
+    (total, item) => total + (item.order_item_refunds || []).reduce(
+      (itemTotal, refund) => {
+        const refundedAt = new Date(refund.created_at).getTime();
+        return refundedAt >= shiftStart && refundedAt <= shiftEnd
+          ? itemTotal + (Number(refund.amount) || 0)
+          : itemTotal;
+      },
+      0
+    ),
+    0
+  );
+}
 
 function chargeAmount(charge) {
   return Math.round(subtotal.value * Number(charge.percentage) / 100);
+}
+
+function getOrderDisplayNumber(order) {
+  const orderTime = new Date(order.created_at).getTime();
+  const shift = shiftSessions.value.find(item => {
+    const employeeId = item.employeeId || props.employeeId;
+    return Number.isFinite(orderTime) &&
+      orderTime >= new Date(item.startedAt).getTime() &&
+      orderTime <= new Date(item.endedAt || Date.now()).getTime() &&
+      (!employeeId || String(order.created_by) === String(employeeId));
+  });
+  const number = Number(shift?.orderNumbers?.[String(order.id)]);
+  return Number.isSafeInteger(number) && number > 0 ? number : order.id;
+}
+
+function openOrderDetails(order) {
+  selectedOrder.value = {
+    ...order,
+    displayOrderNumber: getOrderDisplayNumber(order)
+  };
+}
+
+async function recordShiftOrderNumber(orderId) {
+  const shift = currentShift.value;
+  if (!shift) return null;
+  const existingNumber = Number(shift.orderNumbers?.[String(orderId)]);
+  if (Number.isSafeInteger(existingNumber) && existingNumber > 0) return existingNumber;
+
+  let fallbackSequence = 0;
+  if (!Number.isSafeInteger(shift.orderSequence) || shift.orderSequence < 0) {
+    let request = supabase
+      .from("orders")
+      .select("id", { count: "exact", head: true })
+      .gte("created_at", shift.startedAt)
+      .lte("created_at", new Date().toISOString());
+    const employeeId = shift.employeeId || props.employeeId;
+    if (employeeId) request = request.eq("created_by", employeeId);
+    const { count, error } = await request;
+    if (error) throw error;
+    fallbackSequence = Math.max(0, Number(count || 0) - 1);
+  }
+
+  const assignment = assignShiftOrderNumber(shift, orderId, fallbackSequence);
+  const nextShifts = shiftSessions.value.map(item =>
+    item.id === shift.id ? assignment.shift : item
+  );
+  if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Nomor pesanan shift")) return null;
+  shiftSessions.value = nextShifts;
+  return assignment.orderNumber;
 }
 
 function formatRupiah(value) {
@@ -145,6 +367,332 @@ function formatRupiah(value) {
     currency: "IDR",
     maximumFractionDigits: 0
   }).format(Number(value) || 0);
+}
+
+function loadDeviceData() {
+  cashierStartupPhase.value = "loadingShift";
+  cashierStartupError.value = "";
+  cashierStartupErrorType.value = "";
+  try {
+    const savedOrders = JSON.parse(localStorage.getItem(KASIR_OPEN_ORDERS_KEY) || "[]");
+    const savedShifts = JSON.parse(localStorage.getItem(KASIR_SHIFTS_KEY) || "[]");
+    const savedSettings = JSON.parse(localStorage.getItem(KASIR_DEVICE_SETTINGS_KEY) || "{}");
+    if (
+      !Array.isArray(savedOrders) ||
+      savedOrders.some(order => !order || typeof order.id !== "string" || !Array.isArray(order.items)) ||
+      !Array.isArray(savedShifts) ||
+      savedShifts.some(shift =>
+        !shift ||
+        typeof shift.id !== "string" ||
+        !["open", "closed"].includes(shift.status) ||
+        !Number.isSafeInteger(Number(shift.openingCash))
+      ) ||
+      !savedSettings ||
+      typeof savedSettings !== "object"
+    ) {
+      throw new Error("Data order atau shift lokal tidak valid.");
+    }
+    openOrders.value = savedOrders;
+    shiftSessions.value = savedShifts;
+    const receiptCopies = Number(savedSettings.receiptCopies);
+    deviceSettings.value = {
+      receiptCopies: Number.isInteger(receiptCopies) && receiptCopies >= 1 && receiptCopies <= 5
+        ? receiptCopies
+        : 1
+    };
+    selectedShiftId.value =
+      shiftSessions.value.find(shift => shift.status === "open")?.id ||
+      shiftSessions.value[0]?.id ||
+      "";
+  } catch (error) {
+    console.error("Gagal membaca data kasir di perangkat:", error);
+    errorMessage.value = `Data kasir lokal gagal dibaca: ${error.message}`;
+    cashierStartupError.value = errorMessage.value;
+    cashierStartupErrorType.value = "device";
+  } finally {
+    if (cashierStartupErrorType.value === "device") {
+      cashierStartupPhase.value = "error";
+    } else if (currentShift.value) {
+      void syncCashierStartup();
+    } else {
+      cashierStartupPhase.value = "openingCash";
+    }
+  }
+}
+
+async function syncCashierStartup() {
+  if (cashierStartupSyncing.value) return false;
+  cashierReady.value = false;
+  cashierStartupSyncing.value = true;
+  cashierStartupPhase.value = "syncing";
+  cashierStartupProgress.value = 0;
+  cashierStartupError.value = "";
+  cashierStartupErrorType.value = "";
+
+  const steps = [
+    { label: "Menyinkronkan menu...", load: loadProducts },
+    { label: "Menyinkronkan pajak dan biaya...", load: loadKasirCharges },
+    { label: "Menyinkronkan metode pembayaran...", load: loadPaymentMethods },
+    { label: "Memuat transaksi terbaru...", load: loadOrders }
+  ];
+
+  try {
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index];
+      cashierStartupStep.value = step.label;
+      const loaded = await step.load();
+      if (!loaded) {
+        throw new Error(
+          errorMessage.value ||
+          chargesError.value ||
+          paymentMethodsError.value ||
+          `Gagal ${step.label.toLocaleLowerCase("id-ID")}`
+        );
+      }
+      cashierStartupProgress.value = Math.round(((index + 1) / steps.length) * 100);
+    }
+    cashierStartupStep.value = "Sinkronisasi selesai.";
+    lastSyncAt.value = new Date().toISOString();
+    cashierStartupPhase.value = "ready";
+    cashierReady.value = true;
+    return true;
+  } catch (error) {
+    console.error("Persiapan awal Kasir gagal:", error);
+    cashierStartupError.value = error.message;
+    cashierStartupErrorType.value = "sync";
+    cashierStartupPhase.value = "error";
+    return false;
+  } finally {
+    cashierStartupSyncing.value = false;
+  }
+}
+
+function retryCashierStartup() {
+  if (cashierStartupErrorType.value === "device") {
+    loadDeviceData();
+  } else if (currentShift.value) {
+    void syncCashierStartup();
+  } else {
+    cashierStartupError.value = "";
+    cashierStartupErrorType.value = "";
+    cashierStartupPhase.value = "openingCash";
+  }
+}
+
+function saveDeviceData(key, value, label) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (error) {
+    console.error(`Gagal menyimpan ${label}:`, error);
+    errorMessage.value = `${label} gagal disimpan di perangkat: ${error.message}`;
+    return false;
+  }
+}
+
+function setReceiptCopies(value) {
+  const receiptCopies = Number(value);
+  if (!Number.isInteger(receiptCopies) || receiptCopies < 1 || receiptCopies > 5) {
+    errorMessage.value = "Jumlah cetak harus antara 1 sampai 5.";
+    return;
+  }
+  const nextSettings = { ...deviceSettings.value, receiptCopies };
+  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan printer")) {
+    deviceSettings.value = nextSettings;
+    statusMessage.value = `Nota akan dicetak ${receiptCopies} kali.`;
+  }
+}
+
+async function updateCashInput(event, field) {
+  const input = event.target;
+  const cursor = input.selectionStart ?? input.value.length;
+  const digitsBeforeCursor = input.value.slice(0, cursor).replace(/\D/g, "").length;
+  const formatted = formatCashInputValue(input.value);
+  if (field === "opening") openingCashInput.value = formatted;
+  if (field === "closing") closingCashInput.value = formatted;
+  input.value = formatted;
+
+  let nextCursor = 0;
+  let digitsAtCursor = 0;
+  while (nextCursor < formatted.length && digitsAtCursor < digitsBeforeCursor) {
+    if (/\d/.test(formatted[nextCursor])) digitsAtCursor += 1;
+    nextCursor += 1;
+  }
+  input.setSelectionRange(nextCursor, nextCursor);
+}
+
+async function startShift() {
+  const openingCash = parseCashInput(openingCashInput.value);
+  if (openingCash === null || !Number.isSafeInteger(openingCash) || openingCash < 0) {
+    errorMessage.value = "Kas awal harus berupa angka bulat nol atau lebih.";
+    return;
+  }
+  if (currentShift.value) {
+    errorMessage.value = "Shift masih berjalan. Selesaikan shift aktif terlebih dahulu.";
+    return;
+  }
+  const shift = {
+    id: crypto.randomUUID(),
+    employeeName: props.employeeName.trim() || "Kasir",
+    employeeId: props.employeeId,
+    startedAt: new Date().toISOString(),
+    endedAt: "",
+    openingCash,
+    closingCash: null,
+    orderSequence: 0,
+    orderNumbers: {},
+    status: "open"
+  };
+  const nextShifts = [shift, ...shiftSessions.value];
+  if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Shift kasir")) return;
+  shiftSessions.value = nextShifts;
+  selectedShiftId.value = shift.id;
+  openingCashInput.value = "";
+  endShiftOrders.value = [];
+  endShiftRefunds.value = [];
+  endShiftReportLoaded.value = false;
+  cashierReady.value = false;
+  activeView.value = "menu";
+  if (await syncCashierStartup()) {
+    statusMessage.value = "Shift kasir dimulai.";
+  }
+}
+
+async function endShift() {
+  const closingCash = parseCashInput(closingCashInput.value);
+  if (closingCash === null || !Number.isSafeInteger(closingCash) || closingCash < 0) {
+    errorMessage.value = "Kas akhir harus berupa angka bulat nol atau lebih.";
+    return;
+  }
+  if (!currentShift.value) return;
+  if (endingShift.value) return;
+  endingShift.value = true;
+  try {
+    if (!(await loadEndShiftReport())) return;
+    const shift = currentShift.value;
+    if (!shift) return;
+    const endedAt = new Date().toISOString();
+    const endShiftReport = {
+      paymentTotals: endShiftSummary.value.paymentTotals,
+      itemSales: endShiftSummary.value.itemSales,
+      expectedClosingCash: expectedClosingCash.value,
+      cashVariance: closingCashVariance.value,
+      refundTotal: endShiftSummary.value.refundTotal
+    };
+    const nextShifts = shiftSessions.value.map(item =>
+      item.id === shift.id
+        ? { ...item, endedAt, closingCash, endShiftReport, status: "closed" }
+        : item
+    );
+    if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Shift kasir")) return;
+    shiftSessions.value = nextShifts;
+    selectedShiftId.value = shift.id;
+    closingCashInput.value = "";
+    cashierReady.value = false;
+    cashierStartupPhase.value = "openingCash";
+    cashierStartupError.value = "";
+    cashierStartupErrorType.value = "";
+    openingCashInput.value = "";
+  } finally {
+    endingShift.value = false;
+  }
+}
+
+function saveOpenOrders(nextOrders) {
+  if (!saveDeviceData(KASIR_OPEN_ORDERS_KEY, nextOrders, "Order berjalan")) return false;
+  openOrders.value = nextOrders;
+  return true;
+}
+
+function clearCurrentOrder() {
+  cart.value = [];
+  customerName.value = "";
+  orderType.value = "";
+  activeDraftOrderId.value = "";
+  checkoutRequestId.value = "";
+  cashReceivedInput.value = "";
+}
+
+function parkCurrentOrder() {
+  if (!cart.value.length) {
+    errorMessage.value = "Tambahkan item sebelum menyimpan order berjalan.";
+    return;
+  }
+  const draft = {
+    id: activeDraftOrderId.value || crypto.randomUUID(),
+    customerName: customerName.value,
+    orderType: orderType.value,
+    createdAt: new Date().toISOString(),
+    items: cart.value.map(item => ({ ...item, customizationOptions: [...item.customizationOptions] }))
+  };
+  const nextOrders = [
+    draft,
+    ...openOrders.value.filter(order => order.id !== draft.id)
+  ];
+  if (!saveOpenOrders(nextOrders)) return;
+  clearCurrentOrder();
+  showOpenOrders.value = false;
+  statusMessage.value = `Order ${draft.customerName || "berjalan"} disimpan.`;
+}
+
+async function removeOpenOrder(orderId) {
+  const confirmed = await requestConfirmation("Hapus order berjalan ini?", {
+    confirmLabel: "Hapus order",
+    tone: "danger"
+  });
+  if (!confirmed) return;
+  saveOpenOrders(openOrders.value.filter(order => order.id !== orderId));
+}
+
+function saveOrCancelCurrentOrder() {
+  if (activeDraftOrderId.value) {
+    cancelCurrentOrder();
+    return;
+  }
+  parkCurrentOrder();
+}
+
+async function resumeOpenOrder(order, openBill = false) {
+  if (cart.value.length) {
+    const confirmed = await requestConfirmation("Ganti keranjang saat ini dengan order yang dipilih?", {
+      confirmLabel: "Ganti keranjang"
+    });
+    if (!confirmed) return;
+  }
+  const productsById = new Map(products.value.map(product => [String(product.id), product]));
+  cart.value = order.items.map(item => ({
+    ...item,
+    name: productsById.get(String(item.id))?.name || item.name,
+    customizationOptions: Array.isArray(item.customizationOptions) ? [...item.customizationOptions] : []
+  }));
+  customerName.value = order.customerName || "";
+  orderType.value = order.orderType || "";
+  activeDraftOrderId.value = order.id;
+  checkoutRequestId.value = "";
+  activeView.value = "menu";
+  showOpenOrders.value = false;
+  if (openBill) {
+    if (!customerName.value || !orderType.value) {
+      openCustomerDialog();
+      statusMessage.value = "Lengkapi pelanggan dan jenis pesanan untuk membuka bill.";
+      return;
+    }
+    checkout();
+  }
+}
+
+async function cancelCurrentOrder() {
+  if (!cart.value.length || !activeDraftOrderId.value) return;
+  const confirmed = await requestConfirmation("Batalkan order berjalan ini dan hapus seluruh itemnya?", {
+    confirmLabel: "Batalkan order",
+    tone: "danger"
+  });
+  if (!confirmed) return;
+  if (!saveOpenOrders(openOrders.value.filter(order => order.id !== activeDraftOrderId.value))) return;
+  clearCurrentOrder();
+  customerDialogStep.value = "";
+  activeView.value = "menu";
+  statusMessage.value = "Order dibatalkan.";
 }
 
 function getProductImageUrl(imageReference) {
@@ -195,9 +743,16 @@ async function loadProducts() {
       menu_stock_remaining: Number(product.menu_stock_remaining)
     }));
     products.value = loadedProducts;
+    const productsById = new Map(loadedProducts.map(product => [String(product.id), product]));
+    cart.value = cart.value.map(item => {
+      const currentProduct = productsById.get(String(item.id));
+      return currentProduct ? { ...item, name: currentProduct.name } : item;
+    });
+    return true;
   } catch (error) {
     console.error("Gagal memuat menu Kasir:", error);
     errorMessage.value = `Menu gagal dimuat: ${error.message}`;
+    return false;
   } finally {
     loadingProducts.value = false;
   }
@@ -207,7 +762,7 @@ async function loadKasirCharges() {
   if (!supabase) {
     chargesLoaded.value = false;
     chargesError.value = "Konfigurasi Supabase belum tersedia.";
-    return;
+    return false;
   }
 
   chargesLoading.value = true;
@@ -235,10 +790,12 @@ async function loadKasirCharges() {
       return { ...charge, percentage };
     });
     chargesLoaded.value = true;
+    return true;
   } catch (error) {
     console.error("Gagal memuat Tax dan Additional Fee:", error);
     chargesLoaded.value = false;
     chargesError.value = `Tarif Kasir gagal dimuat: ${error.message}`;
+    return false;
   } finally {
     chargesLoading.value = false;
   }
@@ -248,11 +805,13 @@ async function loadPaymentMethods() {
   if (!supabase) {
     paymentMethodsError.value = "Konfigurasi Supabase belum tersedia.";
     paymentMethods.value = [];
+    paymentMethodsLoaded.value = false;
     selectedPaymentMethodId.value = null;
-    return;
+    return false;
   }
 
   paymentMethodsLoading.value = true;
+  paymentMethodsLoaded.value = false;
   paymentMethodsError.value = "";
   try {
     const { data, error } = await supabase
@@ -271,6 +830,7 @@ async function loadPaymentMethods() {
       return { ...method, id, title };
     });
     paymentMethods.value = loadedMethods;
+    paymentMethodsLoaded.value = true;
     if (!loadedMethods.some(method => String(method.id) === String(selectedPaymentMethodId.value))) {
       const nextMethodId = loadedMethods[0]?.id || null;
       if (String(nextMethodId) !== String(selectedPaymentMethodId.value)) {
@@ -278,9 +838,11 @@ async function loadPaymentMethods() {
       }
       selectedPaymentMethodId.value = nextMethodId;
     }
+    return true;
   } catch (error) {
     console.error("Gagal memuat metode pembayaran:", error);
     paymentMethodsError.value = `Metode pembayaran gagal dimuat: ${error.message}`;
+    return false;
   } finally {
     paymentMethodsLoading.value = false;
   }
@@ -398,7 +960,20 @@ function saveCustomerDetails() {
     customerDialogError.value = "Pilih Dine In atau Take Away.";
     return;
   }
-  customerName.value = customerNameDraft.value.trim();
+  const name = customerNameDraft.value.trim();
+  if (activeDraftOrderId.value) {
+    if (!openOrders.value.some(order => order.id === activeDraftOrderId.value)) {
+      customerDialogError.value = "Order berjalan yang dipilih tidak ditemukan.";
+      return;
+    }
+    const updatedOrders = openOrders.value.map(order =>
+      order.id === activeDraftOrderId.value
+        ? { ...order, customerName: name, orderType: draftOrderType.value }
+        : order
+    );
+    if (!saveOpenOrders(updatedOrders)) return;
+  }
+  customerName.value = name;
   orderType.value = draftOrderType.value;
   checkoutRequestId.value = "";
   customerDialogError.value = "";
@@ -462,7 +1037,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -535,10 +1110,25 @@ async function confirmPayment() {
     if (error) throw error;
     if (!result?.order_id) throw new Error("Respons checkout Supabase tidak valid.");
 
+    let displayOrderNumber = result.order_id;
+    try {
+      const assignedNumber = await recordShiftOrderNumber(result.order_id);
+      if (assignedNumber === null) {
+        receiptWarning.value = "Pembayaran tersimpan, tetapi nomor urut shift tidak dapat disimpan di perangkat.";
+      } else {
+        displayOrderNumber = assignedNumber;
+      }
+    } catch (error) {
+      console.error("Nomor pesanan shift gagal disimpan:", error);
+      receiptWarning.value =
+        `Pembayaran tersimpan, tetapi nomor urut shift gagal dibuat: ${error.message}`;
+    }
+
     const preview = paymentPreview.value;
     const fallbackReceipt = {
       ...preview,
       orderId: result.order_id,
+      displayOrderNumber,
       customerName: result.customer_name || customerName.value,
       orderType: result.order_type || orderType.value,
       createdAt: result.created_at || new Date().toISOString(),
@@ -550,8 +1140,10 @@ async function confirmPayment() {
       recipeMismatchCount: Number(result.recipe_mismatch_count) || 0
     };
     if (fallbackReceipt.recipeMismatchCount > 0) {
-      receiptWarning.value =
-        `Ada ${fallbackReceipt.recipeMismatchCount} bagian resep yang belum cocok. Checkout tetap berhasil; bahan yang cocok tetap dicatat ke Out inventory, sedangkan bagian yang tidak cocok dilewati.`;
+      receiptWarning.value = [
+        receiptWarning.value,
+        `Ada ${fallbackReceipt.recipeMismatchCount} bagian resep yang belum cocok. Checkout tetap berhasil; bahan yang cocok tetap dicatat ke Out inventory, sedangkan bagian yang tidak cocok dilewati.`
+      ].filter(Boolean).join(" ");
     }
     completedOrder.value = fallbackReceipt;
     void loadSavedOrderDetails(result.order_id, checkoutRequestId.value, fallbackReceipt);
@@ -563,39 +1155,284 @@ async function confirmPayment() {
   }
 }
 
-function finishPayment() {
+async function finishPayment() {
   if (!completedOrder.value) return;
   statusMessage.value =
-    `Transaksi #${completedOrder.value.orderId} berhasil · ${formatRupiah(completedOrder.value.total)}.`;
-  cart.value = [];
-  customerName.value = "";
-  orderType.value = "";
-  checkoutRequestId.value = "";
+    `Transaksi #${completedOrder.value.displayOrderNumber ?? completedOrder.value.orderId} berhasil · ${formatRupiah(completedOrder.value.total)}.`;
+  const draftRemoved = !activeDraftOrderId.value ||
+    saveOpenOrders(openOrders.value.filter(order => order.id !== activeDraftOrderId.value));
+  clearCurrentOrder();
   selectedPaymentMethodId.value = null;
-  cashReceivedInput.value = "";
   completedOrder.value = null;
   receiptWarning.value = "";
   activeView.value = "menu";
+  if (!draftRemoved) {
+    await nextTick();
+    errorMessage.value = "Pembayaran berhasil, tetapi order lokal tidak dapat dihapus. Hapus order tersebut dari daftar Order.";
+  }
 }
 
 async function loadOrders() {
+  const requestId = ++orderLoadRequestId;
   loadingOrders.value = true;
   errorMessage.value = "";
   try {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
-    const { data, error } = await supabase
+    let request = supabase
       .from("orders")
-      .select("id, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
-      .order("id", { ascending: false })
-      .limit(100);
-    if (error) throw error;
-    orders.value = data;
+      .select("id, created_by, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .order("id", { ascending: false });
+    if (activeView.value === "history" && historyDate.value) {
+      const start = new Date(`${historyDate.value}T00:00:00`);
+      const end = new Date(start);
+      end.setDate(end.getDate() + 1);
+      request = request.gte("created_at", start.toISOString()).lt("created_at", end.toISOString());
+    } else if (activeView.value === "shift" && selectedShift.value) {
+      request = request
+        .gte("created_at", selectedShift.value.startedAt)
+        .lte("created_at", selectedShift.value.endedAt || new Date().toISOString());
+      const employeeId = selectedShift.value.employeeId || props.employeeId;
+      if (employeeId) request = request.eq("created_by", employeeId);
+    } else {
+      request = request.limit(100);
+    }
+
+    const loadedOrders = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data, error } = await request.range(offset, offset + 499);
+      if (error) throw error;
+      const page = data || [];
+      loadedOrders.push(...page);
+      if (page.length < 500) break;
+    }
+    if (requestId !== orderLoadRequestId) return true;
+    orders.value = loadedOrders;
+    return true;
   } catch (error) {
+    if (requestId !== orderLoadRequestId) return false;
     console.error("Gagal memuat transaksi Kasir:", error);
     errorMessage.value = `Daftar transaksi gagal dimuat: ${error.message}`;
+    return false;
   } finally {
-    loadingOrders.value = false;
+    if (requestId === orderLoadRequestId) loadingOrders.value = false;
   }
+}
+
+async function loadEndShiftReport() {
+  const requestId = ++endShiftReportRequestId;
+  const shift = currentShift.value;
+  endShiftReportLoading.value = true;
+  endShiftReportLoaded.value = false;
+  endShiftReportShiftId.value = "";
+  endShiftOrders.value = [];
+  endShiftRefunds.value = [];
+  endShiftReportError.value = "";
+  if (!shift) {
+    endShiftReportLoading.value = false;
+    endShiftReportError.value = "Tidak ada shift aktif untuk dibuatkan rekap.";
+    return false;
+  }
+
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!paymentMethodsLoaded.value && !(await loadPaymentMethods())) {
+      throw new Error(paymentMethodsError.value || "Metode pembayaran belum tersedia.");
+    }
+    const employeeId = shift.employeeId || props.employeeId;
+    if (!employeeId) throw new Error("ID akun kasir tidak tersedia untuk rekap shift.");
+    const reportEndedAt = new Date().toISOString();
+    const ordersRequest = supabase
+      .from("orders")
+      .select("id, payment_method_title, total, created_at, order_items(product_name, quantity)")
+      .eq("created_by", employeeId)
+      .gte("created_at", shift.startedAt)
+      .lte("created_at", reportEndedAt)
+      .order("created_at", { ascending: true });
+    const refundsRequest = supabase
+      .from("order_item_refunds")
+      .select("quantity, amount, order_item:order_items!inner(product_name, order_id)")
+      .eq("refunded_by", employeeId)
+      .gte("created_at", shift.startedAt)
+      .lte("created_at", reportEndedAt)
+      .order("created_at", { ascending: true });
+
+    const [loadedOrders, loadedRefundRows] = await Promise.all([
+      (async () => {
+        const rows = [];
+        for (let offset = 0; ; offset += 500) {
+          const { data, error } = await ordersRequest.range(offset, offset + 499);
+          if (error) throw error;
+          const page = data || [];
+          rows.push(...page);
+          if (page.length < 500) break;
+        }
+        return rows;
+      })(),
+      (async () => {
+        const rows = [];
+        for (let offset = 0; ; offset += 500) {
+          const { data, error } = await refundsRequest.range(offset, offset + 499);
+          if (error) throw error;
+          const page = data || [];
+          rows.push(...page);
+          if (page.length < 500) break;
+        }
+        return rows;
+      })()
+    ]);
+
+    const orderIds = [...new Set(loadedRefundRows.map(row => {
+      const item = Array.isArray(row.order_item) ? row.order_item[0] : row.order_item;
+      return item?.order_id === null || item?.order_id === undefined
+        ? ""
+        : String(item.order_id);
+    }).filter(Boolean))];
+    const refundOrdersById = new Map();
+    for (let offset = 0; offset < orderIds.length; offset += 500) {
+      const batch = orderIds.slice(offset, offset + 500);
+      const { data, error } = await supabase
+        .from("orders")
+        .select("id, payment_method_title")
+        .in("id", batch);
+      if (error) throw error;
+      for (const order of data || []) {
+        refundOrdersById.set(String(order.id), order);
+      }
+    }
+
+    const refunds = loadedRefundRows.map(row => {
+      const item = Array.isArray(row.order_item) ? row.order_item[0] : row.order_item;
+      const order = refundOrdersById.get(String(item?.order_id));
+      if (!item || !order) {
+        throw new Error("Data pesanan untuk refund tidak lengkap.");
+      }
+      return {
+        quantity: row.quantity,
+        amount: row.amount,
+        product_name: item.product_name,
+        payment_method_title: order.payment_method_title
+      };
+    });
+    if (
+      requestId !== endShiftReportRequestId ||
+      currentShift.value?.id !== shift.id
+    ) return false;
+    endShiftOrders.value = loadedOrders;
+    endShiftRefunds.value = refunds;
+    endShiftReportLoaded.value = true;
+    endShiftReportShiftId.value = shift.id;
+    return true;
+  } catch (error) {
+    if (requestId !== endShiftReportRequestId) return false;
+    console.error("Gagal memuat rekap End Shift:", error);
+    endShiftReportError.value = `Rekap End Shift gagal dimuat: ${error.message}`;
+    return false;
+  } finally {
+    if (requestId === endShiftReportRequestId) endShiftReportLoading.value = false;
+  }
+}
+
+async function refreshOrders() {
+  const requests = [loadOrders()];
+  if (activeView.value === "shift" && selectedShift.value?.status === "open") {
+    requests.push(loadEndShiftReport());
+  }
+  await Promise.all(requests);
+}
+
+async function refundSelectedItems(items) {
+  if (!supabase || !selectedOrder.value || !items.length || refunding.value) return;
+  const labels = items.map(({ item_id, quantity }) => {
+    const item = selectedOrder.value.order_items.find(row => row.id === item_id);
+    return `${item?.product_name || "Item"} × ${quantity}`;
+  });
+  const confirmed = await requestConfirmation(
+    `Catat refund untuk ${labels.join(", ")}? Refund yang tercatat tidak dapat dibatalkan.`,
+    { title: "Konfirmasi refund", confirmLabel: "Catat refund", tone: "danger" }
+  );
+  if (!confirmed) return;
+  refunding.value = true;
+  try {
+    const { data, error } = await supabase.rpc("refund_kasir_order_items", {
+      p_order_id: selectedOrder.value.id,
+      p_items: items
+    });
+    if (error) throw error;
+    if (!data || !Array.isArray(data.items)) throw new Error("Respons refund Supabase tidak valid.");
+    statusMessage.value = `Refund tercatat sebesar ${formatRupiah(data.total_amount)}.`;
+    const selectedId = selectedOrder.value.id;
+    await loadOrders();
+    const refreshedOrder = orders.value.find(order => order.id === selectedId);
+    selectedOrder.value = refreshedOrder
+      ? { ...refreshedOrder, displayOrderNumber: getOrderDisplayNumber(refreshedOrder) }
+      : null;
+  } catch (error) {
+    console.error("Refund transaksi Kasir gagal:", error);
+    errorMessage.value = `Refund gagal dicatat: ${error.message}`;
+  } finally {
+    refunding.value = false;
+  }
+}
+
+async function syncKasirData() {
+  if (syncing.value) return;
+  syncing.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const results = await Promise.all([
+      loadProducts(),
+      loadKasirCharges(),
+      loadPaymentMethods(),
+      loadOrders()
+    ]);
+    if (results.some(success => !success)) {
+      throw new Error("Sebagian data gagal dimuat. Periksa pesan kesalahan dan coba lagi.");
+    }
+    lastSyncAt.value = new Date().toISOString();
+    statusMessage.value = `Sinkronisasi selesai · ${formatTimestamp(lastSyncAt.value)}.`;
+  } catch (error) {
+    console.error("Sinkronisasi Kasir gagal:", error);
+    errorMessage.value = `Sinkronisasi gagal: ${error.message}`;
+  } finally {
+    syncing.value = false;
+  }
+}
+
+async function printCrewOrder() {
+  if (!cart.value.length) return;
+  crewOrderForPrint.value = {
+    customerName: customerName.value,
+    orderType: orderType.value,
+    createdAt: new Date().toISOString(),
+    items: cart.value.map(item => ({
+      name: item.name,
+      quantity: item.quantity,
+      notes: cartItemNotes(item)
+    }))
+  };
+  await nextTick();
+  document.body.classList.add("kasir-crew-printing");
+  window.print();
+}
+
+async function testPrint(receiptType) {
+  const isCrewReceipt = receiptType === "crew";
+  crewOrderForPrint.value = {
+    kind: isCrewReceipt ? "crewTest" : "receiptTest",
+    customerName: isCrewReceipt ? "TES NOTA KARYAWAN" : "TES NOTA CUSTOMER",
+    orderType: "Uji cetak",
+    createdAt: new Date().toISOString(),
+    items: [{ name: "Contoh menu", quantity: 1, price: 10000, notes: "" }]
+  };
+  await nextTick();
+  document.body.classList.add("kasir-crew-printing");
+  window.print();
+}
+
+function finishCrewPrint() {
+  document.body.classList.remove("kasir-crew-printing");
+  crewOrderForPrint.value = null;
 }
 
 function onSharedDataUpdated(event) {
@@ -604,28 +1441,142 @@ function onSharedDataUpdated(event) {
   if (event.detail?.table === "payment_methods" && !completedOrder.value) {
     void loadPaymentMethods();
   }
+  if (["orders", "order_items", "order_item_refunds"].includes(event.detail?.table) &&
+    ["history", "shift"].includes(activeView.value)) {
+    void loadOrders();
+  }
+  if (
+    ["orders", "order_items", "order_item_refunds"].includes(event.detail?.table) &&
+    activeView.value === "shift" &&
+    selectedShift.value?.status === "open"
+  ) {
+    void loadEndShiftReport();
+  }
+  if (["orders", "order_items", "order_item_refunds"].includes(event.detail?.table) &&
+    activeView.value === "endShift") {
+    void loadEndShiftReport();
+  }
 }
 
 watch(activeView, view => {
   errorMessage.value = "";
   statusMessage.value = "";
-  if (view === "history") void loadOrders();
+  menuDrawerOpen.value = false;
+  if (view === "history" || view === "shift") void loadOrders();
+  if (
+    view === "endShift" ||
+    (view === "shift" && selectedShift.value?.status === "open")
+  ) {
+    void loadEndShiftReport();
+  }
 });
 
 onMounted(() => {
+  loadDeviceData();
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
-  void loadProducts();
-  void loadKasirCharges();
-  void loadPaymentMethods();
+  window.addEventListener("afterprint", finishCrewPrint);
+  window.addEventListener("online", updateOnlineStatus);
+  window.addEventListener("offline", updateOnlineStatus);
 });
 
 onUnmounted(() => {
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  window.removeEventListener("afterprint", finishCrewPrint);
+  window.removeEventListener("online", updateOnlineStatus);
+  window.removeEventListener("offline", updateOnlineStatus);
+  document.body.classList.remove("kasir-crew-printing");
+});
+
+function updateOnlineStatus() {
+  isOnline.value = navigator.onLine;
+}
+
+watch(historyDate, () => {
+  if (activeView.value === "history") void loadOrders();
+});
+
+watch(selectedShiftId, () => {
+  if (activeView.value === "shift") {
+    void loadOrders();
+    if (selectedShift.value?.status === "open") void loadEndShiftReport();
+  }
 });
 </script>
 
 <template>
+  <main v-if="!cashierReady" class="kasir-startup-page">
+    <header class="kasir-startup-header">
+      <div class="kasir-startup-brand">
+        <img :src="logoUrl" alt="KoPinisi Hub" />
+        <div>
+          <p>KOPINISI · POINT OF SALE</p>
+          <h1>Kasir</h1>
+        </div>
+      </div>
+      <button class="kasir-logout" type="button" @click="emit('logout')">Keluar</button>
+    </header>
+
+    <section class="kasir-startup-card">
+      <form v-if="cashierStartupPhase === 'openingCash'" @submit.prevent="startShift">
+        <h2>Kas Awal</h2>
+        <p>Hitung dan masukkan total uang fisik di mesin kasir sebelum memulai shift.</p>
+        <p v-if="errorMessage" class="kasir-notice error">{{ errorMessage }}</p>
+        <label>
+          Total Kas Awal
+          <div class="kasir-currency-field">
+            <span>Rp</span>
+            <input
+              :value="openingCashInput"
+              type="text"
+              inputmode="numeric"
+              autocomplete="off"
+              placeholder="0"
+              autofocus
+              required
+              @input="updateCashInput($event, 'opening')"
+            />
+          </div>
+        </label>
+        <button class="kasir-checkout" type="submit" :disabled="cashierStartupSyncing">
+          Mulai shift dan sinkronkan
+        </button>
+      </form>
+
+      <div v-else-if="cashierStartupPhase === 'syncing'" class="kasir-startup-progress">
+        <div class="kasir-startup-spinner" aria-hidden="true"></div>
+        <h2>Menyiapkan Kasir</h2>
+        <p>{{ cashierStartupStep }}</p>
+        <div
+          class="kasir-progress-track"
+          role="progressbar"
+          :aria-valuenow="cashierStartupProgress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-label="Sinkronisasi data Kasir"
+        >
+          <span :style="{ width: `${cashierStartupProgress}%` }"></span>
+        </div>
+        <strong>{{ cashierStartupProgress }}%</strong>
+      </div>
+
+      <div v-else-if="cashierStartupPhase === 'error'" class="kasir-startup-error">
+        <h2>Kasir belum siap</h2>
+        <p>{{ cashierStartupError }}</p>
+        <button class="kasir-checkout" type="button" @click="retryCashierStartup">
+          {{ cashierStartupErrorType === "device" ? "Coba lagi" : "Coba sinkron lagi" }}
+        </button>
+      </div>
+
+      <div v-else class="kasir-startup-progress">
+        <div class="kasir-startup-spinner" aria-hidden="true"></div>
+        <h2>Menyiapkan shift</h2>
+        <p>Memeriksa data shift di perangkat...</p>
+      </div>
+    </section>
+  </main>
+
   <main
+    v-else
     class="kasir-page"
     :class="{
       'kasir-menu-view': activeView === 'menu',
@@ -636,21 +1587,15 @@ onUnmounted(() => {
       <div class="kasir-brand">
         <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-brand-logo" />
         <div>
-          <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
+          <div class="kasir-brand-title">
+            <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
+          </div>
           <h1>Kasir</h1>
         </div>
       </div>
       <div class="kasir-heading-actions">
-        <nav v-if="activeView !== 'payment'" class="kasir-tabs" aria-label="Menu Kasir">
-          <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">
-            ☕ Menu
-          </button>
-          <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">
-            📋 History
-          </button>
-        </nav>
         <button
-          v-else
+          v-if="activeView === 'payment'"
           class="kasir-payment-header-back"
           type="button"
           :disabled="checkingOut || Boolean(completedOrder)"
@@ -658,13 +1603,46 @@ onUnmounted(() => {
         >
           ← Kembali ke keranjang
         </button>
-        <button class="kasir-logout" type="button" @click="emit('logout')">Keluar</button>
+        <button
+          class="kasir-menu-toggle"
+          type="button"
+          aria-label="Buka menu kasir"
+          :aria-expanded="menuDrawerOpen"
+          :disabled="activeView === 'payment' && (checkingOut || Boolean(completedOrder))"
+          @click="menuDrawerOpen = !menuDrawerOpen"
+        >
+          <span :class="{ open: menuDrawerOpen }"></span>
+          <span :class="{ open: menuDrawerOpen }"></span>
+          <span :class="{ open: menuDrawerOpen }"></span>
+        </button>
       </div>
     </header>
 
-    <p v-if="logoutError" class="kasir-notice error" role="alert">{{ logoutError }}</p>
-    <p v-if="errorMessage" class="kasir-notice error" role="alert">{{ errorMessage }}</p>
-    <p v-if="statusMessage" class="kasir-notice success" role="status">{{ statusMessage }}</p>
+    <Teleport to="body">
+      <Transition name="kasir-drawer">
+        <div
+          v-if="menuDrawerOpen"
+          class="kasir-drawer-backdrop"
+          @click.self="menuDrawerOpen = false"
+        >
+          <nav class="kasir-drawer" aria-label="Navigasi Kasir">
+            <p class="kasir-drawer-title">Menu Kasir</p>
+            <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">☕ Menu</button>
+            <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">▤ Transaksi</button>
+            <button type="button" :class="{ active: activeView === 'shift' }" @click="activeView = 'shift'">◷ Shift karyawan</button>
+            <button type="button" :class="{ active: activeView === 'settings' }" @click="activeView = 'settings'">⚙ Pengaturan</button>
+            <button
+              class="kasir-drawer-end-shift"
+              type="button"
+              :disabled="!currentShift"
+              @click="activeView = 'endShift'"
+            >
+              Akhiri Shift
+            </button>
+          </nav>
+        </div>
+      </Transition>
+    </Teleport>
 
     <KasirPaymentPage
       v-if="activeView === 'payment'"
@@ -676,7 +1654,6 @@ onUnmounted(() => {
       :methods-error="paymentMethodsError"
       :processing="checkingOut"
       :completed="Boolean(completedOrder)"
-      :receipt-warning="receiptWarning"
       @select-method="selectPaymentMethod"
       @cash-digit="addCashDigit"
       @cash-backspace="removeCashDigit"
@@ -770,7 +1747,23 @@ onUnmounted(() => {
       </main>
 
       <aside class="kasir-cart" aria-label="Keranjang">
-        <h2>Keranjang</h2>
+        <div class="kasir-cart-actions">
+          <button
+            class="kasir-customer-trigger"
+            type="button"
+            :aria-label="customerName ? `Ubah pelanggan ${customerName}` : 'Tambah pelanggan'"
+            @click="openCustomerDialog"
+          >
+            {{ customerName ? `${customerName} · ${orderType}` : "+ Pelanggan" }}
+          </button>
+          <button
+            class="kasir-orders-trigger"
+            type="button"
+            @click="showOpenOrders = true"
+          >
+            Order
+          </button>
+        </div>
         <div class="kasir-cart-items">
           <p v-if="!cart.length" class="kasir-empty">Belum ada menu dipilih.</p>
           <article v-for="item in cart" :key="item.cartItemId" class="kasir-cart-item">
@@ -792,14 +1785,19 @@ onUnmounted(() => {
             </div>
           </article>
         </div>
-        <button
-          class="kasir-customer-trigger"
-          type="button"
-          :aria-label="customerName ? `Ubah pelanggan ${customerName}` : 'Tambah pelanggan'"
-          @click="openCustomerDialog"
-        >
-          {{ customerName ? `${customerName} · ${orderType}` : "+ Pelanggan" }}
-        </button>
+        <div class="kasir-cart-order-tools">
+          <button
+            type="button"
+            :class="{ cancel: activeDraftOrderId }"
+            :disabled="!cart.length || checkingOut"
+            @click="saveOrCancelCurrentOrder"
+          >
+            {{ activeDraftOrderId ? "Batalkan order" : "Simpan order" }}
+          </button>
+          <button type="button" :disabled="!cart.length || checkingOut" @click="printCrewOrder">
+            Cetak order
+          </button>
+        </div>
         <div class="kasir-summary">
           <div class="kasir-summary-row"><span>Subtotal</span><span>{{ formatRupiah(subtotal) }}</span></div>
           <div v-for="charge in taxCharges" :key="`tax-${charge.id}`" class="kasir-summary-row">
@@ -810,12 +1808,11 @@ onUnmounted(() => {
             <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
             <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
           </div>
-          <p v-if="chargesError" class="kasir-charge-error" role="alert">
-            {{ chargesError }}
+          <div v-if="chargesError" class="kasir-charge-error">
             <button class="kasir-charge-retry" type="button" :disabled="chargesLoading" @click="loadKasirCharges">
               Coba lagi
             </button>
-          </p>
+          </div>
           <p v-else-if="chargesLoading" class="kasir-charge-loading">Memuat tarif...</p>
           <div class="kasir-summary-row total">
             <strong>Total</strong>
@@ -833,46 +1830,308 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <section v-else class="kasir-orders">
+    <section v-else-if="activeView === 'history' || activeView === 'shift'" class="kasir-orders">
       <div class="kasir-subheading">
         <div>
-          <h2>History</h2>
-          <p>Riwayat transaksi terbaru.</p>
+          <h2>{{ activeView === "history" ? "Transaksi" : "Shift karyawan" }}</h2>
+          <p>{{ activeView === "history" ? "Pilih tanggal untuk melihat transaksi." : "Ringkasan transaksi dan kas per shift di perangkat ini." }}</p>
         </div>
-        <button class="kasir-refresh" type="button" :disabled="loadingOrders" @click="loadOrders">
-          {{ loadingOrders ? "Memuat..." : "Muat ulang" }}
+        <button
+          class="kasir-refresh"
+          type="button"
+          :disabled="loadingOrders || (activeView === 'shift' && endShiftReportLoading)"
+          @click="refreshOrders"
+        >
+          {{ loadingOrders || endShiftReportLoading ? "Memuat..." : "Muat ulang" }}
         </button>
+      </div>
+      <label v-if="activeView === 'history'" class="kasir-date-filter">
+        Tanggal transaksi
+        <input v-model="historyDate" type="date" />
+      </label>
+      <div v-if="activeView === 'shift'" class="kasir-shift-management">
+        <form v-if="!currentShift" class="kasir-shift-start" @submit.prevent="startShift">
+          <label>Kas awal
+            <div class="kasir-currency-field">
+              <span>Rp</span>
+              <input :value="openingCashInput" type="text" inputmode="numeric" autocomplete="off" placeholder="0" @input="updateCashInput($event, 'opening')" />
+            </div>
+          </label>
+          <button class="kasir-checkout" type="submit">Mulai shift</button>
+        </form>
+        <div v-else class="kasir-shift-started">
+          <strong>Shift {{ currentShift.employeeName || "Kasir" }} sedang berjalan · dimulai {{ formatTimestamp(currentShift.startedAt) }}</strong>
+          <p>Gunakan tombol Akhiri Shift di menu navigasi untuk mencatat kas akhir dan melihat rekap.</p>
+        </div>
+        <div class="kasir-shift-list">
+          <label v-for="shift in shiftSessions" :key="shift.id" class="kasir-shift-option">
+            <input v-model="selectedShiftId" type="radio" :value="shift.id" />
+            <span>
+              <strong>{{ shift.employeeName || "Kasir" }} · {{ formatTimestamp(shift.startedAt) }}</strong>
+              <small>{{ shift.status === "open" ? "Berjalan" : `Selesai ${formatTimestamp(shift.endedAt)}` }} · Kas awal {{ formatRupiah(shift.openingCash) }}</small>
+            </span>
+          </label>
+          <p v-if="!shiftSessions.length" class="kasir-empty">Belum ada shift di perangkat ini.</p>
+        </div>
+        <div v-if="selectedShift" class="kasir-shift-cash">
+          <span>Status: <strong>{{ selectedShift.status === "open" ? "Berjalan" : "Selesai" }}</strong></span>
+          <span>Karyawan: <strong>{{ selectedShift.employeeName || "Kasir" }}</strong></span>
+          <span>Kas awal: <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
+          <span v-if="selectedShift.closingCash !== null">Kas akhir: <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
+          <span>Waktu: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : "Sekarang" }}</strong></span>
+        </div>
+        <div v-if="selectedShift && !loadingOrders" class="kasir-shift-stats" aria-label="Jumlah penjualan pada shift">
+          <div>
+            <span>Jumlah pesanan</span>
+            <strong>{{ selectedShiftSales.orderCount }}</strong>
+          </div>
+          <div>
+            <span>Total semua item terjual</span>
+            <strong>{{ selectedShiftSales.itemCount }}</strong>
+          </div>
+          <div>
+            <span>Nominal penjualan bersih</span>
+            <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
+          </div>
+        </div>
+        <p v-if="selectedShift && !loadingOrders" class="kasir-shift-stats-note">
+          Nominal mencakup semua metode pembayaran setelah refund; Kas Awal dan Kas Akhir tidak dijumlahkan.
+        </p>
+        <div v-if="selectedShift && selectedShift.endShiftReport" class="kasir-saved-shift-report">
+          <section>
+            <h3>Rekap pembayaran</h3>
+            <div v-for="payment in selectedShift.endShiftReport.paymentTotals" :key="payment.title" class="kasir-summary-row">
+              <span>{{ payment.title }} <small v-if="payment.refundAmount">Refund {{ formatRupiah(payment.refundAmount) }}</small></span>
+              <strong>{{ formatRupiah(payment.amount) }}</strong>
+            </div>
+            <div v-if="selectedShift.endShiftReport.refundTotal" class="kasir-summary-row">
+              <span>Total refund tercatat</span><strong>{{ formatRupiah(selectedShift.endShiftReport.refundTotal) }}</strong>
+            </div>
+            <div class="kasir-summary-row total">
+              <strong>Kas akhir seharusnya</strong>
+              <strong>{{ formatRupiah(selectedShift.endShiftReport.expectedClosingCash) }}</strong>
+            </div>
+            <p>Selisih kas: {{ selectedShift.endShiftReport.cashVariance > 0 ? "+" : "" }}{{ formatRupiah(selectedShift.endShiftReport.cashVariance) }}</p>
+          </section>
+          <section>
+            <h3>Data penjualan per item</h3>
+            <ul>
+              <li v-for="item in selectedShift.endShiftReport.itemSales" :key="item.name">
+                {{ item.name }}: {{ item.quantity }}
+                <small v-if="item.refundedQuantity">· refund {{ item.refundedQuantity }}, bersih {{ item.netQuantity }}</small>
+              </li>
+              <li v-if="!selectedShift.endShiftReport.itemSales.length">Tidak ada item terjual.</li>
+            </ul>
+          </section>
+        </div>
       </div>
       <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
       <div v-else class="kasir-table-wrap">
         <table class="kasir-table">
-          <thead><tr><th>No. Pesanan</th><th>Pelanggan</th><th>Jenis</th><th>Total</th><th>Waktu</th><th>Aksi</th></tr></thead>
+          <thead><tr><th>No. Pesanan</th><th>Pelanggan</th><th>Jenis</th><th>Total</th><th>Refund</th><th>Waktu</th><th>Aksi</th></tr></thead>
           <tbody>
-            <tr v-for="order in orders" :key="order.id">
-              <td>#{{ order.id }}</td>
+            <tr v-for="order in filteredOrders" :key="order.id">
+              <td>#{{ getOrderDisplayNumber(order) }}</td>
               <td>{{ order.customer_name || "—" }}</td>
               <td>{{ order.order_type }}</td>
               <td>{{ formatRupiah(order.total) }}</td>
-              <td>{{ order.created_at ? new Date(order.created_at).toLocaleString("id-ID") : "—" }}</td>
+              <td>{{ refundedAmount(order) ? formatRupiah(refundedAmount(order)) : "—" }}</td>
+              <td>{{ formatTimestamp(order.created_at) }}</td>
               <td>
                 <button
                   class="kasir-order-detail"
                   type="button"
-                  @click="selectedOrder = order"
+                  @click="openOrderDetails(order)"
                 >
                   Detail Nota
                 </button>
               </td>
             </tr>
-            <tr v-if="!orders.length && !loadingOrders">
-              <td colspan="6" class="kasir-empty">Belum ada transaksi.</td>
+            <tr v-if="!filteredOrders.length && !loadingOrders">
+              <td colspan="7" class="kasir-empty">Belum ada transaksi pada pilihan ini.</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <OrderDetailsDialog :order="selectedOrder" @close="selectedOrder = null" />
+    <section v-else-if="activeView === 'endShift'" class="kasir-orders kasir-end-shift">
+      <div class="kasir-subheading">
+        <div>
+          <h2>End Shift</h2>
+          <p v-if="currentShift">Rekap sejak shift dimulai {{ formatTimestamp(currentShift.startedAt) }}.</p>
+          <p v-else>Tidak ada shift yang sedang berjalan.</p>
+        </div>
+        <button class="kasir-refresh" type="button" :disabled="endShiftReportLoading || endingShift" @click="loadEndShiftReport">
+          {{ endShiftReportLoading ? "Memuat..." : "Muat ulang rekap" }}
+        </button>
+      </div>
+      <p v-if="endShiftReportError" class="kasir-notice error">{{ endShiftReportError }}</p>
+      <form v-if="currentShift" class="kasir-end-shift-form" @submit.prevent="endShift">
+        <section class="kasir-end-shift-card">
+          <h3>Rekap kas</h3>
+          <div class="kasir-summary-row">
+            <span>Kas Awal</span><strong>{{ formatRupiah(currentShift.openingCash) }}</strong>
+          </div>
+          <div v-for="payment in endShiftSummary.paymentTotals" :key="payment.title" class="kasir-summary-row">
+            <span>{{ payment.title }} <small v-if="payment.refundAmount">Refund {{ formatRupiah(payment.refundAmount) }}</small></span>
+            <strong>{{ formatRupiah(payment.amount) }}</strong>
+          </div>
+          <div v-if="endShiftSummary.refundTotal" class="kasir-summary-row">
+            <span>Total refund tercatat</span><strong>{{ formatRupiah(endShiftSummary.refundTotal) }}</strong>
+          </div>
+          <div class="kasir-summary-row total">
+            <strong>Kas Akhir seharusnya (Kas Awal + Tunai)</strong>
+            <strong>{{ formatRupiah(expectedClosingCash) }}</strong>
+          </div>
+          <label>Kas Akhir aktual
+            <div class="kasir-currency-field">
+              <span>Rp</span>
+              <input
+                :value="closingCashInput"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder="0"
+                @input="updateCashInput($event, 'closing')"
+              />
+            </div>
+          </label>
+          <p
+            v-if="closingCashVariance !== null"
+            class="kasir-cash-variance"
+            :class="{ positive: closingCashVariance > 0, negative: closingCashVariance < 0 }"
+          >
+            Selisih: {{ closingCashVarianceLabel }}
+          </p>
+        </section>
+        <section class="kasir-end-shift-card">
+          <h3>Data Penjualan Per Item</h3>
+          <p v-if="endShiftReportLoading" class="kasir-empty">Memuat transaksi sejak shift dimulai...</p>
+          <ul v-else-if="endShiftSummary.itemSales.length" class="kasir-item-sales">
+            <li v-for="item in endShiftSummary.itemSales" :key="item.name">
+              <span>
+                {{ item.name }}
+                <small v-if="item.refundedQuantity">Refund {{ item.refundedQuantity }} · bersih {{ item.netQuantity }}</small>
+              </span>
+              <strong>{{ item.quantity }}</strong>
+            </li>
+          </ul>
+          <p v-else class="kasir-empty">Belum ada item terjual pada shift ini.</p>
+        </section>
+        <p class="kasir-end-shift-refund-note">Nominal per metode adalah bersih setelah refund; total refund ditampilkan terpisah. Jumlah item menunjukkan total terjual, beserta kuantitas refund dan penjualan bersihnya.</p>
+        <button
+          class="kasir-checkout kasir-end-shift-submit"
+          type="submit"
+          :disabled="!endShiftReportLoaded || endShiftReportLoading || endingShift || closingCashValue === null"
+        >
+          {{ endingShift ? "Menyimpan rekap..." : "Akhiri Shift" }}
+        </button>
+      </form>
+    </section>
+
+    <section v-else class="kasir-orders kasir-settings">
+      <div class="kasir-subheading">
+        <div>
+          <h2>Pengaturan</h2>
+          <p>Printer nota dan sinkronisasi data kasir.</p>
+        </div>
+      </div>
+      <section class="kasir-setting-card">
+        <h3>Printer nota</h3>
+        <p>Tes nota Customer atau Karyawan secara terpisah. Saat dialog cetak browser muncul, pilih printer fisik yang sesuai.</p>
+        <label>Jumlah cetak
+          <select :value="deviceSettings.receiptCopies" @change="setReceiptCopies($event.target.value)">
+            <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+          </select>
+        </label>
+        <div class="kasir-printer-tests">
+          <button type="button" @click="testPrint('customer')">Tes nota Customer</button>
+          <button type="button" @click="testPrint('crew')">Tes nota Karyawan</button>
+        </div>
+      </section>
+      <section class="kasir-setting-card">
+        <h3>Sinkronisasi</h3>
+        <p>Status jaringan: <strong>{{ isOnline ? "Online" : "Offline" }}</strong></p>
+        <p v-if="lastSyncAt">Sinkron terakhir: {{ formatTimestamp(lastSyncAt) }}</p>
+        <p v-else>Belum ada sinkronisasi manual pada sesi ini.</p>
+        <button class="kasir-checkout" type="button" :disabled="syncing" @click="syncKasirData">
+          {{ syncing ? "Menyinkronkan..." : "Sinkronkan sekarang" }}
+        </button>
+      </section>
+    </section>
+
+    <OrderDetailsDialog
+      :order="selectedOrder"
+      :print-copies="deviceSettings.receiptCopies"
+      :refunding="refunding"
+      @close="selectedOrder = null"
+      @refund-items="refundSelectedItems"
+    />
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
+        <div v-if="showOpenOrders" class="kasir-customization-overlay" @click.self="showOpenOrders = false">
+          <section class="kasir-customization-dialog kasir-open-orders-dialog" role="dialog" aria-modal="true" aria-labelledby="kasir-open-orders-title">
+            <header class="kasir-open-orders-heading">
+              <div>
+                <h2 id="kasir-open-orders-title">Order berjalan</h2>
+                <p>Simpan pesanan sementara atau lanjutkan bill yang sudah ada.</p>
+              </div>
+              <button type="button" aria-label="Tutup daftar order" @click="showOpenOrders = false">×</button>
+            </header>
+            <button type="button" class="kasir-checkout" :disabled="!cart.length" @click="parkCurrentOrder">
+              Simpan keranjang sebagai order berjalan
+            </button>
+            <p v-if="!openOrders.length" class="kasir-empty">Belum ada order berjalan di perangkat ini.</p>
+            <article v-for="order in openOrders" :key="order.id" class="kasir-open-order">
+              <div>
+                <strong>{{ order.customerName || "-" }}</strong>
+                <small>{{ order.items.length }} baris · {{ formatTimestamp(order.createdAt) }} · {{ formatRupiah(order.items.reduce((sum, item) => sum + item.price * item.quantity, 0)) }}</small>
+              </div>
+              <div class="kasir-open-order-actions">
+                <button type="button" @click="resumeOpenOrder(order)">Lanjutkan</button>
+                <button type="button" @click="resumeOpenOrder(order, true)">Open bill</button>
+                <button type="button" class="cancel" @click="removeOpenOrder(order.id)">Hapus</button>
+              </div>
+            </article>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <div v-if="crewOrderForPrint" class="kasir-crew-print" aria-hidden="true">
+      <template v-if="crewOrderForPrint.kind === 'receiptTest'">
+        <article v-for="copy in deviceSettings.receiptCopies" :key="`test-${copy}`" class="kasir-crew-print-copy kasir-test-receipt">
+          <img :src="logoUrl" alt="" />
+          <h1>KoPinisi Coffee &amp; Eatery</h1>
+          <p>NOTA PEMBAYARAN · TES PRINTER</p>
+          <time>{{ formatTimestamp(crewOrderForPrint.createdAt) }}</time>
+          <hr />
+          <div class="kasir-crew-print-item">
+            <strong>1 × Contoh menu</strong>
+            <span>Rp10.000</span>
+          </div>
+          <hr />
+          <strong>Total · Rp10.000</strong>
+          <p>Salinan {{ copy }} / {{ deviceSettings.receiptCopies }}</p>
+        </article>
+      </template>
+      <template v-else>
+        <article v-for="copy in deviceSettings.receiptCopies" :key="`crew-${copy}`" class="kasir-crew-print-copy">
+          <h1>ORDER UNTUK CREW</h1>
+          <p>{{ crewOrderForPrint.customerName || "Pelanggan" }} · {{ crewOrderForPrint.orderType || "Jenis belum dipilih" }}</p>
+          <time>{{ formatTimestamp(crewOrderForPrint.createdAt) }}</time>
+          <hr />
+          <div v-for="(item, index) in crewOrderForPrint.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
+            <strong>{{ item.quantity }} × {{ item.name }}</strong>
+            <small v-if="item.notes">{{ item.notes }}</small>
+          </div>
+          <hr />
+          <p>Salinan crew {{ copy }} / {{ deviceSettings.receiptCopies }}</p>
+        </article>
+      </template>
+    </div>
 
     <Teleport to="body">
       <Transition name="kasir-popup">
@@ -924,9 +2183,6 @@ onUnmounted(() => {
                 </button>
               </div>
             </template>
-            <p v-if="customerDialogError" class="kasir-customization-error" role="alert">
-              {{ customerDialogError }}
-            </p>
             <div class="kasir-customization-actions">
               <template v-if="customerDialogStep === 'name'">
                 <button type="button" @click="customerDialogStep = ''">Batal</button>
@@ -993,10 +2249,48 @@ onUnmounted(() => {
         </div>
       </Transition>
     </Teleport>
+
   </main>
 </template>
 
 <style scoped>
+.kasir-startup-page {
+  --kasir-primary: #16735f;
+  --kasir-primary-dark: #105d4d;
+  --kasir-soft: #e8f4f0;
+  --kasir-border: #dfe7e6;
+  --kasir-ink: #172a33;
+  --kasir-muted: #6b7b82;
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  padding: clamp(16px, 2.4vw, 36px);
+  background: linear-gradient(160deg, rgba(216, 238, 230, .65), transparent 34rem), #f6f8f7;
+  color: var(--kasir-ink);
+}
+.kasir-startup-header { display: flex; width: min(100%, 1100px); align-items: center; justify-content: space-between; gap: 16px; margin: 0 auto; }
+.kasir-startup-brand { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.kasir-startup-brand img { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; }
+.kasir-startup-brand p { margin: 0; color: var(--kasir-muted); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
+.kasir-startup-brand h1 { margin: 3px 0 0; font-size: 25px; }
+.kasir-startup-card { width: min(100%, 460px); margin: auto; padding: clamp(22px, 5vw, 36px); border: 1px solid var(--kasir-border); border-radius: 16px; background: #fff; box-shadow: 0 18px 55px rgb(23 42 51 / 9%); }
+.kasir-startup-card form, .kasir-startup-progress, .kasir-startup-error { display: grid; gap: 14px; }
+.kasir-startup-card h2 { margin: 0; font-size: 23px; }
+.kasir-startup-card p { margin: 0; color: var(--kasir-muted); font-size: 14px; line-height: 1.5; }
+.kasir-startup-card label { display: grid; gap: 7px; color: var(--kasir-ink); font-size: 13px; font-weight: 700; }
+.kasir-startup-card input { min-height: 46px; padding: 9px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; color: var(--kasir-ink); font: inherit; }
+.kasir-startup-card .kasir-currency-field:focus-within { outline: 3px solid rgb(22 115 95 / 22%); border-color: var(--kasir-primary); }
+.kasir-startup-card .kasir-currency-field input:focus-visible { outline: none; }
+.kasir-startup-card .kasir-checkout { width: 100%; }
+.kasir-startup-progress { justify-items: center; text-align: center; }
+.kasir-startup-progress p { min-height: 21px; }
+.kasir-progress-track { width: 100%; height: 10px; overflow: hidden; border-radius: 99px; background: #e8eeec; }
+.kasir-progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--kasir-primary); transition: width .25s ease; }
+.kasir-startup-progress > strong { color: var(--kasir-primary-dark); font-size: 13px; }
+.kasir-startup-spinner { width: 34px; height: 34px; border: 3px solid var(--kasir-soft); border-top-color: var(--kasir-primary); border-radius: 50%; animation: kasir-startup-spin .8s linear infinite; }
+.kasir-startup-error .kasir-checkout { margin-top: 4px; }
+@keyframes kasir-startup-spin { to { transform: rotate(360deg); } }
+
 .kasir-page {
   --kasir-primary: #16735f;
   --kasir-primary-dark: #105d4d;
@@ -1025,9 +2319,10 @@ onUnmounted(() => {
 .kasir-heading h1 { margin: 3px 0 0; font-size: 25px; }
 .kasir-eyebrow { margin: 0; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
 .kasir-heading-actions { display: flex; align-items: center; gap: 10px; }
+.kasir-brand-title { display: flex; align-items: center; gap: 12px; }
 .kasir-payment-header-back { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; }
 .kasir-payment-header-back:disabled { cursor: not-allowed; opacity: .55; }
-.kasir-tabs, .kasir-categories { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-categories { display: flex; flex-wrap: wrap; gap: 8px; }
 .kasir-categories {
   width: 100%;
   flex-wrap: nowrap;
@@ -1037,7 +2332,7 @@ onUnmounted(() => {
   scrollbar-width: thin;
 }
 .kasir-categories button { flex: 0 0 auto; white-space: nowrap; }
-.kasir-tabs button, .kasir-categories button, .kasir-refresh, .kasir-logout {
+.kasir-categories button, .kasir-refresh, .kasir-logout {
   min-height: 38px;
   padding: 8px 13px;
   border: 1px solid var(--kasir-border);
@@ -1045,13 +2340,31 @@ onUnmounted(() => {
   background: #fff;
   color: var(--kasir-ink);
 }
-.kasir-tabs button.active, .kasir-categories button.active, .kasir-order-type button.active {
+.kasir-categories button.active, .kasir-order-type button.active {
   border-color: var(--kasir-primary);
   background: var(--kasir-primary);
   color: white;
 }
 .kasir-logout { border-color: transparent; background: var(--kasir-soft); color: var(--kasir-primary-dark); font-weight: 700; }
 .kasir-logout:hover { background: #d7eee6; }
+.kasir-menu-toggle { display: grid; width: 44px; height: 44px; align-content: center; justify-items: center; gap: 5px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; }
+.kasir-menu-toggle span { display: block; width: 19px; height: 2px; border-radius: 2px; background: currentColor; transition: transform .2s ease, opacity .2s ease; }
+.kasir-menu-toggle span:first-child.open { transform: translateY(7px) rotate(45deg); }
+.kasir-menu-toggle span:nth-child(2).open { opacity: 0; }
+.kasir-menu-toggle span:last-child.open { transform: translateY(-7px) rotate(-45deg); }
+.kasir-menu-toggle:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-drawer-backdrop { position: fixed; z-index: 1400; inset: 0; background: rgb(18 31 25 / 40%); }
+.kasir-drawer { position: absolute; top: 0; right: 0; display: flex; width: min(86vw, 330px); height: 100%; flex-direction: column; gap: 8px; padding: 24px 18px; background: #fff; box-shadow: -16px 0 42px rgb(0 0 0 / 15%); }
+.kasir-drawer-title { margin: 0 0 12px; color: var(--kasir-muted); font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+.kasir-drawer button { min-height: 48px; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; text-align: left; }
+.kasir-drawer button:hover, .kasir-drawer button.active { background: var(--kasir-soft); color: var(--kasir-primary-dark); }
+.kasir-drawer .kasir-drawer-end-shift { margin-top: auto; border: 1px solid #f0c9c6; background: #fff0ef; color: #9f3430; }
+.kasir-drawer .kasir-drawer-end-shift:hover:not(:disabled) { background: #ffe4e1; color: #8e2925; }
+.kasir-drawer .kasir-drawer-end-shift:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-drawer-enter-active, .kasir-drawer-leave-active { transition: opacity .2s ease; }
+.kasir-drawer-enter-active .kasir-drawer, .kasir-drawer-leave-active .kasir-drawer { transition: transform .24s cubic-bezier(.2, .8, .2, 1); }
+.kasir-drawer-enter-from, .kasir-drawer-leave-to { opacity: 0; }
+.kasir-drawer-enter-from .kasir-drawer, .kasir-drawer-leave-to .kasir-drawer { transform: translateX(100%); }
 .kasir-notice { margin: 12px 0; padding: 11px 13px; border-radius: 9px; font-size: 13px; }
 .kasir-notice.error { background: #fff0ef; color: #9f3430; }
 .kasir-notice.success { background: #eff6f4; color: #31574e; }
@@ -1071,7 +2384,7 @@ onUnmounted(() => {
 .kasir-menu-title { margin-bottom: 12px; }
 .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; }
 .kasir-refresh { min-height: 34px; padding: 6px 11px; }
-.kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 12px; }
+.kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); column-gap: 12px; row-gap: 20px; }
 .kasir-product { position: relative; isolation: isolate; display: flex; min-width: 0; min-height: 210px; aspect-ratio: 1; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; }
 .kasir-product::after { position: absolute; z-index: 1; inset: 32% 0 0; background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .8)); content: ""; pointer-events: none; }
 .kasir-product:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kasir-primary); background: #f7fbf9; }
@@ -1098,8 +2411,14 @@ onUnmounted(() => {
 .kasir-cart-item-customize strong { font-size: 13px; }
 .kasir-cart-item-customize small { color: var(--kasir-primary-dark); }
 .kasir-cart-item-customize span { color: var(--kasir-muted); font-size: 11px; }
-.kasir-customer-trigger { width: 100%; min-height: 40px; margin: 0 0 12px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 78px; gap: 8px; margin-bottom: 10px; }
+.kasir-customer-trigger { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .kasir-customer-trigger:hover { background: #d7eee6; }
+.kasir-orders-trigger { min-height: 40px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-weight: 750; }
+.kasir-cart-order-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.kasir-cart-order-tools button { min-height: 34px; padding: 6px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 11px; font-weight: 700; }
+.kasir-cart-order-tools button.cancel, .kasir-open-order-actions button.cancel { color: #a33; background: #fff5f4; }
+.kasir-cart-order-tools button:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-quantity { display: flex; align-items: center; gap: 8px; }
 .kasir-quantity button { width: 27px; height: 27px; border: 0; border-radius: 6px; background: var(--kasir-soft); color: var(--kasir-primary-dark); }
 .kasir-quantity button.remove { margin-left: auto; background: #f1dede; color: #a33; }
@@ -1119,6 +2438,83 @@ onUnmounted(() => {
 .kasir-table { width: 100%; border-collapse: collapse; background: white; }
 .kasir-table th, .kasir-table td { padding: 12px; border-bottom: 1px solid var(--kasir-border); text-align: left; }
 .kasir-table th { background: #f3f8f6; font-size: 12px; }
+.kasir-date-filter, .kasir-setting-card label, .kasir-shift-start label, .kasir-shift-started label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
+.kasir-date-filter { width: min(100%, 260px); margin: 0 0 14px; }
+.kasir-date-filter input, .kasir-setting-card select, .kasir-shift-start input, .kasir-shift-started input { min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
+.kasir-shift-management { display: grid; gap: 14px; margin-bottom: 16px; }
+.kasir-shift-start, .kasir-shift-started { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 13px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; }
+.kasir-shift-start label, .kasir-shift-started label { min-width: 180px; }
+.kasir-shift-started { align-items: center; justify-content: space-between; }
+.kasir-shift-started strong { flex: 1 1 100%; }
+.kasir-shift-started p { flex: 1 1 100%; margin: 0; color: var(--kasir-muted); font-size: 13px; }
+.kasir-shift-started button, .kasir-shift-start button:not(.kasir-checkout) { min-height: 38px; padding: 8px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
+.kasir-shift-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-shift-option { display: flex; min-width: min(100%, 250px); align-items: flex-start; gap: 8px; padding: 10px; border: 1px solid var(--kasir-border); border-radius: 8px; cursor: pointer; }
+.kasir-shift-option span { display: grid; gap: 4px; }
+.kasir-shift-option small { color: var(--kasir-muted); }
+.kasir-shift-cash { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px; border-radius: 8px; background: var(--kasir-soft); font-size: 12px; }
+.kasir-shift-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.kasir-shift-stats > div { display: grid; gap: 6px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #f7faf8; }
+.kasir-shift-stats span { color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
+.kasir-shift-stats strong { color: var(--kasir-primary-dark); font-size: 23px; }
+.kasir-shift-stats-note { margin: -7px 0 0; color: var(--kasir-muted); font-size: 11px; }
+.kasir-saved-shift-report { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 10px; }
+.kasir-saved-shift-report h3, .kasir-end-shift-card h3 { margin: 0 0 12px; font-size: 15px; }
+.kasir-saved-shift-report .kasir-summary-row { margin-bottom: 8px; }
+.kasir-saved-shift-report small, .kasir-item-sales small { display: block; margin-top: 3px; color: var(--kasir-muted); font-size: 11px; font-weight: 400; }
+.kasir-saved-shift-report .kasir-summary-row.total { margin-top: 10px; }
+.kasir-saved-shift-report p { margin: 8px 0 0; font-size: 12px; font-weight: 700; }
+.kasir-saved-shift-report ul { margin: 0; padding-left: 18px; color: var(--kasir-ink); font-size: 13px; }
+.kasir-end-shift { display: grid; align-content: start; gap: 14px; }
+.kasir-end-shift .kasir-subheading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+.kasir-end-shift-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 14px; }
+.kasir-end-shift-card { min-width: 0; padding: 16px; border: 1px solid var(--kasir-border); border-radius: 11px; background: #f7faf8; }
+.kasir-end-shift-card .kasir-summary-row { gap: 12px; margin-bottom: 10px; }
+.kasir-end-shift-card .kasir-summary-row.total { align-items: flex-start; }
+.kasir-end-shift-card .kasir-summary-row.total strong:first-child { max-width: 65%; }
+.kasir-end-shift-card label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
+.kasir-end-shift-card input { min-height: 42px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
+.kasir-currency-field { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; }
+.kasir-currency-field > span { flex: 0 0 auto; padding-left: 11px; color: var(--kasir-muted); font-weight: 800; }
+.kasir-currency-field input { width: 100%; min-width: 0; flex: 1 1 auto; border: 0 !important; border-radius: 8px; background: transparent !important; text-align: right; font-variant-numeric: tabular-nums; }
+.kasir-currency-field input:focus-visible { outline: none; }
+.kasir-currency-field:focus-within { border-color: var(--kasir-primary); box-shadow: 0 0 0 2px rgb(22 115 95 / 16%); }
+.kasir-cash-variance { margin: 10px 0 0; color: var(--kasir-primary-dark); font-size: 14px; font-weight: 800; }
+.kasir-cash-variance.positive { color: #28634e; }
+.kasir-cash-variance.negative { color: #a33; }
+.kasir-item-sales { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; }
+.kasir-item-sales li { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--kasir-border); font-size: 13px; }
+.kasir-end-shift-refund-note { grid-column: 1 / -1; margin: 0; color: var(--kasir-muted); font-size: 12px; }
+.kasir-end-shift-submit { grid-column: 1 / -1; justify-self: end; min-width: min(100%, 190px); }
+.kasir-settings { display: grid; align-content: start; gap: 14px; }
+.kasir-setting-card { display: grid; justify-items: start; gap: 10px; padding: 15px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; }
+.kasir-setting-card h3, .kasir-setting-card p { margin: 0; }
+.kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; }
+.kasir-setting-card label { width: min(100%, 240px); }
+.kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
+.kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }
+.kasir-setting-card button:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-printer-tests { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-open-orders-dialog { width: min(100%, 560px); max-height: 90vh; overflow-y: auto; }
+.kasir-open-orders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; }
+.kasir-open-orders-heading p { margin-top: 5px; }
+.kasir-open-orders-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; }
+.kasir-open-order { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; }
+.kasir-open-order > div:first-child { display: grid; gap: 4px; }
+.kasir-open-order small { color: var(--kasir-muted); }
+.kasir-open-order-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.kasir-open-order-actions button { min-height: 32px; padding: 6px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
+.kasir-crew-print { display: none; }
+.kasir-crew-print-copy { width: 72mm; padding: 3mm; color: #111; background: #fff; font: 10pt/1.35 Arial, sans-serif; }
+.kasir-crew-print-copy h1 { margin: 0 0 6px; font-size: 14pt; text-align: center; }
+.kasir-crew-print-copy p, .kasir-crew-print-copy time { display: block; margin: 3px 0; font-size: 9pt; }
+.kasir-crew-print-item { display: grid; gap: 3px; margin: 8px 0; }
+.kasir-crew-print-item small { white-space: pre-wrap; }
+.kasir-test-receipt { text-align: center; }
+.kasir-test-receipt img { display: block; width: min(100%, 38mm); max-height: 18mm; margin: 0 auto 4px; object-fit: contain; }
+.kasir-test-receipt h1 { font-size: 11pt; }
+.kasir-test-receipt .kasir-crew-print-item { grid-template-columns: 1fr auto; text-align: left; }
 .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); }
 .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
 .kasir-popup-enter-active, .kasir-popup-leave-active { transition: opacity .18s ease; }
@@ -1146,7 +2542,9 @@ onUnmounted(() => {
   .kasir-popup-enter-active,
   .kasir-popup-leave-active,
   .kasir-popup-enter-active .kasir-customization-dialog,
-  .kasir-popup-leave-active .kasir-customization-dialog {
+  .kasir-popup-leave-active .kasir-customization-dialog,
+  .kasir-drawer-enter-active,
+  .kasir-drawer-leave-active {
     transition-duration: .01ms;
   }
 }
@@ -1223,7 +2621,7 @@ onUnmounted(() => {
   }
 
   .kasir-page.kasir-menu-view .kasir-layout {
-    grid-template-columns: minmax(0, 1fr) 250px;
+    grid-template-columns: minmax(0, 1fr) 300px;
     gap: 8px;
   }
 
@@ -1233,26 +2631,83 @@ onUnmounted(() => {
   }
 
   .kasir-page.kasir-menu-view .kasir-products {
-    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
-    gap: 7px;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    column-gap: 7px;
+    row-gap: 20px;
   }
 
   .kasir-page.kasir-menu-view .kasir-product {
-    min-height: 200px;
+    min-height: 160px;
   }
 
   .kasir-page.kasir-menu-view .kasir-product-info {
-    padding: 10px;
+    gap: 4px;
+    padding: 8px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product-info h3 {
+    font-size: 12px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product-info p,
+  .kasir-page.kasir-menu-view .kasir-product-info small {
+    font-size: 10px;
+    line-height: 1.2;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product-info strong {
+    font-size: 11px;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 900px) {
+  .kasir-page.kasir-menu-view {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-layout {
+    flex: 0 0 auto;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 600px) {
-  .kasir-heading, .kasir-subheading { align-items: flex-start; flex-direction: column; }
-  .kasir-heading-actions { width: 100%; align-items: stretch; flex-direction: column; }
-  .kasir-tabs { width: 100%; }
-  .kasir-tabs button { flex: 1; }
-  .kasir-logout { align-self: flex-end; }
+  .kasir-heading { align-items: center; flex-direction: row; }
+  .kasir-subheading { align-items: flex-start; flex-direction: column; }
+  .kasir-heading-actions { width: auto; align-items: center; flex-direction: row; }
+  .kasir-brand-logo { width: 54px; }
+  .kasir-eyebrow { font-size: 9px; }
+  .kasir-brand-title { flex-wrap: wrap; gap: 5px; }
+  .kasir-logout { min-height: 32px; padding: 5px 9px; }
   .kasir-menu, .kasir-cart, .kasir-orders { padding: 13px; }
   .kasir-products { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media print {
+  @page { margin: 4mm; }
+
+  :global(body.kasir-crew-printing *) {
+    visibility: hidden !important;
+  }
+
+  :global(body.kasir-crew-printing .kasir-crew-print),
+  :global(body.kasir-crew-printing .kasir-crew-print *) {
+    visibility: visible !important;
+  }
+
+  :global(body.kasir-crew-printing .kasir-crew-print) {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: block;
+    width: 72mm;
+    background: #fff;
+  }
+
+  .kasir-crew-print-copy { page-break-after: always; }
+  .kasir-crew-print-copy:last-child { page-break-after: auto; }
 }
 </style>

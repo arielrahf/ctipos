@@ -1,6 +1,8 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { watchForToast } from "../domain/toast.js";
 
 defineProps({
   user: { type: Object, required: true }
@@ -14,6 +16,7 @@ const editDraft = ref({ name: "", menu_group: "Minuman" });
 const pending = ref(false);
 const saving = ref(false);
 const errorMessage = ref("");
+watchForToast(errorMessage);
 const statusMessage = ref("");
 
 function describeError(error) {
@@ -175,7 +178,11 @@ async function deleteCategory(category) {
       `Subkategori "${category.name}" masih dipakai ${category.recipeCount} resep dan ${category.productCount} produk. Pindahkan menu terlebih dahulu.`;
     return;
   }
-  if (!window.confirm(`Hapus subkategori "${category.name}"?`)) return;
+  const confirmed = await requestConfirmation(`Hapus subkategori "${category.name}"?`, {
+    confirmLabel: "Hapus subkategori",
+    tone: "danger"
+  });
+  if (!confirmed) return;
 
   saving.value = true;
   errorMessage.value = "";
@@ -229,7 +236,6 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
 
     <section class="card category-create-card">
       <h2>Tambah subkategori</h2>

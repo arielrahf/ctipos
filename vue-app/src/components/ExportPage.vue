@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { watchForToast } from "../domain/toast.js";
 import {
   inventoryExportColumnDescriptors,
   normalizeInventoryColumnLayout
@@ -21,6 +22,7 @@ const from = ref("");
 const to = ref("");
 const exporting = ref(false);
 const errorMessage = ref("");
+watchForToast(errorMessage);
 const statusMessage = ref("");
 
 const area = computed(() => {
@@ -665,7 +667,6 @@ watch(area, () => {
       </p>
     </div>
 
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
   </section>
 </template>

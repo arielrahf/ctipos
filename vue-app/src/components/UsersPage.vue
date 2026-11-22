@@ -1,6 +1,8 @@
 <script setup>
 import { onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   user: { type: Object, required: true }
@@ -19,6 +21,7 @@ const selectedRoles = ref({});
 const pending = ref(false);
 const savingUserId = ref("");
 const errorMessage = ref("");
+watchForToast(errorMessage);
 const statusMessage = ref("");
 
 async function errorMessageFromFunction(error) {
@@ -67,7 +70,10 @@ async function saveRole(account) {
     return;
   }
   if (nextRole === account.role) return;
-  if (!window.confirm(`Ubah role ${account.email} menjadi ${nextRole}?`)) return;
+  const confirmed = await requestConfirmation(`Ubah role ${account.email} menjadi ${nextRole}?`, {
+    confirmLabel: "Ubah role"
+  });
+  if (!confirmed) return;
 
   savingUserId.value = account.id;
   errorMessage.value = "";
@@ -118,7 +124,6 @@ onMounted(loadUsers);
     </div>
 
     <p v-if="statusMessage" class="notice">{{ statusMessage }}</p>
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
     <section class="card">
       <p v-if="pending" class="muted">Memuat daftar akun...</p>
       <div v-else-if="users.length" class="table-scroll">

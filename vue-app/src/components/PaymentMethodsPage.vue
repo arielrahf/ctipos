@@ -1,6 +1,8 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { watchForToast } from "../domain/toast.js";
 
 const methods = ref([]);
 const newTitle = ref("");
@@ -9,6 +11,7 @@ const loading = ref(false);
 const saving = ref(false);
 const deletingId = ref(null);
 const errorMessage = ref("");
+watchForToast(errorMessage);
 const statusMessage = ref("");
 
 function describeError(error) {
@@ -148,9 +151,11 @@ async function saveMethod(method) {
 
 async function deleteMethod(method) {
   if (saving.value) return;
-  if (!window.confirm(
-    `Hapus metode pembayaran "${method.title}"? Nota pesanan lama tetap menyimpan nama metode yang dipakai.`
-  )) return;
+  const confirmed = await requestConfirmation(
+    `Hapus metode pembayaran "${method.title}"? Nota pesanan lama tetap menyimpan nama metode yang dipakai.`,
+    { confirmLabel: "Hapus metode", tone: "danger" }
+  );
+  if (!confirmed) return;
 
   saving.value = true;
   deletingId.value = method.id;
@@ -207,7 +212,6 @@ onBeforeUnmount(() => {
     </header>
 
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
 
     <section class="card payment-method-create">
       <h2>Tambah Metode Pembayaran</h2>

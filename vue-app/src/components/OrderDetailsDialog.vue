@@ -1,10 +1,15 @@
 <script setup>
-import { computed } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import receiptLogoUrl from "../../../logo nota.webp";
 
 const props = defineProps({
-  order: { type: Object, default: null }
+  order: { type: Object, default: null },
+  printCopies: { type: Number, default: 1 },
+  refunding: { type: Boolean, default: false }
 });
-const emit = defineEmits(["close"]);
+const emit = defineEmits(["close", "refund-items"]);
+const refundQuantities = ref({});
+const isPrinting = ref(false);
 
 const items = computed(() =>
   Array.isArray(props.order?.order_items) ? props.order.order_items : []
@@ -16,8 +21,27 @@ const itemSubtotal = computed(() =>
   items.value.reduce((sum, item) => sum + Number(item.subtotal || 0), 0)
 );
 const subtotal = computed(() => Number(props.order?.subtotal) || itemSubtotal.value);
+const totalRefunded = computed(() => items.value.reduce(
+  (total, item) => total + (item.order_item_refunds || []).reduce(
+    (itemTotal, refund) => itemTotal + Number(refund.amount || 0),
+    0
+  ),
+  0
+));
 const isCashOrder = computed(() =>
   String(props.order?.payment_method_title || "").trim().toLocaleLowerCase("id-ID") === "tunai"
+);
+const selectedRefundItems = computed(() => items.value
+  .map(item => ({
+    item_id: item.id,
+    quantity: Number(refundQuantities.value[item.id]) || 0
+  }))
+  .filter(item => item.quantity > 0)
+);
+const copies = computed(() =>
+  Number.isInteger(props.printCopies) && props.printCopies >= 1 && props.printCopies <= 5
+    ? props.printCopies
+    : 1
 );
 
 function formatRupiah(value) {
@@ -33,6 +57,54 @@ function formatTimestamp(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("id-ID");
 }
+
+function refundedQuantity(item) {
+  return (item.order_item_refunds || []).reduce(
+    (total, refund) => total + Number(refund.quantity || 0),
+    0
+  );
+}
+
+function setRefundQuantity(item, value) {
+  const remaining = Math.max(0, Number(item.quantity) - refundedQuantity(item));
+  const requested = Number(value);
+  refundQuantities.value = {
+    ...refundQuantities.value,
+    [item.id]: Number.isInteger(requested) ? Math.min(remaining, Math.max(0, requested)) : 0
+  };
+}
+
+function selectAllRefundableItems() {
+  refundQuantities.value = Object.fromEntries(items.value.map(item => [
+    item.id,
+    Math.max(0, Number(item.quantity) - refundedQuantity(item))
+  ]));
+}
+
+function submitRefund() {
+  if (selectedRefundItems.value.length) {
+    emit("refund-items", selectedRefundItems.value);
+  }
+}
+
+async function printOrder() {
+  isPrinting.value = true;
+  await nextTick();
+  document.body.classList.add("kasir-receipt-printing");
+  window.print();
+}
+
+function finishPrint() {
+  document.body.classList.remove("kasir-receipt-printing");
+  isPrinting.value = false;
+}
+
+watch(() => props.order, () => {
+  refundQuantities.value = {};
+});
+
+onMounted(() => window.addEventListener("afterprint", finishPrint));
+onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 </script>
 
 <template>
@@ -44,20 +116,30 @@ function formatTimestamp(value) {
         @click.self="emit('close')"
       >
         <section
+          v-for="copy in (isPrinting ? copies : 1)"
+          :key="`${order.id}-${copy}`"
           class="receipt-dialog"
+          :class="{ 'receipt-print-copy': isPrinting }"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="receipt-title"
+          :aria-labelledby="`receipt-title-${copy}`"
         >
           <header class="receipt-header">
             <div>
               <p class="receipt-eyebrow">DETAIL NOTA</p>
-              <h2 id="receipt-title">Pesanan #{{ order.id }}</h2>
+              <h2 :id="`receipt-title-${copy}`">Pesanan #{{ order.displayOrderNumber ?? order.id }}</h2>
             </div>
-            <button type="button" class="receipt-close" aria-label="Tutup detail nota" @click="emit('close')">
-              ×
-            </button>
+            <div class="receipt-header-actions">
+              <button type="button" class="receipt-print" @click="printOrder">Cetak ulang</button>
+              <button type="button" class="receipt-close" aria-label="Tutup detail nota" @click="emit('close')">×</button>
+            </div>
           </header>
+
+          <div class="receipt-print-brand">
+            <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
+            <strong>KoPinisi Coffee &amp; Eatery</strong>
+            <span>NOTA PEMBAYARAN</span>
+          </div>
 
           <dl class="receipt-meta">
             <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
@@ -72,10 +154,29 @@ function formatTimestamp(value) {
                 <div>
                   <strong>{{ item.product_name }}</strong>
                   <p>{{ item.quantity }} × {{ formatRupiah(item.price) }}</p>
+                  <p v-if="refundedQuantity(item)" class="receipt-refunded">
+                    Sudah refund {{ refundedQuantity(item) }} · sisa {{ Math.max(0, item.quantity - refundedQuantity(item)) }}
+                  </p>
                 </div>
                 <strong>{{ formatRupiah(item.subtotal) }}</strong>
               </div>
               <p v-if="item.notes" class="receipt-item-notes">Catatan: {{ item.notes }}</p>
+              <div v-if="Math.max(0, item.quantity - refundedQuantity(item))" class="receipt-refund-controls">
+                <label>
+                  Jumlah refund
+                  <input
+                    type="number"
+                    min="0"
+                    :max="Math.max(0, item.quantity - refundedQuantity(item))"
+                    step="1"
+                    :value="refundQuantities[item.id] || 0"
+                    @input="setRefundQuantity(item, $event.target.value)"
+                  />
+                </label>
+                <button type="button" @click="setRefundQuantity(item, item.quantity - refundedQuantity(item))">
+                  Pilih sisa
+                </button>
+              </div>
             </article>
             <p v-if="!items.length" class="receipt-empty">Rincian item tidak tersedia.</p>
           </div>
@@ -98,6 +199,14 @@ function formatTimestamp(value) {
               <span>Total</span>
               <strong>{{ formatRupiah(order.total) }}</strong>
             </div>
+            <div v-if="totalRefunded">
+              <span>Sudah direfund</span>
+              <strong>{{ formatRupiah(totalRefunded) }}</strong>
+            </div>
+            <div v-if="totalRefunded">
+              <span>Sisa setelah refund</span>
+              <strong>{{ formatRupiah(Math.max(0, Number(order.total) - totalRefunded)) }}</strong>
+            </div>
             <div v-if="isCashOrder">
               <span>Uang diterima</span>
               <strong>{{ formatRupiah(order.cash_received) }}</strong>
@@ -106,6 +215,17 @@ function formatTimestamp(value) {
               <span>Kembalian</span>
               <strong>{{ formatRupiah(order.change_due) }}</strong>
             </div>
+          </div>
+          <div class="receipt-refund-actions">
+            <p class="receipt-refund-note">Refund dicatat sesuai jumlah item dan tidak otomatis menambah stok atau membalikkan pemakaian bahan.</p>
+            <button
+              type="button"
+              :disabled="refunding || !selectedRefundItems.length"
+              @click="submitRefund"
+            >
+              {{ refunding ? "Mencatat refund..." : "Refund pilihan" }}
+            </button>
+            <button type="button" @click="selectAllRefundableItems">Pilih semua sisa</button>
           </div>
         </section>
       </div>
@@ -169,6 +289,74 @@ function formatTimestamp(value) {
   cursor: pointer;
   font-size: 1.5rem;
   line-height: 1;
+}
+
+.receipt-header-actions,
+.receipt-refund-controls,
+.receipt-refund-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.receipt-print-brand { display: none; }
+.receipt-print-brand img { width: min(100%, 38mm); max-height: 18mm; object-fit: contain; }
+.receipt-print-brand strong { font-size: 0.9rem; }
+.receipt-print-brand span { color: #64746d; font-size: 0.7rem; letter-spacing: 0.1em; }
+.receipt-refund-note { flex: 1 1 100%; margin: 0; color: #64746d; font-size: 0.75rem; }
+
+.receipt-print,
+.receipt-refund-controls button,
+.receipt-refund-actions button {
+  min-height: 2rem;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #ced8d2;
+  border-radius: 0.5rem;
+  background: #f5f8f6;
+  color: #23332d;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.receipt-refund-controls {
+  justify-content: flex-end;
+  margin-top: 0.6rem;
+}
+
+.receipt-refund-controls label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: #64746d;
+  font-size: 0.75rem;
+}
+
+.receipt-refund-controls input {
+  width: 4rem;
+  min-height: 2rem;
+  border: 1px solid #ced8d2;
+  border-radius: 0.4rem;
+  padding: 0.25rem;
+  font: inherit;
+}
+
+.receipt-refund-actions {
+  justify-content: flex-end;
+  padding-top: 0.75rem;
+  border-top: 1px solid #e0e7e2;
+}
+
+.receipt-refund-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.receipt-refunded {
+  margin-top: 0.2rem !important;
+  color: #9a5c19 !important;
+  font-size: 0.78rem;
 }
 
 .receipt-meta {
@@ -264,5 +452,47 @@ function formatTimestamp(value) {
   .receipt-popup-leave-active .receipt-dialog {
     transition-duration: 0.01ms;
   }
+}
+
+@media print {
+  @page { margin: 4mm; }
+
+  :global(body.kasir-receipt-printing *) {
+    visibility: hidden !important;
+  }
+
+  :global(body.kasir-receipt-printing .receipt-overlay),
+  :global(body.kasir-receipt-printing .receipt-print-copy),
+  :global(body.kasir-receipt-printing .receipt-print-copy *) {
+    visibility: visible !important;
+  }
+
+  :global(body.kasir-receipt-printing .receipt-overlay) {
+    position: static;
+    display: block;
+    padding: 0;
+    background: transparent;
+  }
+
+  .receipt-dialog,
+  .receipt-dialog.receipt-print-copy {
+    width: 72mm;
+    max-height: none;
+    gap: 0.55rem;
+    overflow: visible;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .receipt-print-copy { page-break-after: always; }
+  .receipt-print-copy:last-child { page-break-after: auto; }
+  .receipt-header-actions,
+  .receipt-refund-controls,
+  .receipt-refund-actions { display: none; }
+
+  .receipt-print-brand { display: grid; justify-items: center; gap: 3px; padding-bottom: 0.5rem; border-bottom: 1px dashed #b8c5bd; text-align: center; }
+  .receipt-eyebrow { display: none; }
 }
 </style>

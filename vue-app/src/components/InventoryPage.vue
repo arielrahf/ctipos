@@ -15,6 +15,8 @@ import {
   todayJakarta
 } from "../domain/inventory.js";
 import { recipeOutIsLocked } from "../domain/recipes.js";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -49,6 +51,7 @@ const pending = ref(false);
 const saving = ref(false);
 const statusMessage = ref("");
 const loadError = ref("");
+watchForToast(loadError);
 let loadRequestId = 0;
 
 const shiftsAccess = computed(() => getInventoryShiftAccess({
@@ -520,8 +523,9 @@ async function moveColumnByStep(key, step) {
 
 async function deleteCustomColumn(column) {
   if (!canManageColumns.value || !column?.custom || columnSaving.value) return;
-  const confirmed = window.confirm(
-    `Hapus kolom "${column.label}" beserta nilainya dari seluruh inventory tersimpan untuk area ${props.areaLabels[props.selectedArea]}? Tindakan ini tidak dapat dibatalkan.`
+  const confirmed = await requestConfirmation(
+    `Hapus kolom "${column.label}" beserta nilainya dari seluruh inventory tersimpan untuk area ${props.areaLabels[props.selectedArea]}? Tindakan ini tidak dapat dibatalkan.`,
+    { confirmLabel: "Hapus kolom", tone: "danger" }
   );
   if (!confirmed) return;
 
@@ -776,7 +780,6 @@ onUnmounted(() => {
       Terakhir disimpan {{ submittedBy ? `oleh ${submittedBy} · ` : "" }}{{ new Date(submittedAt).toLocaleString("id-ID") }}
     </p>
     <p v-if="statusMessage" class="notice">{{ statusMessage }}</p>
-    <p v-if="loadError" class="notice error" role="alert">{{ loadError }}</p>
     <p v-if="pending" class="muted">Memuat inventory...</p>
 
     <section v-else class="card inventory-card">

@@ -2,7 +2,11 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
+import { requestConfirmation } from "./domain/confirmation.js";
 import { getLoginSessionTimeRemaining } from "./domain/loginSession.js";
+import { watchForToast } from "./domain/toast.js";
+import ConfirmationHost from "./components/ConfirmationHost.vue";
+import ToastHost from "./components/ToastHost.vue";
 
 const ExportPage = defineAsyncComponent(() => import("./components/ExportPage.vue"));
 const HistoryPage = defineAsyncComponent(() => import("./components/HistoryPage.vue"));
@@ -96,6 +100,12 @@ const dashboardSalesError = ref("");
 const bootstrapAvailable = ref(false);
 const bootstrapPending = ref(false);
 const bootstrapError = ref("");
+
+watchForToast(loginError);
+watchForToast(pageError);
+watchForToast(dashboardSalesError);
+watchForToast(dashboardShiftError);
+watchForToast(bootstrapError);
 
 let authSubscription;
 let realtimeChannel;
@@ -633,7 +643,10 @@ async function refreshBootstrapAvailability() {
 
 async function bootstrapAdmin() {
   if (!user.value || bootstrapPending.value || !bootstrapAvailable.value) return;
-  if (!window.confirm("Aktifkan akun yang sedang login sebagai admin pertama?")) return;
+  const confirmed = await requestConfirmation("Aktifkan akun yang sedang login sebagai admin pertama?", {
+    confirmLabel: "Aktifkan admin"
+  });
+  if (!confirmed) return;
   bootstrapPending.value = true;
   bootstrapError.value = "";
   try {
@@ -705,6 +718,7 @@ function refreshAfterRealtimeReconnect() {
   if (role.value === "admin" || role.value === "Kasir") {
     tables.push("kasir_charges");
     tables.push("payment_methods");
+    tables.push("order_item_refunds");
   }
   if (role.value === "admin") {
     tables.push("orders");
@@ -809,6 +823,13 @@ function startRealtime() {
   }
 
   if (role.value === "admin" || role.value === "Kasir") {
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "order_item_refunds"
+    }, () => {
+      dispatchRealtimeDataUpdated("order_item_refunds");
+    });
     channel = channel.on("postgres_changes", {
         event: "*",
         schema: "public",
@@ -1077,6 +1098,9 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <ToastHost />
+  <ConfirmationHost />
+
   <main v-if="!user" class="login-page">
     <section class="login-card">
       <header class="brand">
@@ -1116,7 +1140,6 @@ onUnmounted(() => {
             :disabled="!supabase || sessionPending"
           />
         </label>
-        <p v-if="loginError" class="notice error" role="alert">{{ loginError }}</p>
         <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
           {{ sessionPending ? "Memeriksa sesi..." : loginPending ? "Memproses..." : "Masuk" }}
         </button>
@@ -1125,7 +1148,7 @@ onUnmounted(() => {
   </main>
 
   <div v-else-if="role === 'Kasir'" class="kasir-only-shell">
-    <KasirPage :logout-error="pageError" @logout="logout" />
+    <KasirPage :employee-name="displayName" :employee-id="user?.id || ''" @logout="logout" />
   </div>
 
   <div v-else class="app-shell">
@@ -1213,8 +1236,6 @@ onUnmounted(() => {
       </nav>
 
       <main class="content">
-        <p v-if="pageError" class="notice error" role="alert">{{ pageError }}</p>
-
         <section v-if="activePage === 'dashboard'" class="page-section">
           <div class="section-heading">
             <div>
@@ -1250,12 +1271,11 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
-            <p v-if="dashboardSalesError" class="notice error" role="alert">
-              {{ dashboardSalesError }}
+            <div v-if="dashboardSalesError" class="dashboard-sales-error-actions">
               <button class="dashboard-retry" type="button" :disabled="dashboardSalesPending" @click="loadDashboardSales()">
                 Coba lagi
               </button>
-            </p>
+            </div>
             <p v-else-if="dashboardSalesPending" class="muted">Memuat ringkasan penjualan...</p>
             <template v-else>
               <div class="dashboard-sales-stats">
@@ -1315,7 +1335,6 @@ onUnmounted(() => {
           <p v-if="dashboardShift" class="notice">
             Hari ini: <strong>{{ dashboardShift }}</strong>
           </p>
-          <p v-else-if="dashboardShiftError" class="notice warning">{{ dashboardShiftError }}</p>
           <section v-if="bootstrapAvailable" class="card bootstrap-card">
             <h2>Aktivasi admin pertama</h2>
             <p class="muted">Gunakan hanya pada akun yang sudah disiapkan sebagai admin di konfigurasi backend.</p>
@@ -1323,7 +1342,6 @@ onUnmounted(() => {
               {{ bootstrapPending ? "Mengaktifkan..." : "Jadikan akun ini admin pertama" }}
             </button>
           </section>
-          <p v-if="bootstrapError" class="notice warning" role="alert">{{ bootstrapError }}</p>
           <p v-if="pagePending" class="muted">Memuat ringkasan...</p>
           <div v-else class="dashboard-stats">
             <section class="card dashboard-stat">

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { showToast, watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -19,6 +20,11 @@ const loading = ref(false);
 const loadError = ref("");
 const statusMessage = ref("Isi jumlah untuk barang yang perlu dipesan.");
 const statusKind = ref("muted");
+
+watchForToast(loadError);
+watch([statusMessage, statusKind], ([message, kind]) => {
+  if (message && kind === "error") showToast(message);
+});
 
 const area = computed(() => {
   if (props.canSelectArea && props.areas.includes(props.selectedArea)) {
@@ -194,7 +200,9 @@ onUnmounted(() => {
         </select>
       </div>
 
-      <p v-if="loadError" class="message error" role="alert">{{ loadError }}</p>
+      <div v-if="loadError" class="message error">
+        <button type="button" class="secondary" :disabled="loading" @click="loadCatalog">Coba lagi</button>
+      </div>
       <p v-else-if="sundayReadOnly" class="message warning" role="status">
         Hari Minggu OFF. Request Order dalam mode read-only.
       </p>
@@ -235,6 +243,7 @@ onUnmounted(() => {
 
       <footer class="form-footer">
         <p
+          v-if="statusKind !== 'error'"
           class="status"
           :class="statusKind"
           role="status"

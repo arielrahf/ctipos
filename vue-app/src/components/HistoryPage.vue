@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { watchForToast } from "../domain/toast.js";
 import {
   formatSignedVariance,
   inventoryExportColumnDescriptors,
@@ -39,6 +40,12 @@ const deletingHistory = ref(false);
 const exporting = ref(false);
 const exportError = ref("");
 const exportMessage = ref("");
+
+watchForToast(loadError);
+watchForToast(cashierOrdersError);
+watchForToast(cashierOrderDeleteError);
+watchForToast(deleteError);
+watchForToast(exportError);
 
 const area = computed(() => {
   const requested = props.canSelectArea ? props.selectedArea : props.role;
@@ -895,10 +902,8 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <p v-if="exportError" class="notice error" role="alert">{{ exportError }}</p>
     <p v-if="exportMessage" class="notice success" role="status">{{ exportMessage }}</p>
-    <div v-if="loadError" class="notice error" role="alert">
-      <span>{{ loadError }}</span>
+    <div v-if="loadError" class="history-error-actions">
       <button type="button" class="secondary" @click="loadHistory">Coba lagi</button>
     </div>
 
@@ -1049,8 +1054,7 @@ onUnmounted(() => {
         </button>
       </header>
 
-      <div v-if="cashierOrdersError" class="notice error" role="alert">
-        <span>{{ cashierOrdersError }}</span>
+      <div v-if="cashierOrdersError" class="history-error-actions">
         <button type="button" class="secondary" @click="loadCashierOrders">Coba lagi</button>
       </div>
       <p v-if="cashierOrderMessage" class="notice success" role="status">
@@ -1119,7 +1123,6 @@ onUnmounted(() => {
         <p v-if="isTester" class="local-note">
           Data Testing hanya dihapus dari penyimpanan lokal browser ini.
         </p>
-        <p v-if="deleteError" class="notice error" role="alert">{{ deleteError }}</p>
         <div class="dialog-actions">
           <button type="button" class="secondary" :disabled="pending" @click="cancelDelete">
             Batal
@@ -1142,9 +1145,6 @@ onUnmounted(() => {
         <h2 id="delete-cashier-order-title">Hapus Pesanan Kasir?</h2>
         <p id="delete-cashier-order-description">
           Pesanan #{{ deletingCashierOrder.id }} akan dihapus permanen dan Out bahan resepnya dikembalikan.
-        </p>
-        <p v-if="cashierOrderDeleteError" class="notice error" role="alert">
-          {{ cashierOrderDeleteError }}
         </p>
         <div class="dialog-actions">
           <button type="button" class="secondary" :disabled="cashierOrderDeletePending" @click="cancelDeleteCashierOrder">

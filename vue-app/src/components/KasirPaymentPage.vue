@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from "vue";
+import receiptLogoUrl from "../../../logo nota.webp";
 
 const props = defineProps({
   receipt: { type: Object, required: true },
@@ -9,8 +10,7 @@ const props = defineProps({
   methodsLoading: { type: Boolean, default: false },
   methodsError: { type: String, default: "" },
   processing: { type: Boolean, default: false },
-  completed: { type: Boolean, default: false },
-  receiptWarning: { type: String, default: "" }
+  completed: { type: Boolean, default: false }
 });
 
 const emit = defineEmits(["select-method", "confirm", "back", "finish", "retry", "cash-digit", "cash-backspace", "cash-clear"]);
@@ -57,9 +57,11 @@ function formatTimestamp(value) {
     <div class="kasir-payment-receipt-column">
       <article class="kasir-payment-receipt">
         <header class="kasir-payment-receipt-header">
-          <strong>KOPINISI HUB</strong>
+          <img class="kasir-payment-receipt-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
+          <strong>KoPinisi Coffee &amp; Eatery</strong>
+          <span>+62 815-1842-000</span>
           <span>NOTA PEMBAYARAN</span>
-          <b v-if="receipt.orderId">#{{ receipt.orderId }}</b>
+          <b v-if="receipt.orderId">#{{ receipt.displayOrderNumber ?? receipt.orderId }}</b>
           <time v-if="receipt.createdAt">{{ formatTimestamp(receipt.createdAt) }}</time>
         </header>
 
@@ -102,8 +104,12 @@ function formatTimestamp(value) {
             <strong>{{ formatRupiah(cashChangeDue) }}</strong>
           </div>
         </div>
+        <footer class="kasir-payment-receipt-footer">
+          <span>Wifi Password: bugis510</span>
+          <span>Instagram: kopinisijogja</span>
+          <strong>**SUCCESS**</strong>
+        </footer>
       </article>
-      <p v-if="receiptWarning" class="kasir-payment-warning" role="alert">{{ receiptWarning }}</p>
     </div>
 
     <section class="kasir-payment-panel" aria-labelledby="kasir-payment-title">
@@ -112,7 +118,7 @@ function formatTimestamp(value) {
           <span class="kasir-payment-check" aria-hidden="true">✓</span>
           <p class="kasir-payment-eyebrow">TRANSAKSI TERSIMPAN</p>
           <h1 id="kasir-payment-title">Pembayaran berhasil</h1>
-          <p>Pesanan #{{ receipt.orderId }} dicatat dengan metode {{ receipt.paymentMethodTitle }}.</p>
+          <p>Pesanan #{{ receipt.displayOrderNumber ?? receipt.orderId }} dicatat dengan metode {{ receipt.paymentMethodTitle }}.</p>
           <strong class="kasir-payment-due">{{ formatRupiah(receipt.total) }}</strong>
           <button class="kasir-checkout" type="button" @click="emit('finish')">Selesai</button>
         </div>
@@ -125,8 +131,7 @@ function formatTimestamp(value) {
         </div>
 
         <p v-if="methodsLoading" class="kasir-payment-state" role="status">Memuat metode pembayaran...</p>
-        <div v-else-if="methodsError" class="kasir-payment-error" role="alert">
-          <span>{{ methodsError }}</span>
+        <div v-else-if="methodsError" class="kasir-payment-error">
           <button type="button" :disabled="processing" @click="emit('retry')">Coba lagi</button>
         </div>
         <div v-else-if="!paymentMethods.length" class="kasir-payment-state">
@@ -244,12 +249,13 @@ function formatTimestamp(value) {
 .kasir-payment-receipt-header {
   display: grid;
   justify-items: center;
-  gap: 5px;
+  gap: 4px;
   padding-bottom: 12px;
   border-bottom: 1px dashed #b8c5bd;
   text-align: center;
 }
 
+.kasir-payment-receipt-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; }
 .kasir-payment-receipt-header strong { font-size: 15px; letter-spacing: 0.08em; }
 .kasir-payment-receipt-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
 .kasir-payment-receipt-header time { color: #64746d; font-size: 10px; }
@@ -282,6 +288,8 @@ function formatTimestamp(value) {
 .kasir-payment-receipt-totals > div > strong { flex: 0 0 auto; text-align: right; }
 .kasir-payment-grand-total { padding-top: 9px; border-top: 1px solid #dfe7e2; font-size: 14px; }
 .kasir-payment-selected-method { color: #52635b; }
+.kasir-payment-receipt-footer { display: grid; justify-items: center; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #b8c5bd; color: #64746d; font-size: 10px; font-weight: 700; text-align: center; }
+.kasir-payment-receipt-footer strong { margin-top: 16px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; }
 .kasir-payment-warning { width: min(100%, 310px); margin: 0; color: #9f3430; font-size: 12px; }
 
 .kasir-payment-panel {

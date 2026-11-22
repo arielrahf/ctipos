@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { showToast, watchForToast } from "../domain/toast.js";
+import { requestConfirmation } from "../domain/confirmation.js";
 import { getInventoryShiftAccess, todayJakarta } from "../domain/inventory.js";
 import {
   applyRecipeUsageToRecords,
@@ -91,12 +93,17 @@ const recipeDraft = ref({
   ingredients: []
 });
 const recipeEditError = ref("");
+watchForToast(recipeEditError);
 const pendingImport = ref(null);
 const loading = ref(false);
 const applying = ref(false);
 const statusMessage = ref("");
 const statusType = ref("notice");
 const detectedFilenameDate = ref(false);
+
+watch([statusMessage, statusType], ([message, type]) => {
+  if (message && type === "error") showToast(message);
+});
 
 const bundledRecipes = computed(() =>
   typeof window !== "undefined" && Array.isArray(window.baristaRecipes)
@@ -226,6 +233,12 @@ function canViewRecipes() {
     : isTester() || isSharedRecipeUser();
 }
 
+watch(() => canViewRecipes(), allowed => {
+  if (!allowed) {
+    showToast("Upload Penjualan hanya tersedia untuk Testing, sedangkan halaman Resep tersedia untuk Testing, Barista, dan Kitchen.");
+  }
+}, { immediate: true });
+
 function setStatus(message, type = "notice") {
   statusMessage.value = message;
   statusType.value = type;
@@ -347,7 +360,16 @@ async function loadCatalogs() {
 }
 
 async function syncKasirMenuProducts(recipes, recipeArea = sharedRecipeArea.value) {
-  const menus = normalizeKasirMenuRows(recipes, recipeArea);
+  const bundledNames = new Map(
+    recipeArea === "barista"
+      ? bundledRecipes.value.map(recipe => [recipe.id, recipe.name])
+      : []
+  );
+  const recipesWithLegacyNames = recipes.map(recipe => {
+    const legacyName = bundledNames.get(recipe.id);
+    return legacyName ? { ...recipe, legacy_name: legacyName } : recipe;
+  });
+  const menus = normalizeKasirMenuRows(recipesWithLegacyNames, recipeArea);
   const { error } = await supabase.rpc(
     "sync_kasir_products_from_barista_recipes",
     { p_menus: menus, p_recipe_area: recipeArea }
@@ -371,6 +393,7 @@ async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
     .from("products")
     .select("id, name, price, recipe_area, image_url, is_sold_out, menu_stock_limit, menu_stock_remaining")
     .eq("recipe_area", recipeArea)
+    .eq("is_active", true)
     .order("name", { ascending: true });
   if (error) throw error;
   if (recipeArea !== sharedRecipeArea.value) return;
@@ -960,12 +983,14 @@ function incrementAllRecipes() {
   }
 }
 
-function resetRecipeSales() {
+async function resetRecipeSales() {
   if (!isTester()) return reportError("Simulasi resep hanya tersedia untuk akun Testing.");
   if (applying.value || !recipeSaleCount.value) return;
-  if (!window.confirm(
-    `Reset semua jumlah menu terjual pada ${recipeDate.value} menjadi 0? Out resep pada tanggal ini akan dihapus, tetapi Out manual tetap dipertahankan.`
-  )) return;
+  const confirmed = await requestConfirmation(
+    `Reset semua jumlah menu terjual pada ${recipeDate.value} menjadi 0? Out resep pada tanggal ini akan dihapus, tetapi Out manual tetap dipertahankan.`,
+    { confirmLabel: "Reset penjualan", tone: "danger" }
+  );
+  if (!confirmed) return;
 
   applying.value = true;
   try {
@@ -1061,8 +1086,9 @@ function canArchiveRecipe(recipe) {
 
 async function archiveSharedRecipe(recipe) {
   if (!canArchiveRecipe(recipe) || applying.value || !supabase || !props.user?.id) return;
-  const confirmed = window.confirm(
-    `Hapus menu "${recipe.name}" dari daftar Resep dan Kasir? Riwayat transaksi dan rincian resep lama tetap disimpan.`
+  const confirmed = await requestConfirmation(
+    `Hapus menu "${recipe.name}" dari daftar Resep dan Kasir? Riwayat transaksi dan rincian resep lama tetap disimpan.`,
+    { confirmLabel: "Hapus menu", tone: "danger" }
   );
   if (!confirmed) return;
 
@@ -1387,8 +1413,9 @@ async function applyRecipeSales(date, sales, confirmWarnings) {
   const usage = calculateRecipeUsage(sales);
   const issueCount = usage.unmatched.size + usage.unitIssues.size + usage.incomplete.length;
   if (issueCount && confirmWarnings) {
-    const accepted = window.confirm(
-      `${issueCount} bahan atau takaran belum dapat dihitung dengan aman. Hanya bahan yang cocok akan diterapkan ke draft Out area inventory terkait. Lanjutkan?`
+    const accepted = await requestConfirmation(
+      `${issueCount} bahan atau takaran belum dapat dihitung dengan aman. Hanya bahan yang cocok akan diterapkan ke draft Out area inventory terkait. Lanjutkan?`,
+      { confirmLabel: "Lanjutkan" }
     );
     if (!accepted) return false;
   }
@@ -1561,11 +1588,12 @@ async function confirmSalesImport() {
   }
   const unmatchedCount = salesSummary.value.unmatchedCount;
   const incompleteCount = salesRecipeWarnings.value.length;
-  const accepted = window.confirm(
+  const accepted = await requestConfirmation(
     `Terapkan ${Object.keys(counts).length} menu yang cocok dari ${pendingImport.value.fileName} ke draft Out inventory terkait tanggal ${salesDate.value}?\n` +
     "Penjualan menggunakan Total Sold dikurangi Total Refunded. Angka penjualan lokal menggantikan angka resep yang sebelumnya digunakan pada tanggal ini; penghitungan ulang tidak menggandakan Out." +
     (unmatchedCount ? `\n${unmatchedCount} item tanpa resep akan dilewati.` : "") +
-    (incompleteCount ? `\n${incompleteCount} bahan atau takaran belum dapat dihitung dan akan dilewati (lihat daftar di preview).` : "")
+    (incompleteCount ? `\n${incompleteCount} bahan atau takaran belum dapat dihitung dan akan dilewati (lihat daftar di preview).` : ""),
+    { title: "Konfirmasi penerapan", confirmLabel: "Terapkan" }
   );
   if (!accepted) return;
 
@@ -1728,12 +1756,9 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <p v-if="statusMessage" class="notice" :class="statusType" role="status">{{ statusMessage }}</p>
-    <div v-if="!canViewRecipes()" class="notice error" role="alert">
-      Upload Penjualan hanya tersedia untuk Testing, sedangkan halaman Resep tersedia untuk Testing, Barista, dan Kitchen.
-    </div>
+    <p v-if="statusMessage && statusType !== 'error'" class="notice" :class="statusType" role="status">{{ statusMessage }}</p>
 
-    <template v-else-if="mode === 'recipes'">
+    <template v-if="mode === 'recipes'">
       <section v-if="isAdmin() && duplicateSharedRecipes.length" class="notice warning duplicate-recipes">
         <div>
           <strong>Ada resep dengan judul duplikat</strong>
@@ -2126,7 +2151,6 @@ onBeforeUnmount(() => {
             <button class="secondary-button" type="button" :disabled="applying" @click="addRecipeIngredient">
               Tambah bahan
             </button>
-            <p v-if="recipeEditError" class="notice error" role="alert">{{ recipeEditError }}</p>
             <div class="recipe-editor-actions">
               <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeEditor()">Batal</button>
               <button class="primary-button" type="submit" :disabled="applying">

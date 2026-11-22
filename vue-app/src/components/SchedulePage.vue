@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -24,6 +25,7 @@ const shiftSaveKey = ref("");
 const statusMessage = ref("");
 const statusType = ref("");
 const errorMessage = ref("");
+watchForToast(errorMessage);
 
 const canManage = computed(() => props.role === "admin");
 const employees = computed(() => schedule.value?.schedule?.employees || []);
@@ -331,7 +333,6 @@ onUnmounted(() => {
     </section>
 
     <p v-if="statusMessage" class="notice" :class="{ 'notice-success': statusType === 'success' }">{{ statusMessage }}</p>
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
     <section class="card schedule-card">
       <h2>Jadwal Mingguan</h2>
       <p v-if="pending" class="muted">Memuat jadwal tersimpan...</p>

@@ -287,11 +287,31 @@ test("Kasir menu titles sync even when a bundled recipe has incomplete ingredien
   ]);
 
   assert.deepEqual(rows, [{
+    recipe_id: "hot-black-tea",
     name: "Hot Black Tea",
     category: "Non Coffee",
     recipe_area: "barista",
     menu_group: "Minuman"
   }]);
+});
+
+test("Kasir menu rows keep recipe identity and bundled title for renames", () => {
+  assert.deepEqual(
+    normalizeKasirMenuRows([{
+      id: "shared-latte",
+      name: "Ice Hazelnut Latte",
+      legacy_name: "Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte",
+      category: "Ice Coffee"
+    }]),
+    [{
+      recipe_id: "shared-latte",
+      legacy_name: "Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte",
+      name: "Ice Hazelnut Latte",
+      category: "Ice Coffee",
+      recipe_area: "barista",
+      menu_group: "Minuman"
+    }]
+  );
 });
 
 test("Kasir menu rows keep Kitchen recipes separate from Barista titles", () => {

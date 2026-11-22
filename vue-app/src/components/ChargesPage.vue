@@ -1,6 +1,8 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   chargeType: { type: String, required: true },
@@ -14,6 +16,7 @@ const loading = ref(false);
 const saving = ref(false);
 const deletingId = ref(null);
 const errorMessage = ref("");
+watchForToast(errorMessage);
 const statusMessage = ref("");
 
 function describeError(error) {
@@ -170,7 +173,11 @@ async function saveCharge(charge) {
 
 async function deleteCharge(charge) {
   if (saving.value) return;
-  if (!window.confirm(`Hapus ${props.pageTitle} "${charge.title}"?`)) return;
+  const confirmed = await requestConfirmation(`Hapus ${props.pageTitle} "${charge.title}"?`, {
+    confirmLabel: "Hapus",
+    tone: "danger"
+  });
+  if (!confirmed) return;
 
   saving.value = true;
   deletingId.value = charge.id;
@@ -235,7 +242,6 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
 
     <section class="card charge-create-card">
       <h2>Tambah {{ pageTitle }}</h2>

@@ -141,8 +141,10 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
 
   const rows = new Map();
   for (const recipe of recipes) {
+    const recipeId = String(recipe?.id || "").trim();
     const name = String(recipe?.name || "").trim();
     const category = String(recipe?.category || "").trim();
+    const legacyName = String(recipe?.legacy_name || "").trim();
     if (!name || name.length > 80 || !category || category.length > 40) {
       throw new Error("Judul atau kategori resep untuk menu Kasir tidak valid.");
     }
@@ -152,7 +154,16 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
       throw new Error("Kelompok menu resep untuk menu Kasir tidak valid.");
     }
     if (!rows.has(key)) {
-      rows.set(key, { name, category, recipe_area: normalizedArea, menu_group: menuGroup });
+      rows.set(key, {
+        ...(recipeId ? { recipe_id: recipeId } : {}),
+        ...(legacyName && legacyName.toLocaleLowerCase("id-ID").replace(/\s+/g, " ") !== key
+          ? { legacy_name: legacyName }
+          : {}),
+        name,
+        category,
+        recipe_area: normalizedArea,
+        menu_group: menuGroup
+      });
     }
   }
   return [...rows.values()];
