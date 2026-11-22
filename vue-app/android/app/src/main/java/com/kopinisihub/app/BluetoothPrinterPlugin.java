@@ -51,6 +51,7 @@ public class BluetoothPrinterPlugin extends Plugin {
         UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final long DISCOVERY_TIMEOUT_MS = 20000L;
     private static final int MAX_RECEIPT_BYTES = 1024 * 1024;
+    private static final int PRINTER_WRITE_CHUNK_BYTES = 256;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, BluetoothDevice> discoveredDevices = new LinkedHashMap<>();
     private BroadcastReceiver discoveryReceiver;
@@ -472,12 +473,15 @@ public class BluetoothPrinterPlugin extends Plugin {
                 byte[] feedPaper = new byte[] { 0x1B, 0x64, 0x03 };
                 for (int copy = 0; copy < copies; copy++) {
                     output.write(initialize);
-                    output.write(receipt);
+                    writeReceiptInChunks(output, receipt);
                     output.write('\n');
                     output.write(feedPaper);
                     output.flush();
                 }
                 call.resolve();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                call.reject("Cetak Bluetooth terhenti.", error);
             } catch (Exception error) {
                 call.reject("Cetak Bluetooth gagal: " +
                     (error.getMessage() == null ? "koneksi printer bermasalah." : error.getMessage()), error);
@@ -491,6 +495,18 @@ public class BluetoothPrinterPlugin extends Plugin {
                 }
             }
         }, "BluetoothPrinter").start();
+    }
+
+    private void writeReceiptInChunks(OutputStream output, byte[] receipt)
+        throws IOException, InterruptedException {
+        for (int offset = 0; offset < receipt.length; offset += PRINTER_WRITE_CHUNK_BYTES) {
+            int length = Math.min(PRINTER_WRITE_CHUNK_BYTES, receipt.length - offset);
+            output.write(receipt, offset, length);
+            output.flush();
+            if (offset + length < receipt.length) {
+                Thread.sleep(8L);
+            }
+        }
     }
 
     private BluetoothSocket connectToPrinter(BluetoothDevice device) throws IOException {

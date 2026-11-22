@@ -287,12 +287,17 @@ class EscPosReceiptBuilder {
 
   raster(image) {
     if (!image || !image.widthBytes || !image.height || !image.data?.length) return;
-    this.command(
-      GS, 0x76, 0x30, 0,
-      image.widthBytes & 0xff, (image.widthBytes >> 8) & 0xff,
-      image.height & 0xff, (image.height >> 8) & 0xff
-    );
-    this.append(image.data);
+    const bandHeight = 16;
+    for (let offset = 0; offset < image.height; offset += bandHeight) {
+      const height = Math.min(bandHeight, image.height - offset);
+      this.command(
+        GS, 0x76, 0x30, 0,
+        image.widthBytes & 0xff, (image.widthBytes >> 8) & 0xff,
+        height & 0xff, (height >> 8) & 0xff
+      );
+      const start = offset * image.widthBytes;
+      this.append(image.data.subarray(start, start + height * image.widthBytes));
+    }
     this.command(0x0a);
   }
 
@@ -322,7 +327,7 @@ function appendThermalItem(builder, item, { withPrice }) {
   }
 }
 
-export async function rasterizeReceiptLogo(url, maxWidth = 220) {
+export async function rasterizeReceiptLogo(url, maxWidth = 184) {
   const image = new Image();
   image.src = url;
   await image.decode();

@@ -19,6 +19,14 @@ function containsBytes(bytes, expected) {
   );
 }
 
+function countByteSequence(bytes, expected) {
+  let count = 0;
+  for (let index = 0; index <= bytes.length - expected.length; index += 1) {
+    if (expected.every((byte, offset) => bytes[index + offset] === byte)) count += 1;
+  }
+  return count;
+}
+
 test("receipt date and time use the requested Indonesian formats", () => {
   const timestamp = "2026-11-22T04:30:00.000Z";
 
@@ -83,10 +91,11 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
     cashReceived: 30000,
     changeDue: 6000,
     items: [{ name: "Kopi Susu Gula Aren", quantity: 2, subtotal: 24000 }]
-  }, { widthBytes: 1, height: 1, data: Uint8Array.of(0x80) });
+  }, { widthBytes: 1, height: 40, data: new Uint8Array(40).fill(0x80) });
   const text = printableText(receipt);
 
   assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0]));
+  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 3);
   assert.ok(containsBytes(receipt, [0x1b, 0x45, 1]));
   assert.match(text, /NOTA PEMBAYARAN/);
   assert.match(text, /Nomor Pesanan: #7/);
