@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
+import { formatReceiptDate, formatReceiptTime } from "../domain/thermalReceipt.js";
 
 const props = defineProps({
   order: { type: Object, default: null },
@@ -51,12 +52,6 @@ function formatRupiah(value) {
     currency: "IDR",
     maximumFractionDigits: 0
   }).format(Number(value) || 0);
-}
-
-function formatTimestamp(value) {
-  if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("id-ID");
 }
 
 function refundedQuantity(item) {
@@ -144,12 +139,14 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
             <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
             <strong>KoPinisi Coffee &amp; Eatery</strong>
             <span>NOTA PEMBAYARAN</span>
+            <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
           </div>
 
           <dl class="receipt-meta">
+            <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(order.created_at) }}</dd></div>
+            <div><dt>Waktu</dt><dd>{{ formatReceiptTime(order.created_at) }}</dd></div>
             <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
             <div><dt>Jenis pesanan</dt><dd>{{ order.order_type || "—" }}</dd></div>
-            <div><dt>Waktu</dt><dd>{{ formatTimestamp(order.created_at) }}</dd></div>
             <div><dt>Metode pembayaran</dt><dd>{{ order.payment_method_title || "—" }}</dd></div>
           </dl>
 

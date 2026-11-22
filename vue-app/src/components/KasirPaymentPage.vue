@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
+import { formatReceiptDate, formatReceiptTime } from "../domain/thermalReceipt.js";
 
 const props = defineProps({
   receipt: { type: Object, required: true },
@@ -47,11 +48,6 @@ function formatRupiah(value) {
   }).format(Number(value) || 0);
 }
 
-function formatTimestamp(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("id-ID");
-}
 </script>
 
 <template>
@@ -63,11 +59,14 @@ function formatTimestamp(value) {
           <strong>KoPinisi Coffee &amp; Eatery</strong>
           <span>+62 815-1842-000</span>
           <span>NOTA PEMBAYARAN</span>
-          <b v-if="receipt.orderId">#{{ receipt.displayOrderNumber ?? receipt.orderId }}</b>
-          <time v-if="receipt.createdAt">{{ formatTimestamp(receipt.createdAt) }}</time>
+          <b v-if="receipt.displayOrderNumber != null || receipt.orderId">
+            Nomor Pesanan: #{{ receipt.displayOrderNumber ?? receipt.orderId }}
+          </b>
         </header>
 
         <dl class="kasir-payment-customer">
+          <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(receipt.createdAt) }}</dd></div>
+          <div><dt>Waktu</dt><dd>{{ formatReceiptTime(receipt.createdAt) }}</dd></div>
           <div><dt>Pelanggan</dt><dd>{{ receipt.customerName || "—" }}</dd></div>
           <div><dt>Jenis pesanan</dt><dd>{{ receipt.orderType || "—" }}</dd></div>
         </dl>

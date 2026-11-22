@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assignShiftOrderNumber } from "../src/domain/shiftOrderNumber.js";
+import {
+  assignShiftOrderNumber,
+  getNextShiftOrderNumber
+} from "../src/domain/shiftOrderNumber.js";
+
+test("payment preview uses the next order number for the active shift", () => {
+  assert.equal(getNextShiftOrderNumber({ orderSequence: 0 }), 1);
+  assert.equal(getNextShiftOrderNumber({ orderSequence: 4 }), 5);
+  assert.equal(getNextShiftOrderNumber({}), null);
+});
 
 test("order numbers start at one and increase independently for each shift", () => {
   const firstShift = { orderSequence: 0, orderNumbers: {} };

@@ -55,6 +55,35 @@ function formatTimestamp(value) {
   }).format(date);
 }
 
+function parseReceiptDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatReceiptDate(value) {
+  const date = parseReceiptDate(value);
+  if (!date) return "—";
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "2-digit",
+    year: "2-digit"
+  }).format(date).replace(/\./g, "/");
+}
+
+export function formatReceiptTime(value) {
+  const date = parseReceiptDate(value);
+  if (!date) return "—";
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  }).format(date).replace(/:/g, ".");
+}
+
 function field(order, camelCase, snakeCase) {
   return order?.[camelCase] ?? order?.[snakeCase];
 }
@@ -106,13 +135,14 @@ export function formatCustomerReceipt(order) {
     centerText("KoPinisi Coffee & Eatery"),
     centerText("+62 815-1842-000"),
     centerText("NOTA PEMBAYARAN"),
+    ...wrapText(`Nomor Pesanan: #${orderNumber}`),
+    ...wrapText(`Tanggal: ${formatReceiptDate(field(order, "createdAt", "created_at"))}`),
+    ...wrapText(`Waktu: ${formatReceiptTime(field(order, "createdAt", "created_at"))}`),
     "-".repeat(PAPER_COLUMNS)
   ];
 
-  addWrapped(lines, `Pesanan #${orderNumber}`);
   addWrapped(lines, `Pelanggan: ${field(order, "customerName", "customer_name") || "—"}`);
   addWrapped(lines, `Jenis: ${field(order, "orderType", "order_type") || "—"}`);
-  addWrapped(lines, `Waktu: ${formatTimestamp(field(order, "createdAt", "created_at"))}`);
   addWrapped(lines, `Metode: ${field(order, "paymentMethodTitle", "payment_method_title") || "—"}`);
   lines.push("-".repeat(PAPER_COLUMNS));
 
@@ -154,22 +184,21 @@ export function formatCustomerReceipt(order) {
 export function formatCrewTicket(order) {
   const items = Array.isArray(order?.items) ? order.items : [];
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
-    field(order, "orderId", "id");
+    field(order, "orderId", "id") ?? "—";
   const lines = [
-    centerText("ORDER UNTUK CREW"),
+    ...wrapText(`Nomor Pesanan: #${orderNumber}`),
+    ...wrapText(`Tanggal: ${formatReceiptDate(field(order, "createdAt", "created_at"))}`),
+    ...wrapText(`Waktu: ${formatReceiptTime(field(order, "createdAt", "created_at"))}`),
+    ...wrapText(`Pelanggan: ${field(order, "customerName", "customer_name") || "Pelanggan"}`),
+    ...wrapText(`Jenis pesanan: ${field(order, "orderType", "order_type") || "—"}`),
     "-".repeat(PAPER_COLUMNS)
   ];
-
-  if (orderNumber) addWrapped(lines, `Pesanan #${orderNumber}`);
-  addWrapped(lines, `Pelanggan: ${field(order, "customerName", "customer_name") || "Pelanggan"}`);
-  addWrapped(lines, `Jenis: ${field(order, "orderType", "order_type") || "—"}`);
-  addWrapped(lines, `Waktu: ${formatTimestamp(field(order, "createdAt", "created_at"))}`);
-  lines.push("-".repeat(PAPER_COLUMNS));
 
   for (const item of items) {
     addWrapped(lines, `${Number(item.quantity) || 0} x ${itemName(item)}`);
     if (item.notes) addWrapped(lines, `  Catatan: ${item.notes}`);
   }
-  lines.push("-".repeat(PAPER_COLUMNS));
+  lines.push("", "", "");
+  lines.push(centerText("**INI BUKAN STRUK**"));
   return lines.join("\n");
 }

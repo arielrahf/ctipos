@@ -1,3 +1,8 @@
+export function getNextShiftOrderNumber(shift) {
+  const sequence = Number(shift?.orderSequence);
+  return Number.isSafeInteger(sequence) && sequence >= 0 ? sequence + 1 : null;
+}
+
 export function assignShiftOrderNumber(shift, orderId, fallbackSequence = 0) {
   const key = String(orderId);
   const existingNumber = Number(shift?.orderNumbers?.[key]);
