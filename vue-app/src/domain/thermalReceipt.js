@@ -1,5 +1,14 @@
 const PAPER_COLUMNS = 32;
 export const CUSTOMER_RECEIPT_ADDRESS = "Jl. Bonjotan 2, Sardonoharjo, Ngaglik, Kab. Sleman";
+const PAPER_FORMATS = {
+  58: { columns: 32, widthDots: 384 },
+  75: { columns: 42, widthDots: 512 },
+  80: { columns: 48, widthDots: 576 }
+};
+
+export function getThermalPaperFormat(paperWidthMm = 58) {
+  return PAPER_FORMATS[Number(paperWidthMm)] || PAPER_FORMATS[58];
+}
 
 function wrapText(value, width = PAPER_COLUMNS) {
   const words = String(value ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
@@ -31,10 +40,10 @@ function wrapText(value, width = PAPER_COLUMNS) {
   return lines;
 }
 
-function centerText(value) {
+function centerText(value, width = PAPER_COLUMNS) {
   const text = String(value ?? "");
-  if (text.length >= PAPER_COLUMNS) return text;
-  const leftPadding = Math.floor((PAPER_COLUMNS - text.length) / 2);
+  if (text.length >= width) return text;
+  const leftPadding = Math.floor((width - text.length) / 2);
   return `${" ".repeat(leftPadding)}${text}`;
 }
 
@@ -124,22 +133,22 @@ function refundedAmount(item) {
   );
 }
 
-function addWrapped(lines, value) {
-  lines.push(...wrapText(value));
+function addWrapped(lines, value, width = PAPER_COLUMNS) {
+  lines.push(...wrapText(value, width));
 }
 
-function addAmount(lines, label, amount) {
+function addAmount(lines, label, amount, width = PAPER_COLUMNS) {
   const value = `${label}: ${formatCurrency(amount)}`;
-  lines.push(...wrapText(value));
+  lines.push(...wrapText(value, width));
 }
 
-function pairLines(label, value) {
+function pairLines(label, value, width = PAPER_COLUMNS) {
   const left = String(label ?? "");
   const right = String(value ?? "");
-  if (left.length + right.length + 1 <= PAPER_COLUMNS) {
-    return [`${left}${" ".repeat(PAPER_COLUMNS - left.length - right.length)}${right}`];
+  if (left.length + right.length + 1 <= width) {
+    return [`${left}${" ".repeat(width - left.length - right.length)}${right}`];
   }
-  return [...wrapText(left), ...wrapText(right).map(line => line.padStart(PAPER_COLUMNS))];
+  return [...wrapText(left, width), ...wrapText(right, width).map(line => line.padStart(width))];
 }
 
 function crewNote(note) {
@@ -148,7 +157,8 @@ function crewNote(note) {
   return /^catatan:\s*/i.test(text) ? text : `Catatan: ${text}`;
 }
 
-export function formatCustomerReceipt(order) {
+export function formatCustomerReceipt(order, paperWidthMm = 58) {
+  const columns = getThermalPaperFormat(paperWidthMm).columns;
   const items = Array.isArray(order?.order_items)
     ? order.order_items
     : Array.isArray(order?.items) ? order.items : [];
@@ -159,82 +169,81 @@ export function formatCustomerReceipt(order) {
     field(order, "orderId", "id") ?? "—";
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
   const lines = [
-    centerText("KoPinisi Coffee & Eatery"),
-    ...wrapText(CUSTOMER_RECEIPT_ADDRESS).map(centerText),
-    centerText("+62 815-1842-000"),
-    centerText("NOTA PEMBAYARAN"),
-    ...wrapText(`Nomor Pesanan: #${orderNumber}`),
-    ...wrapText(`Tanggal: ${formatReceiptDate(field(order, "createdAt", "created_at"))}`),
-    ...wrapText(`Waktu: ${formatReceiptTime(field(order, "createdAt", "created_at"))}`),
-    "-".repeat(PAPER_COLUMNS)
+    centerText("KoPinisi Coffee & Eatery", columns),
+    ...wrapText(CUSTOMER_RECEIPT_ADDRESS, columns).map(line => centerText(line, columns)),
+    centerText("+62 815-1842-000", columns),
+    centerText("NOTA PEMBAYARAN", columns),
+    ...wrapText(`Nomor Pesanan: #${orderNumber}`, columns),
+    ...wrapText(`Tanggal: ${formatReceiptDate(field(order, "createdAt", "created_at"))}`, columns),
+    ...wrapText(`Waktu: ${formatReceiptTime(field(order, "createdAt", "created_at"))}`, columns),
+    "-".repeat(columns)
   ];
 
-  addWrapped(lines, `Pelanggan: ${field(order, "customerName", "customer_name") || "—"}`);
-  addWrapped(lines, `Jenis: ${field(order, "orderType", "order_type") || "—"}`);
-  addWrapped(lines, `Metode: ${field(order, "paymentMethodTitle", "payment_method_title") || "—"}`);
-  lines.push("-".repeat(PAPER_COLUMNS));
+  addWrapped(lines, `Pelanggan: ${field(order, "customerName", "customer_name") || "—"}`, columns);
+  addWrapped(lines, `Jenis: ${field(order, "orderType", "order_type") || "—"}`, columns);
+  addWrapped(lines, `Metode: ${field(order, "paymentMethodTitle", "payment_method_title") || "—"}`, columns);
+  lines.push("-".repeat(columns));
 
   for (const item of items) {
-    addWrapped(lines, `${Number(item.quantity) || 0} x ${itemName(item)}`);
-    addWrapped(lines, `  ${formatCurrency(itemSubtotal(item))}`);
-    if (item.notes) addWrapped(lines, `  Catatan: ${item.notes}`);
+    addWrapped(lines, `${Number(item.quantity) || 0} x ${itemName(item)}`, columns);
+    addWrapped(lines, `  ${formatCurrency(itemSubtotal(item))}`, columns);
+    if (item.notes) addWrapped(lines, `  Catatan: ${item.notes}`, columns);
     const refunded = refundedQuantity(item);
-    if (refunded) addWrapped(lines, `  Refund ${refunded} item`);
+    if (refunded) addWrapped(lines, `  Refund ${refunded} item`, columns);
   }
 
-  lines.push("-".repeat(PAPER_COLUMNS));
-  addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0));
+  lines.push("-".repeat(columns));
+  addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0), columns);
   if (charges.length) {
     for (const charge of charges) {
-      addAmount(lines, chargeLabel(charge), charge.amount);
+      addAmount(lines, chargeLabel(charge), charge.amount, columns);
     }
   } else {
-    if (Number(order.tax)) addAmount(lines, "Tax", order.tax);
-    if (Number(order.additional_fee)) addAmount(lines, "Biaya tambahan", order.additional_fee);
+    if (Number(order.tax)) addAmount(lines, "Tax", order.tax, columns);
+    if (Number(order.additional_fee)) addAmount(lines, "Biaya tambahan", order.additional_fee, columns);
   }
-  addAmount(lines, "TOTAL", order.total);
+  addAmount(lines, "TOTAL", order.total, columns);
   if (totalRefunded) {
-    addAmount(lines, "Sudah direfund", totalRefunded);
-    addAmount(lines, "Sisa setelah refund", Math.max(0, Number(order.total) - totalRefunded));
+    addAmount(lines, "Sudah direfund", totalRefunded, columns);
+    addAmount(lines, "Sisa setelah refund", Math.max(0, Number(order.total) - totalRefunded), columns);
   }
   if (String(field(order, "paymentMethodTitle", "payment_method_title") || "").trim().toLocaleLowerCase("id-ID") === "tunai") {
-    addAmount(lines, "Uang diterima", field(order, "cashReceived", "cash_received"));
-    addAmount(lines, "Kembalian", field(order, "changeDue", "change_due"));
+    addAmount(lines, "Uang diterima", field(order, "cashReceived", "cash_received"), columns);
+    addAmount(lines, "Kembalian", field(order, "changeDue", "change_due"), columns);
   }
-  lines.push("-".repeat(PAPER_COLUMNS));
-  lines.push(centerText("Terima kasih"));
-  addWrapped(lines, "Wifi Password: bugis510");
-  addWrapped(lines, "Instagram: kopinisijogja");
-  lines.push(centerText("**SUCCESS**"));
+  lines.push("-".repeat(columns));
+  lines.push(centerText("Terima kasih", columns));
+  addWrapped(lines, "Wifi Password: bugis510", columns);
+  addWrapped(lines, "Instagram: kopinisijogja", columns);
+  lines.push(centerText("**SUCCESS**", columns));
   return lines.join("\n");
 }
 
-export function formatCrewTicket(order) {
+export function formatCrewTicket(order, paperWidthMm = 58) {
+  const columns = getThermalPaperFormat(paperWidthMm).columns;
   const items = Array.isArray(order?.items) ? order.items : [];
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const lines = [
-    ...pairLines("Nomor Pesanan", `#${orderNumber}`),
-    ...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at"))),
-    ...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at"))),
-    ...pairLines("Pelanggan", field(order, "customerName", "customer_name") || "Pelanggan"),
-    ...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—"),
-    "-".repeat(PAPER_COLUMNS)
+    ...pairLines("Nomor Pesanan", `#${orderNumber}`, columns),
+    ...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns),
+    ...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")), columns),
+    ...pairLines("Pelanggan", field(order, "customerName", "customer_name") || "Pelanggan", columns),
+    ...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—", columns),
+    "-".repeat(columns)
   ];
 
   for (const item of items) {
-    lines.push(...crewItemLines(item));
-    if (item.notes) addWrapped(lines, crewNote(item.notes));
+    lines.push(...crewItemLines(item, wrapText, columns));
+    if (item.notes) addWrapped(lines, crewNote(item.notes), columns);
   }
   lines.push("", "");
-  lines.push(centerText("**INI BUKAN STRUK**"));
+  lines.push(centerText("**INI BUKAN STRUK**", columns));
   return lines.join("\n");
 }
 
 const ESC = 0x1b;
 const GS = 0x1d;
-const THERMAL_COLUMNS = PAPER_COLUMNS;
-const THERMAL_PRINT_WIDTH_DOTS = 384;
 const thermalEncoder = new TextEncoder();
 
 function thermalText(value) {
@@ -246,7 +255,7 @@ function thermalText(value) {
     .replace(/[^\x20-\x7e]/g, "?");
 }
 
-function wrapThermalText(value, width = THERMAL_COLUMNS) {
+function wrapThermalText(value, width = PAPER_COLUMNS) {
   const text = thermalText(value).replace(/\s+/g, " ").trim();
   if (!text) return [""];
 
@@ -274,17 +283,18 @@ function wrapThermalText(value, width = THERMAL_COLUMNS) {
   return lines;
 }
 
-function crewItemLines(item, wrap = wrapText) {
+function crewItemLines(item, wrap = wrapText, width = PAPER_COLUMNS) {
   const quantity = `x ${Number(item.quantity) || 0}`;
-  const nameWidth = Math.max(1, PAPER_COLUMNS - quantity.length - 1);
+  const nameWidth = Math.max(1, width - quantity.length - 1);
   const nameLines = wrap(itemName(item), nameWidth);
   const lastNameLine = nameLines.pop() || "";
-  const padding = " ".repeat(Math.max(1, PAPER_COLUMNS - lastNameLine.length - quantity.length));
+  const padding = " ".repeat(Math.max(1, width - lastNameLine.length - quantity.length));
   return [...nameLines, `${lastNameLine}${padding}${quantity}`];
 }
 
 class EscPosReceiptBuilder {
-  constructor() {
+  constructor(columns = PAPER_COLUMNS) {
+    this.columns = columns;
     this.bytes = [ESC, 0x40];
   }
 
@@ -309,19 +319,19 @@ class EscPosReceiptBuilder {
   pair(label, value, { labelBold = false, valueBold = true, size = 0, font = 0 } = {}) {
     const left = thermalText(label);
     const right = thermalText(value);
-    if (left.length + right.length + 1 <= THERMAL_COLUMNS) {
+    if (left.length + right.length + 1 <= this.columns) {
       this.command(ESC, 0x61, 0, ESC, 0x4d, font, ESC, 0x45, labelBold ? 1 : 0, GS, 0x21, size);
       this.append(thermalEncoder.encode(left));
       this.command(ESC, 0x45, valueBold ? 1 : 0);
       this.append(thermalEncoder.encode(
-        `${" ".repeat(THERMAL_COLUMNS - left.length - right.length)}${right}`
+        `${" ".repeat(this.columns - left.length - right.length)}${right}`
       ));
       this.command(0x0a);
       return;
     }
 
-    this.lines(wrapThermalText(left), { bold: labelBold, size, font });
-    this.lines(wrapThermalText(right).map(line => line.padStart(THERMAL_COLUMNS)), {
+    this.lines(wrapThermalText(left, this.columns), { bold: labelBold, size, font });
+    this.lines(wrapThermalText(right, this.columns).map(line => line.padStart(this.columns)), {
       bold: valueBold,
       size,
       font
@@ -329,7 +339,7 @@ class EscPosReceiptBuilder {
   }
 
   divider() {
-    this.line("-".repeat(THERMAL_COLUMNS));
+    this.line("-".repeat(this.columns));
   }
 
   raster(image) {
@@ -354,7 +364,7 @@ class EscPosReceiptBuilder {
   }
 }
 
-function appendThermalItem(builder, item, { withPrice }) {
+function appendThermalItem(builder, item, { withPrice, columns = builder.columns }) {
   const quantity = Number(item.quantity) || 0;
   const quantityAndName = withPrice
     ? `${itemName(item)} x ${quantity}`
@@ -364,12 +374,12 @@ function appendThermalItem(builder, item, { withPrice }) {
     const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
     builder.line(`${formatPreviewCurrency(unitPrice)} / item`, { font: 1 });
   } else {
-    builder.lines(wrapThermalText(quantityAndName), { bold: true });
+    builder.lines(wrapThermalText(quantityAndName, columns), { bold: true });
   }
-  if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`), { font: withPrice ? 1 : 0 });
+  if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`, columns), { font: withPrice ? 1 : 0 });
   if (withPrice) {
     const refunded = refundedQuantity(item);
-    if (refunded) builder.lines(wrapThermalText(`Refund ${refunded} item`), { font: 1 });
+    if (refunded) builder.lines(wrapThermalText(`Refund ${refunded} item`, columns), { font: 1 });
     builder.line("", { font: 1 });
   }
 }
@@ -377,7 +387,7 @@ function appendThermalItem(builder, item, { withPrice }) {
 export async function rasterizeReceiptLogo(
   url,
   maxWidth = 184,
-  printWidth = THERMAL_PRINT_WIDTH_DOTS
+  printWidth = getThermalPaperFormat().widthDots
 ) {
   const image = new Image();
   image.src = url;
@@ -411,7 +421,8 @@ export async function rasterizeReceiptLogo(
   return { widthBytes, height, data };
 }
 
-export function formatCustomerReceiptEscPos(order, logoRaster) {
+export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58) {
+  const { columns } = getThermalPaperFormat(paperWidthMm);
   const items = Array.isArray(order?.order_items)
     ? order.order_items
     : Array.isArray(order?.items) ? order.items : [];
@@ -421,11 +432,11 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
-  const builder = new EscPosReceiptBuilder();
+  const builder = new EscPosReceiptBuilder(columns);
 
   builder.raster(logoRaster);
   builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
-  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS), { align: 1, font: 1 });
+  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
   builder.line("+62 815-1842-000", { align: 1, font: 1 });
   builder.line("NOTA PEMBAYARAN", { align: 1, font: 1 });
   builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
@@ -438,7 +449,7 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
   builder.divider();
   builder.line("", { font: 1 });
 
-  for (const item of items) appendThermalItem(builder, item, { withPrice: true });
+  for (const item of items) appendThermalItem(builder, item, { withPrice: true, columns });
 
   builder.divider();
   builder.line("", { font: 1 });
@@ -453,7 +464,7 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
     if (Number(order.tax)) builder.pair("Tax", formatPreviewCurrency(order.tax));
     if (Number(order.additional_fee)) builder.pair("Biaya tambahan", formatPreviewCurrency(order.additional_fee));
   }
-  builder.line("_".repeat(THERMAL_COLUMNS));
+  builder.line("_".repeat(columns));
   builder.line("", { font: 1 });
   builder.pair("Total", formatPreviewCurrency(order.total), { labelBold: true, valueBold: true });
   if (totalRefunded) {
@@ -471,11 +482,12 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
   return builder.finish();
 }
 
-export function formatCrewTicketEscPos(order) {
+export function formatCrewTicketEscPos(order, paperWidthMm = 58) {
+  const { columns } = getThermalPaperFormat(paperWidthMm);
   const items = Array.isArray(order?.items) ? order.items : [];
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
-  const builder = new EscPosReceiptBuilder();
+  const builder = new EscPosReceiptBuilder(columns);
 
   builder.pair("Nomor Pesanan", `#${orderNumber}`);
   builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
@@ -485,8 +497,8 @@ export function formatCrewTicketEscPos(order) {
   builder.divider();
 
   for (const item of items) {
-    builder.lines(crewItemLines(item, wrapThermalText), { bold: true });
-    if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes)));
+    builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });
+    if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes), columns));
   }
 
   builder.line();

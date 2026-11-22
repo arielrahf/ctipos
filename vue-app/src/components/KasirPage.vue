@@ -17,6 +17,7 @@ import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
   formatCustomerReceiptEscPos,
+  getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime,
   rasterizeReceiptLogo
@@ -24,7 +25,6 @@ import {
 import {
   pairBluetoothPrinter,
   listPairedPrinters,
-  openBluetoothSettings,
   printBluetoothBytes,
   scanBluetoothPrinters,
   supportsBluetoothPrinting
@@ -104,9 +104,21 @@ const deviceSettings = ref({
   customerPrinterName: "",
   crewPrinterAddress: "",
   crewPrinterName: "",
-  printerAliases: {}
+  printerAliases: {},
+  printerConfigs: {}
 });
-const printerPreviewType = ref("customer");
+const printerSettingsOpen = ref(false);
+const selectedPrinter = ref(null);
+const printerConfigDraft = ref({
+  alias: "",
+  paperWidth: 58,
+  copies: 1,
+  printTo: "customer"
+});
+const printerPreviewType = computed(() => printerConfigDraft.value.printTo || "customer");
+const printerPreviewWidth = computed(() =>
+  Math.round(getThermalPaperFormat(printerConfigDraft.value.paperWidth).widthDots / 384 * 260)
+);
 const printerPreviewOrder = {
   displayOrderNumber: "123",
   customerName: "Contoh Pelanggan",
@@ -130,6 +142,9 @@ const bluetoothPrinters = ref([]);
 const bluetoothPrintersLoaded = ref(false);
 const bluetoothPrintersLoading = ref(false);
 const nearbyBluetoothPrinters = ref([]);
+const unpairedBluetoothPrinters = computed(() =>
+  nearbyBluetoothPrinters.value.filter(printer => !printer.paired)
+);
 const bluetoothScanning = ref(false);
 const printerRefreshing = ref(false);
 const pairingPrinterAddress = ref("");
@@ -466,7 +481,8 @@ function loadDeviceData() {
       crewPrinterName: typeof savedSettings.crewPrinterName === "string"
         ? savedSettings.crewPrinterName
         : "",
-      printerAliases: normalizePrinterAliases(savedSettings.printerAliases)
+      printerAliases: normalizePrinterAliases(savedSettings.printerAliases),
+      printerConfigs: normalizePrinterConfigurations(savedSettings)
     };
     selectedShiftId.value =
       shiftSessions.value.find(shift => shift.status === "open")?.id ||
@@ -593,7 +609,11 @@ async function searchNearbyBluetoothPrinters() {
   nearbyBluetoothPrinters.value = [];
   errorMessage.value = "";
   try {
-    nearbyBluetoothPrinters.value = await scanBluetoothPrinters();
+    const pairedAddresses = new Set(bluetoothPrinters.value.map(printer => printer.address));
+    nearbyBluetoothPrinters.value = (await scanBluetoothPrinters()).map(printer => ({
+      ...printer,
+      paired: Boolean(printer.paired) || pairedAddresses.has(printer.address)
+    }));
     const count = nearbyBluetoothPrinters.value.length;
     statusMessage.value = count
       ? `${count} perangkat Bluetooth ditemukan. Pilih printer lalu tekan Pair.`
@@ -638,33 +658,6 @@ async function pairNearbyBluetoothPrinter(printer) {
   }
 }
 
-async function openAndroidBluetoothSettings() {
-  try {
-    await openBluetoothSettings();
-  } catch (error) {
-    console.error("Pengaturan Bluetooth gagal dibuka:", error);
-    errorMessage.value = `Pengaturan Bluetooth gagal dibuka: ${error.message}`;
-  }
-}
-
-function printerIsListed(address) {
-  return bluetoothPrinters.value.some(printer => printer.address === address);
-}
-
-function setPrinterSelection(type, address) {
-  const isCustomer = type === "customer";
-  const selectedPrinter = bluetoothPrinters.value.find(printer => printer.address === address);
-  const nextSettings = {
-    ...deviceSettings.value,
-    [isCustomer ? "customerPrinterAddress" : "crewPrinterAddress"]: address,
-    [isCustomer ? "customerPrinterName" : "crewPrinterName"]: selectedPrinter?.name || ""
-  };
-  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan printer")) {
-    deviceSettings.value = nextSettings;
-    statusMessage.value = `${isCustomer ? "Printer customer" : "Printer crew"} diperbarui.`;
-  }
-}
-
 function normalizePrinterAliases(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value)
@@ -674,34 +667,106 @@ function normalizePrinterAliases(value) {
   );
 }
 
-function printerDisplayName(printer) {
-  return deviceSettings.value.printerAliases[printer.address] || printer.name;
+function normalizePrinterConfigurations(settings) {
+  const savedConfigs = settings?.printerConfigs &&
+    typeof settings.printerConfigs === "object" &&
+    !Array.isArray(settings.printerConfigs)
+    ? settings.printerConfigs
+    : {};
+  const printerAliases = normalizePrinterAliases(settings?.printerAliases);
+  const addresses = new Set([
+    ...Object.keys(savedConfigs),
+    ...Object.keys(printerAliases),
+    settings?.customerPrinterAddress,
+    settings?.crewPrinterAddress
+  ].filter(address => typeof address === "string" && address.trim()));
+
+  return Object.fromEntries([...addresses].map(address => {
+    const saved = savedConfigs[address] &&
+      typeof savedConfigs[address] === "object" &&
+      !Array.isArray(savedConfigs[address])
+      ? savedConfigs[address]
+      : {};
+    const legacyType = address === settings?.customerPrinterAddress
+      ? "customer"
+      : address === settings?.crewPrinterAddress ? "crew" : "";
+    const paperWidth = Number(saved.paperWidth);
+    const copies = Number(saved.copies);
+    const printTo = ["customer", "crew"].includes(saved.printTo)
+      ? saved.printTo
+      : legacyType;
+    return [address, {
+      alias: typeof saved.alias === "string"
+        ? saved.alias.trim().slice(0, 40)
+        : printerAliases[address] || "",
+      paperWidth: [58, 75, 80].includes(paperWidth) ? paperWidth : 58,
+      copies: Number.isInteger(copies) && copies >= 1 && copies <= 5 ? copies : 1,
+      printTo
+    }];
+  }));
 }
 
-function setPrinterAlias(address, value) {
-  const alias = String(value || "").trim().slice(0, 40);
-  const printerAliases = { ...deviceSettings.value.printerAliases };
-  if (alias) {
-    printerAliases[address] = alias;
-  } else {
-    delete printerAliases[address];
+function getPrinterConfiguration(address) {
+  const saved = deviceSettings.value.printerConfigs[address];
+  if (saved) return saved;
+  const printTo = address === deviceSettings.value.customerPrinterAddress
+    ? "customer"
+    : address === deviceSettings.value.crewPrinterAddress ? "crew" : "";
+  return {
+    alias: deviceSettings.value.printerAliases[address] || "",
+    paperWidth: 58,
+    copies: 1,
+    printTo
+  };
+}
+
+function printerDisplayName(printer) {
+  return getPrinterConfiguration(printer.address).alias || printer.name;
+}
+
+function openPrinterSettings(printer) {
+  selectedPrinter.value = printer;
+  printerConfigDraft.value = { ...getPrinterConfiguration(printer.address) };
+  printerSettingsOpen.value = true;
+}
+
+function savePrinterConfiguration() {
+  if (!selectedPrinter.value) return;
+  const alias = String(printerConfigDraft.value.alias || "").trim().slice(0, 40);
+  const paperWidth = Number(printerConfigDraft.value.paperWidth);
+  const copies = Number(printerConfigDraft.value.copies);
+  const printTo = printerConfigDraft.value.printTo;
+  if (![58, 75, 80].includes(paperWidth) || !Number.isInteger(copies) || copies < 1 || copies > 5) {
+    errorMessage.value = "Periksa ukuran kertas dan jumlah salinan (1–5).";
+    return;
   }
-  const nextSettings = { ...deviceSettings.value, printerAliases };
-  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Judul printer")) {
+  if (!["customer", "crew"].includes(printTo)) {
+    errorMessage.value = "Pilih nota Customer atau Karyawan untuk printer ini.";
+    return;
+  }
+
+  const printerConfigs = {
+    ...deviceSettings.value.printerConfigs,
+    [selectedPrinter.value.address]: { alias, paperWidth, copies, printTo }
+  };
+  const printerAliases = { ...deviceSettings.value.printerAliases };
+  if (alias) printerAliases[selectedPrinter.value.address] = alias;
+  else delete printerAliases[selectedPrinter.value.address];
+  const nextSettings = { ...deviceSettings.value, printerAliases, printerConfigs };
+  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan printer")) {
     deviceSettings.value = nextSettings;
-    statusMessage.value = alias
-      ? "Judul printer disimpan."
-      : "Judul printer direset ke nama Bluetooth.";
+    printerSettingsOpen.value = false;
+    statusMessage.value = `Pengaturan ${printerDisplayName(selectedPrinter.value)} disimpan.`;
   }
 }
 
 async function printToBluetooth(type, order) {
   const isCrew = type === "crew";
-  const address = isCrew
-    ? deviceSettings.value.crewPrinterAddress
-    : deviceSettings.value.customerPrinterAddress;
-  if (!address) {
-    errorMessage.value = `Pilih printer ${isCrew ? "Karyawan" : "Customer"} di Pengaturan terlebih dahulu.`;
+  const printers = Object.entries(deviceSettings.value.printerConfigs)
+    .filter(([, config]) => config.printTo === type)
+    .map(([address, config]) => ({ address, config }));
+  if (!printers.length) {
+    errorMessage.value = `Atur printer untuk nota ${isCrew ? "Karyawan" : "Customer"} di Pengaturan terlebih dahulu.`;
     return false;
   }
   if (printerActionPending.value) {
@@ -712,11 +777,18 @@ async function printToBluetooth(type, order) {
   printerActionPending.value = type;
   errorMessage.value = "";
   try {
-    const receipt = isCrew
-      ? formatCrewTicketEscPos(order)
-      : formatCustomerReceiptEscPos(order, await rasterizeReceiptLogo(receiptLogoUrl));
-    await printBluetoothBytes(address, receipt, 1);
-    statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke printer.`;
+    for (const { address, config } of printers) {
+      const { widthDots } = getThermalPaperFormat(config.paperWidth);
+      const receipt = isCrew
+        ? formatCrewTicketEscPos(order, config.paperWidth)
+        : formatCustomerReceiptEscPos(
+          order,
+          await rasterizeReceiptLogo(receiptLogoUrl, Math.round(widthDots * 184 / 384), widthDots),
+          config.paperWidth
+        );
+      await printBluetoothBytes(address, receipt, config.copies);
+    }
+    statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke ${printers.length} printer.`;
     return true;
   } catch (error) {
     console.error(`Cetak Bluetooth ${isCrew ? "Karyawan" : "Customer"} gagal:`, error);
@@ -1688,6 +1760,7 @@ watch(activeView, view => {
   errorMessage.value = "";
   statusMessage.value = "";
   menuDrawerOpen.value = false;
+  if (view === "settings" && nativeBluetoothPrinting) void loadBluetoothPrinters();
   if (view === "history" || view === "shift") void loadOrders();
   if (
     view === "endShift" ||
@@ -2268,190 +2341,56 @@ watch(selectedShiftId, () => {
       </div>
       <section class="kasir-setting-card">
         <h3>Printer nota</h3>
-        <p>Nota customer dicetak ke Majoo M58BT; order crew dicetak ke KASSEN MT-200VL.</p>
+        <h4>PRINTER YANG TER CONNECT</h4>
+        <div v-if="bluetoothPrinters.length" class="kasir-printer-connected">
+          <article v-for="printer in bluetoothPrinters" :key="printer.address">
+            <span>
+              <strong>{{ printerDisplayName(printer) }}</strong>
+              <small>{{ printer.name }}</small>
+            </span>
+            <button
+              type="button"
+              :aria-label="`Pengaturan ${printerDisplayName(printer)}`"
+              @click="openPrinterSettings(printer)"
+            >
+              ⚙
+            </button>
+          </article>
+        </div>
+        <p v-else-if="bluetoothPrintersLoaded">Belum ada printer yang dipasangkan ke tablet.</p>
+        <p v-else-if="!nativeBluetoothPrinting">Daftar printer Bluetooth tersedia di aplikasi Android.</p>
         <div class="kasir-printer-refresh">
           <button
             type="button"
             :disabled="!nativeBluetoothPrinting || printerRefreshing || bluetoothScanning || bluetoothPrintersLoading || Boolean(pairingPrinterAddress)"
             @click="refreshBluetoothPrinters"
           >
-            {{ printerRefreshing ? "Memindai ulang..." : "↻ Refresh perangkat" }}
+            {{ printerRefreshing ? "Mencari printer..." : "↻ Refresh" }}
           </button>
-          <small v-if="!nativeBluetoothPrinting">Pemindaian Bluetooth tersedia di aplikasi Android.</small>
+          <small v-if="!nativeBluetoothPrinting">Pencarian printer tersedia di aplikasi Android.</small>
         </div>
+        <h4>PRINTER YANG TERSEDIA</h4>
         <template v-if="nativeBluetoothPrinting">
-          <p>Nyalakan printer dan aktifkan mode pairing. Tekan Cari printer, pilih perangkat yang muncul, lalu tekan Pair.</p>
-          <div class="kasir-printer-tests">
-            <button type="button" @click="openAndroidBluetoothSettings">Buka pengaturan Bluetooth</button>
-            <button
-              type="button"
-              :disabled="bluetoothScanning || Boolean(pairingPrinterAddress)"
-              @click="searchNearbyBluetoothPrinters"
-            >
-              {{ bluetoothScanning ? "Mencari printer..." : "Cari printer" }}
-            </button>
-            <button
-              type="button"
-              :disabled="bluetoothPrintersLoading || bluetoothScanning"
-              @click="loadBluetoothPrinters"
-            >
-              {{ bluetoothPrintersLoading ? "Memuat printer..." : "Muat printer dipasangkan" }}
-            </button>
-          </div>
           <p v-if="bluetoothScanning" role="status">Memindai perangkat Bluetooth sekitar, tunggu hingga 20 detik...</p>
-          <div v-if="nearbyBluetoothPrinters.length" class="kasir-printer-discovery-list">
-            <article v-for="printer in nearbyBluetoothPrinters" :key="printer.address">
+          <div v-if="unpairedBluetoothPrinters.length" class="kasir-printer-discovery-list">
+            <article v-for="printer in unpairedBluetoothPrinters" :key="printer.address">
               <span>
-                <strong>{{ printerDisplayName(printer) }}</strong>
+                <strong>{{ printer.name }}</strong>
                 <small>{{ printer.address }}</small>
               </span>
               <button
                 type="button"
-                :disabled="printer.paired || Boolean(pairingPrinterAddress)"
+                :disabled="Boolean(pairingPrinterAddress)"
                 @click="pairNearbyBluetoothPrinter(printer)"
               >
-                {{ printer.paired
-                  ? "Sudah dipasangkan"
-                  : pairingPrinterAddress === printer.address ? "Memasangkan..." : "Pair" }}
+                {{ pairingPrinterAddress === printer.address ? "Memasangkan..." : "Sambungkan" }}
               </button>
             </article>
           </div>
-          <p v-if="bluetoothPrintersLoaded && !bluetoothPrinters.length">
-            Belum ada perangkat Bluetooth yang dipasangkan.
+          <p v-else-if="bluetoothPrintersLoaded && !bluetoothScanning">
+            {{ nearbyBluetoothPrinters.length ? "Semua printer yang ditemukan sudah terhubung." : "Belum ada printer lain yang tersedia." }}
           </p>
-          <div v-if="bluetoothPrinters.length" class="kasir-printer-aliases">
-            <div>
-              <strong>Judul tampilan printer</strong>
-              <small>Judul hanya berlaku di KoPinisi Hub; nama Bluetooth asli tidak berubah.</small>
-            </div>
-            <label v-for="printer in bluetoothPrinters" :key="`alias-${printer.address}`">
-              {{ printer.name }}
-              <input
-                type="text"
-                maxlength="40"
-                :aria-label="`Judul untuk ${printer.name}`"
-                :value="deviceSettings.printerAliases[printer.address] || ''"
-                :placeholder="printer.name"
-                @change="setPrinterAlias(printer.address, $event.target.value)"
-              />
-            </label>
-          </div>
-          <label>Printer struk customer · Majoo M58BT
-            <select
-              :value="deviceSettings.customerPrinterAddress"
-              @change="setPrinterSelection('customer', $event.target.value)"
-            >
-              <option value="">Pilih printer customer</option>
-              <option
-                v-if="deviceSettings.customerPrinterAddress && !printerIsListed(deviceSettings.customerPrinterAddress)"
-                :value="deviceSettings.customerPrinterAddress"
-              >
-                {{ deviceSettings.printerAliases[deviceSettings.customerPrinterAddress] || deviceSettings.customerPrinterName || "Printer tersimpan" }} · perlu dipasangkan ulang
-              </option>
-              <option v-for="printer in bluetoothPrinters" :key="printer.address" :value="printer.address">
-                {{ printerDisplayName(printer) }}
-              </option>
-            </select>
-          </label>
-          <label>Printer order crew · KASSEN MT-200VL
-            <select
-              :value="deviceSettings.crewPrinterAddress"
-              @change="setPrinterSelection('crew', $event.target.value)"
-            >
-              <option value="">Pilih printer crew</option>
-              <option
-                v-if="deviceSettings.crewPrinterAddress && !printerIsListed(deviceSettings.crewPrinterAddress)"
-                :value="deviceSettings.crewPrinterAddress"
-              >
-                {{ deviceSettings.printerAliases[deviceSettings.crewPrinterAddress] || deviceSettings.crewPrinterName || "Printer tersimpan" }} · perlu dipasangkan ulang
-              </option>
-              <option v-for="printer in bluetoothPrinters" :key="printer.address" :value="printer.address">
-                {{ printerDisplayName(printer) }}
-              </option>
-            </select>
-          </label>
         </template>
-        <p v-else>
-          Pairing dan cetak Bluetooth tersedia di aplikasi Android.
-        </p>
-        <div class="kasir-printer-preview-tabs" role="group" aria-label="Pilih preview nota">
-          <button
-            type="button"
-            :class="{ active: printerPreviewType === 'customer' }"
-            :aria-pressed="printerPreviewType === 'customer'"
-            @click="printerPreviewType = 'customer'"
-          >
-            Preview Customer
-          </button>
-          <button
-            type="button"
-            :class="{ active: printerPreviewType === 'crew' }"
-            :aria-pressed="printerPreviewType === 'crew'"
-            @click="printerPreviewType = 'crew'"
-          >
-            Preview Karyawan
-          </button>
-        </div>
-        <article class="kasir-printer-preview-paper">
-          <header v-if="printerPreviewType === 'customer'" class="kasir-printer-preview-header">
-            <img class="kasir-printer-preview-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
-            <strong>KoPinisi Coffee &amp; Eatery</strong>
-            <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-            <span>+62 815-1842-000</span>
-            <span>NOTA PEMBAYARAN</span>
-            <b>Nomor Pesanan: #{{ printerPreviewOrder.displayOrderNumber }}</b>
-          </header>
-          <dl class="kasir-printer-preview-meta">
-            <div v-if="printerPreviewType === 'crew'">
-              <dt>Nomor Pesanan</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
-            </div>
-            <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
-            <div><dt>Waktu</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
-            <div><dt>Pelanggan</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
-            <div><dt>Jenis pesanan</dt><dd>{{ printerPreviewOrder.orderType }}</dd></div>
-          </dl>
-          <div class="kasir-printer-preview-items">
-            <article v-for="item in printerPreviewOrder.items" :key="item.name">
-              <template v-if="printerPreviewType === 'customer'">
-                <div class="kasir-printer-preview-line">
-                  <span>{{ item.name }} × {{ item.quantity }}</span>
-                  <strong>{{ formatRupiah(item.subtotal) }}</strong>
-                </div>
-                <small>{{ formatRupiah(item.price) }} / item</small>
-                <small v-if="item.notes">Catatan: {{ item.notes }}</small>
-              </template>
-              <template v-else>
-                <div class="kasir-printer-preview-line kasir-printer-preview-crew-item">
-                  <span>{{ item.name }}</span>
-                  <strong>x {{ item.quantity }}</strong>
-                </div>
-                <small v-if="item.notes">Catatan: {{ item.notes }}</small>
-              </template>
-            </article>
-          </div>
-          <p v-if="printerPreviewType === 'crew'" class="kasir-printer-preview-crew-footer">
-            **INI BUKAN STRUK**
-          </p>
-          <template v-if="printerPreviewType === 'customer'">
-            <div class="kasir-printer-preview-totals">
-              <div><span>Subtotal</span><strong>{{ formatRupiah(printerPreviewOrder.subtotal) }}</strong></div>
-              <div v-for="charge in printerPreviewOrder.charges" :key="charge.title">
-                <span>{{ charge.title }}</span><strong>{{ formatRupiah(charge.amount) }}</strong>
-              </div>
-              <div class="kasir-printer-preview-total">
-                <span>Total</span><strong>{{ formatRupiah(printerPreviewOrder.total) }}</strong>
-              </div>
-              <div><span>Metode</span><strong>{{ printerPreviewOrder.paymentMethodTitle }}</strong></div>
-              <div><span>Uang diterima</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
-              <div><span>Kembalian</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
-            </div>
-            <footer class="kasir-printer-preview-footer">
-              <span>Wifi Password: bugis510</span>
-              <span>Instagram: kopinisijogja</span>
-              <strong>**SUCCESS**</strong>
-            </footer>
-          </template>
-        </article>
       </section>
       <section class="kasir-setting-card">
         <h3>Sinkronisasi</h3>
@@ -2473,6 +2412,135 @@ watch(selectedShiftId, () => {
       @print-order="printCustomerOrder"
       @refund-items="refundSelectedItems"
     />
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
+        <div
+          v-if="printerSettingsOpen && selectedPrinter"
+          class="kasir-customization-overlay kasir-printer-settings-overlay"
+          @click.self="printerSettingsOpen = false"
+        >
+          <section
+            class="kasir-printer-settings-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kasir-printer-settings-title"
+          >
+            <header class="kasir-printer-settings-heading">
+              <div>
+                <h2 id="kasir-printer-settings-title">Pengaturan Printer</h2>
+                <p>{{ printerDisplayName(selectedPrinter) }}</p>
+              </div>
+              <button type="button" aria-label="Tutup pengaturan printer" @click="printerSettingsOpen = false">×</button>
+            </header>
+            <div class="kasir-printer-settings-content">
+              <div class="kasir-printer-settings-fields">
+                <label>Nama printer
+                  <input type="text" :value="selectedPrinter.name" disabled />
+                </label>
+                <label>Alias
+                  <input
+                    v-model="printerConfigDraft.alias"
+                    type="text"
+                    maxlength="40"
+                    placeholder="Nama tampilan printer"
+                  />
+                </label>
+                <label>Ukuran kertas
+                  <select v-model.number="printerConfigDraft.paperWidth">
+                    <option :value="58">58 mm</option>
+                    <option :value="75">75 mm</option>
+                    <option :value="80">80 mm</option>
+                  </select>
+                </label>
+                <label>Salinan cetakan
+                  <select v-model.number="printerConfigDraft.copies">
+                    <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                  </select>
+                </label>
+                <label>Print ke
+                  <select v-model="printerConfigDraft.printTo">
+                    <option disabled value="">Pilih tujuan cetak</option>
+                    <option value="crew">Karyawan</option>
+                    <option value="customer">Customer</option>
+                  </select>
+                </label>
+              </div>
+              <div class="kasir-printer-settings-preview">
+                <h3>Preview {{ printerPreviewType === "crew" ? "Karyawan" : "Customer" }}</h3>
+                <article
+                  class="kasir-printer-preview-paper"
+                  :style="{ width: `${printerPreviewWidth}px` }"
+                >
+                  <header v-if="printerPreviewType === 'customer'" class="kasir-printer-preview-header">
+                    <img class="kasir-printer-preview-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
+                    <strong>KoPinisi Coffee &amp; Eatery</strong>
+                    <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
+                    <span>+62 815-1842-000</span>
+                    <span>NOTA PEMBAYARAN</span>
+                    <b>Nomor Pesanan: #{{ printerPreviewOrder.displayOrderNumber }}</b>
+                  </header>
+                  <dl class="kasir-printer-preview-meta">
+                    <div v-if="printerPreviewType === 'crew'">
+                      <dt>Nomor Pesanan</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
+                    </div>
+                    <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
+                    <div><dt>Waktu</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
+                    <div><dt>Pelanggan</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
+                    <div><dt>Jenis pesanan</dt><dd>{{ printerPreviewOrder.orderType }}</dd></div>
+                  </dl>
+                  <div class="kasir-printer-preview-items">
+                    <article v-for="item in printerPreviewOrder.items" :key="item.name">
+                      <template v-if="printerPreviewType === 'customer'">
+                        <div class="kasir-printer-preview-line">
+                          <span>{{ item.name }} × {{ item.quantity }}</span>
+                          <strong>{{ formatRupiah(item.subtotal) }}</strong>
+                        </div>
+                        <small>{{ formatRupiah(item.price) }} / item</small>
+                        <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+                      </template>
+                      <template v-else>
+                        <div class="kasir-printer-preview-line kasir-printer-preview-crew-item">
+                          <span>{{ item.name }}</span>
+                          <strong>x {{ item.quantity }}</strong>
+                        </div>
+                        <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+                      </template>
+                    </article>
+                  </div>
+                  <p v-if="printerPreviewType === 'crew'" class="kasir-printer-preview-crew-footer">
+                    **INI BUKAN STRUK**
+                  </p>
+                  <template v-if="printerPreviewType === 'customer'">
+                    <div class="kasir-printer-preview-totals">
+                      <div><span>Subtotal</span><strong>{{ formatRupiah(printerPreviewOrder.subtotal) }}</strong></div>
+                      <div v-for="charge in printerPreviewOrder.charges" :key="charge.title">
+                        <span>{{ charge.title }}</span><strong>{{ formatRupiah(charge.amount) }}</strong>
+                      </div>
+                      <div class="kasir-printer-preview-total">
+                        <span>Total</span><strong>{{ formatRupiah(printerPreviewOrder.total) }}</strong>
+                      </div>
+                      <div><span>Metode</span><strong>{{ printerPreviewOrder.paymentMethodTitle }}</strong></div>
+                      <div><span>Uang diterima</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
+                      <div><span>Kembalian</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
+                    </div>
+                    <footer class="kasir-printer-preview-footer">
+                      <span>Wifi Password: bugis510</span>
+                      <span>Instagram: kopinisijogja</span>
+                      <strong>**SUCCESS**</strong>
+                    </footer>
+                  </template>
+                </article>
+              </div>
+            </div>
+            <div class="kasir-printer-settings-actions">
+              <button type="button" @click="printerSettingsOpen = false">Batal</button>
+              <button class="kasir-checkout" type="button" @click="savePrinterConfiguration">Simpan</button>
+            </div>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
 
     <Teleport to="body">
       <Transition name="kasir-popup">
@@ -2891,8 +2959,15 @@ watch(selectedShiftId, () => {
 .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
 .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }
 .kasir-setting-card button:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-setting-card h4 { width: 100%; margin: 8px 0 0; font-size: 13px; }
+.kasir-printer-connected { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+.kasir-printer-connected article { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #fff; }
+.kasir-printer-connected article > span { display: grid; min-width: 0; gap: 3px; }
+.kasir-printer-connected article strong { overflow-wrap: anywhere; }
+.kasir-printer-connected article small { color: var(--kasir-muted); }
+.kasir-setting-card .kasir-printer-connected article button { width: 42px; min-width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 22px; }
 .kasir-printer-tests { display: flex; flex-wrap: wrap; gap: 8px; }
-.kasir-printer-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.kasir-printer-refresh { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .kasir-printer-refresh small { color: var(--kasir-muted); font-size: 11px; }
 .kasir-printer-aliases { display: grid; width: min(100%, 520px); gap: 8px; }
 .kasir-printer-aliases > div { display: grid; gap: 3px; }
@@ -2901,6 +2976,22 @@ watch(selectedShiftId, () => {
 .kasir-printer-preview-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
 .kasir-printer-preview-tabs button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; }
 .kasir-printer-preview-paper { box-sizing: border-box; display: grid; width: min(100%, 310px); padding: 20px 17px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font-size: 12px; }
+.kasir-printer-settings-dialog { display: grid; width: min(100%, 1040px); max-height: 92vh; gap: 16px; overflow-y: auto; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
+.kasir-printer-settings-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.kasir-printer-settings-heading h2, .kasir-printer-settings-heading p { margin: 0; }
+.kasir-printer-settings-heading p { margin-top: 5px; color: var(--kasir-muted); font-size: 13px; }
+.kasir-printer-settings-heading button { width: 34px; min-width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; }
+.kasir-printer-settings-content { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr); align-items: start; gap: 20px; }
+.kasir-printer-settings-fields { display: grid; gap: 12px; }
+.kasir-printer-settings-fields label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
+.kasir-printer-settings-fields input, .kasir-printer-settings-fields select { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
+.kasir-printer-settings-fields input:disabled { background: #f3f6f4; color: var(--kasir-muted); }
+.kasir-printer-settings-preview { min-width: 0; }
+.kasir-printer-settings-preview h3 { margin: 0 0 10px; font-size: 14px; }
+.kasir-printer-settings-preview .kasir-printer-preview-paper { max-width: 100%; margin: 0 auto; }
+.kasir-printer-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.kasir-printer-settings-actions button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
+.kasir-printer-settings-actions button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }
 .kasir-printer-preview-header { display: grid; justify-items: center; gap: 4px; padding-bottom: 12px; border-bottom: 1px dashed #b8c5bd; text-align: center; }
 .kasir-printer-preview-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; }
 .kasir-printer-preview-header strong { font-size: 15px; letter-spacing: 0.08em; }
@@ -3110,6 +3201,9 @@ watch(selectedShiftId, () => {
 }
 
 @media (max-width: 600px) {
+  .kasir-printer-settings-overlay { padding: 8px; }
+  .kasir-printer-settings-dialog { gap: 12px; padding: 14px; }
+  .kasir-printer-settings-content { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .kasir-heading { align-items: center; flex-direction: row; }
   .kasir-subheading { align-items: flex-start; flex-direction: column; }
   .kasir-heading-actions { width: auto; align-items: center; flex-direction: row; }

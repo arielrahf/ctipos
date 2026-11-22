@@ -5,6 +5,7 @@ import {
   formatCrewTicketEscPos,
   formatCustomerReceipt,
   formatCustomerReceiptEscPos,
+  getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime
 } from "../src/domain/thermalReceipt.js";
@@ -175,4 +176,28 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
   assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
+});
+
+test("receipt layouts adapt to the selected paper width", () => {
+  const expectedFormats = [
+    [58, 32, 384],
+    [75, 42, 512],
+    [80, 48, 576]
+  ];
+
+  for (const [paperWidth, columns, widthDots] of expectedFormats) {
+    assert.deepEqual(getThermalPaperFormat(paperWidth), { columns, widthDots });
+    const text = printableText(formatCrewTicketEscPos({
+      displayOrderNumber: 8,
+      createdAt: "2026-11-22T04:30:00.000Z",
+      customerName: "Rina",
+      orderType: "Take Away",
+      items: [{ name: "Kopi Susu", quantity: 2 }]
+    }, paperWidth));
+    const orderNumberLine = text.split("\n").find(line => line.includes("Nomor Pesanan"));
+    const itemLine = text.split("\n").find(line => line.startsWith("Kopi Susu"));
+
+    assert.equal(orderNumberLine.length, columns);
+    assert.equal(itemLine.length, columns);
+  }
 });
