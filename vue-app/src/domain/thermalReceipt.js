@@ -206,6 +206,7 @@ export function formatCrewTicket(order) {
 const ESC = 0x1b;
 const GS = 0x1d;
 const THERMAL_COLUMNS = PAPER_COLUMNS;
+const THERMAL_PRINT_WIDTH_DOTS = 384;
 const thermalEncoder = new TextEncoder();
 
 function thermalText(value) {
@@ -287,7 +288,7 @@ class EscPosReceiptBuilder {
 
   raster(image) {
     if (!image || !image.widthBytes || !image.height || !image.data?.length) return;
-    const bandHeight = 16;
+    const bandHeight = 8;
     for (let offset = 0; offset < image.height; offset += bandHeight) {
       const height = Math.min(bandHeight, image.height - offset);
       this.command(
@@ -327,13 +328,18 @@ function appendThermalItem(builder, item, { withPrice }) {
   }
 }
 
-export async function rasterizeReceiptLogo(url, maxWidth = 184) {
+export async function rasterizeReceiptLogo(
+  url,
+  maxWidth = 184,
+  printWidth = THERMAL_PRINT_WIDTH_DOTS
+) {
   const image = new Image();
   image.src = url;
   await image.decode();
 
-  const width = Math.min(maxWidth, image.naturalWidth);
-  const height = Math.max(1, Math.round(image.naturalHeight * width / image.naturalWidth));
+  const logoWidth = Math.min(maxWidth, image.naturalWidth);
+  const height = Math.max(1, Math.round(image.naturalHeight * logoWidth / image.naturalWidth));
+  const width = Math.max(logoWidth, printWidth);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -342,7 +348,7 @@ export async function rasterizeReceiptLogo(url, maxWidth = 184) {
 
   context.fillStyle = "#fff";
   context.fillRect(0, 0, width, height);
-  context.drawImage(image, 0, 0, width, height);
+  context.drawImage(image, Math.floor((width - logoWidth) / 2), 0, logoWidth, height);
   const pixels = context.getImageData(0, 0, width, height).data;
   const widthBytes = Math.ceil(width / 8);
   const data = new Uint8Array(widthBytes * height);

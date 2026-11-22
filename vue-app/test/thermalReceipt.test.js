@@ -91,11 +91,12 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
     cashReceived: 30000,
     changeDue: 6000,
     items: [{ name: "Kopi Susu Gula Aren", quantity: 2, subtotal: 24000 }]
-  }, { widthBytes: 1, height: 40, data: new Uint8Array(40).fill(0x80) });
+  }, { widthBytes: 48, height: 40, data: new Uint8Array(48 * 40).fill(0x80) });
   const text = printableText(receipt);
 
   assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0]));
-  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 3);
+  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 5);
+  assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0, 48, 0, 8, 0]));
   assert.ok(containsBytes(receipt, [0x1b, 0x45, 1]));
   assert.match(text, /NOTA PEMBAYARAN/);
   assert.match(text, /Nomor Pesanan: #7/);
