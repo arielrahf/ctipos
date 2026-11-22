@@ -273,6 +273,25 @@ async function captureAttendancePhoto() {
   errorMessage.value = "";
 }
 
+async function retakeAttendancePhoto() {
+  clearCapturedPhoto();
+  errorMessage.value = "";
+  await nextTick();
+
+  const video = cameraVideo.value;
+  if (!cameraOpen.value || !cameraStream || !video) {
+    errorMessage.value = "Pratinjau kamera belum siap. Tutup lalu buka kamera kembali.";
+    return;
+  }
+
+  try {
+    await video.play();
+  } catch (error) {
+    console.error("Pratinjau kamera absensi gagal dilanjutkan:", error);
+    errorMessage.value = "Pratinjau kamera belum siap. Coba lagi atau tutup lalu buka kamera.";
+  }
+}
+
 async function saveAttendancePhoto(photoBlob, action) {
   const actionLabel = action === "clock_in" ? "Clock In" : "Clock Out";
   if (photoBlob.size > MAX_PHOTO_SIZE) {
@@ -532,7 +551,7 @@ onUnmounted(closeCamera);
               class="primary-button attendance-capture-button"
               type="button"
               :disabled="Boolean(actionPending)"
-              @click="captureAttendancePhoto"
+              @click="capturedPhoto ? retakeAttendancePhoto() : captureAttendancePhoto()"
             >
               {{ capturedPhoto ? "Ambil ulang" : "Ambil foto" }}
             </button>
