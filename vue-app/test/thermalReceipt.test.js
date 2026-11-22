@@ -81,20 +81,22 @@ test("customer thermal receipt includes payment totals and wraps long item names
 });
 
 test("crew ticket prints order notes without customer receipt prices", () => {
-  const ticket = formatCrewTicket({
+  const order = {
     displayOrderNumber: 8,
     createdAt: "2026-11-22T04:30:00.000Z",
     customerName: "Rina",
     orderType: "Take Away",
-    items: [{ name: "Kopi Susu", quantity: 1, price: 18000, notes: "Less ice, no sugar" }]
-  });
+    items: [{ name: "Kopi Susu", quantity: 1, price: 18000, notes: "Catatan: Less ice, no sugar" }]
+  };
+  const ticket = formatCrewTicket(order);
 
-  assert.match(ticket, /^Nomor Pesanan: #8\nTanggal: 22\/11\/26\nWaktu: 11\.30\.00\nPelanggan: Rina\nJenis pesanan: Take Away/);
+  assert.match(ticket, /^Nomor Pesanan\s+#8\nTanggal\s+22\/11\/26\nWaktu\s+11\.30\.00\nPelanggan\s+Rina\nJenis pesanan\s+Take Away/);
   assert.doesNotMatch(ticket, /ORDER UNTUK CREW/);
   const itemLine = ticket.split("\n").find(line => line.startsWith("Kopi Susu"));
   assert.equal(itemLine.length, 32);
   assert.match(itemLine, /^Kopi Susu\s+x 1$/);
   assert.match(ticket, /Catatan: Less ice, no sugar\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
+  assert.doesNotMatch(ticket, /Catatan: Catatan:/);
   assert.doesNotMatch(ticket, /Rp18\.000/);
 });
 
@@ -159,16 +161,18 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
     createdAt: "2026-11-22T04:30:00.000Z",
     customerName: "Rina",
     orderType: "Take Away",
-    items: [{ name: "Kopi Susu", quantity: 1, price: 18000, notes: "Less ice" }]
+    items: [{ name: "Kopi Susu", quantity: 1, price: 18000, notes: "Catatan: Less ice" }]
   });
   const text = printableText(ticket);
 
-  assert.match(text, /Nomor Pesanan: #8/);
-  assert.match(text, /Pelanggan:\s+Rina/);
+  const orderNumberLine = text.split("\n").find(line => line.includes("Nomor Pesanan"));
+  assert.equal(orderNumberLine.length, 32);
+  assert.match(orderNumberLine, /^Nomor Pesanan\s+#8$/);
+  assert.match(text, /Pelanggan\s+Rina/);
   assert.match(text, /Kopi Susu\s+x 1/);
   assert.match(text, /Catatan: Less ice/);
   assert.match(text, /Catatan: Less ice\n\n\n\n\*\*INI BUKAN STRUK\*\*/);
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
-  assert.doesNotMatch(text, /Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
+  assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
 });

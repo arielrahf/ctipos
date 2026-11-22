@@ -1634,7 +1634,7 @@ async function printCrewOrder() {
     items: cart.value.map(item => ({
       name: item.name,
       quantity: item.quantity,
-      notes: cartItemNotes(item)
+      notes: cartItemNotes(item).replace(/^Catatan:\s*/i, "")
     }))
   };
   if (nativeBluetoothPrinting) {
@@ -2507,11 +2507,16 @@ watch(selectedShiftId, () => {
 
     <div v-if="crewOrderForPrint" class="kasir-crew-print" aria-hidden="true">
       <article class="kasir-crew-print-copy">
-        <p>Nomor Pesanan: #{{ crewOrderForPrint.displayOrderNumber ?? crewOrderForPrint.orderId ?? "—" }}</p>
-        <p>Tanggal: {{ formatReceiptDate(crewOrderForPrint.createdAt) }}</p>
-        <p>Waktu: {{ formatReceiptTime(crewOrderForPrint.createdAt) }}</p>
-        <p>Pelanggan: {{ crewOrderForPrint.customerName || "Pelanggan" }}</p>
-        <p>Jenis pesanan: {{ crewOrderForPrint.orderType || "Jenis belum dipilih" }}</p>
+        <dl class="kasir-crew-print-meta">
+          <div>
+            <dt>Nomor Pesanan</dt>
+            <dd>#{{ crewOrderForPrint.displayOrderNumber ?? crewOrderForPrint.orderId ?? "—" }}</dd>
+          </div>
+          <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div>
+          <div><dt>Waktu</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div>
+          <div><dt>Pelanggan</dt><dd>{{ crewOrderForPrint.customerName || "Pelanggan" }}</dd></div>
+          <div><dt>Jenis pesanan</dt><dd>{{ crewOrderForPrint.orderType || "Jenis belum dipilih" }}</dd></div>
+        </dl>
         <hr />
         <div v-for="(item, index) in crewOrderForPrint.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
           <div class="kasir-crew-print-item-line">
@@ -2936,7 +2941,10 @@ watch(selectedShiftId, () => {
 .kasir-crew-print { display: none; }
 .kasir-crew-print-copy { width: 72mm; padding: 3mm; color: #111; background: #fff; font: 10pt/1.35 Arial, sans-serif; }
 .kasir-crew-print-copy h1 { margin: 0 0 6px; font-size: 14pt; text-align: center; }
-.kasir-crew-print-copy p, .kasir-crew-print-copy time { display: block; margin: 3px 0; font-size: 9pt; }
+.kasir-crew-print-meta { display: grid; gap: 3px; margin: 3px 0; font-size: 9pt; }
+.kasir-crew-print-meta > div { display: flex; justify-content: space-between; gap: 10px; }
+.kasir-crew-print-meta dd { margin: 0; text-align: right; }
+.kasir-crew-print-copy p { display: block; margin: 3px 0; font-size: 9pt; }
 .kasir-crew-print-item { display: grid; gap: 3px; margin: 8px 0; }
 .kasir-crew-print-item small { white-space: pre-wrap; }
 .kasir-crew-print-item-line { display: flex; justify-content: space-between; gap: 10px; }

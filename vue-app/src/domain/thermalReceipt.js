@@ -133,6 +133,21 @@ function addAmount(lines, label, amount) {
   lines.push(...wrapText(value));
 }
 
+function pairLines(label, value) {
+  const left = String(label ?? "");
+  const right = String(value ?? "");
+  if (left.length + right.length + 1 <= PAPER_COLUMNS) {
+    return [`${left}${" ".repeat(PAPER_COLUMNS - left.length - right.length)}${right}`];
+  }
+  return [...wrapText(left), ...wrapText(right).map(line => line.padStart(PAPER_COLUMNS))];
+}
+
+function crewNote(note) {
+  const text = String(note ?? "").trim();
+  if (!text) return "";
+  return /^catatan:\s*/i.test(text) ? text : `Catatan: ${text}`;
+}
+
 export function formatCustomerReceipt(order) {
   const items = Array.isArray(order?.order_items)
     ? order.order_items
@@ -199,17 +214,17 @@ export function formatCrewTicket(order) {
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const lines = [
-    ...wrapText(`Nomor Pesanan: #${orderNumber}`),
-    ...wrapText(`Tanggal: ${formatReceiptDate(field(order, "createdAt", "created_at"))}`),
-    ...wrapText(`Waktu: ${formatReceiptTime(field(order, "createdAt", "created_at"))}`),
-    ...wrapText(`Pelanggan: ${field(order, "customerName", "customer_name") || "Pelanggan"}`),
-    ...wrapText(`Jenis pesanan: ${field(order, "orderType", "order_type") || "—"}`),
+    ...pairLines("Nomor Pesanan", `#${orderNumber}`),
+    ...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at"))),
+    ...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at"))),
+    ...pairLines("Pelanggan", field(order, "customerName", "customer_name") || "Pelanggan"),
+    ...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—"),
     "-".repeat(PAPER_COLUMNS)
   ];
 
   for (const item of items) {
     lines.push(...crewItemLines(item));
-    if (item.notes) addWrapped(lines, `Catatan: ${item.notes}`);
+    if (item.notes) addWrapped(lines, crewNote(item.notes));
   }
   lines.push("", "");
   lines.push(centerText("**INI BUKAN STRUK**"));
@@ -462,16 +477,16 @@ export function formatCrewTicketEscPos(order) {
     field(order, "orderId", "id") ?? "—";
   const builder = new EscPosReceiptBuilder();
 
-  builder.line(`Nomor Pesanan: #${orderNumber}`, { bold: true, size: 1 });
-  builder.pair("Tanggal:", formatReceiptDate(field(order, "createdAt", "created_at")));
-  builder.pair("Waktu:", formatReceiptTime(field(order, "createdAt", "created_at")));
-  builder.pair("Pelanggan:", field(order, "customerName", "customer_name") || "Pelanggan");
-  builder.pair("Jenis pesanan:", field(order, "orderType", "order_type") || "—");
+  builder.pair("Nomor Pesanan", `#${orderNumber}`);
+  builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
+  builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
+  builder.pair("Pelanggan", field(order, "customerName", "customer_name") || "Pelanggan");
+  builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   builder.divider();
 
   for (const item of items) {
     builder.lines(crewItemLines(item, wrapThermalText), { bold: true });
-    if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`));
+    if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes)));
   }
 
   builder.line();
