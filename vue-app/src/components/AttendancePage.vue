@@ -331,7 +331,18 @@ async function saveAttendancePhoto(photoBlob, action) {
 }
 
 async function submitCapturedPhoto() {
-  if (!capturedPhoto.value || !photoAction.value) return;
+  if (cameraStarting.value) {
+    errorMessage.value = "Tunggu sampai kamera selesai dinyalakan.";
+    return;
+  }
+  if (!capturedPhoto.value) {
+    errorMessage.value = "Ambil foto terlebih dahulu sebelum mengirim absensi.";
+    return;
+  }
+  if (!photoAction.value) {
+    errorMessage.value = "Jenis absensi tidak dikenali. Tutup kamera lalu coba lagi.";
+    return;
+  }
   const saved = await saveAttendancePhoto(capturedPhoto.value, photoAction.value);
   if (saved) closeCamera();
 }
@@ -529,7 +540,7 @@ onUnmounted(closeCamera);
             <button
               class="primary-button"
               type="button"
-              :disabled="!capturedPhoto || cameraStarting || actionPending"
+              :disabled="Boolean(actionPending)"
               @click="submitCapturedPhoto"
             >
               {{ actionPending ? "Menyimpan..." : photoAction === "clock_in" ? "Clock In" : "Clock Out" }}
