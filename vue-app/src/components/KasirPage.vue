@@ -10,6 +10,13 @@ import {
   sumShiftRevenue
 } from "../domain/shiftReport.js";
 import { assignShiftOrderNumber } from "../domain/shiftOrderNumber.js";
+import { formatCrewTicket, formatCustomerReceipt } from "../domain/thermalReceipt.js";
+import {
+  listPairedPrinters,
+  openBluetoothSettings,
+  printBluetoothText,
+  supportsBluetoothPrinting
+} from "../bluetoothPrinter.js";
 import { watchForToast } from "../domain/toast.js";
 import logoUrl from "../../../Kopinis Hub trans.webp";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
@@ -79,7 +86,18 @@ const endShiftReportError = ref("");
 const endShiftReportShiftId = ref("");
 const endingShift = ref(false);
 let endShiftReportRequestId = 0;
-const deviceSettings = ref({ receiptCopies: 1 });
+const deviceSettings = ref({
+  receiptCopies: 1,
+  customerPrinterAddress: "",
+  customerPrinterName: "",
+  crewPrinterAddress: "",
+  crewPrinterName: ""
+});
+const bluetoothPrinters = ref([]);
+const bluetoothPrintersLoaded = ref(false);
+const bluetoothPrintersLoading = ref(false);
+const printerActionPending = ref("");
+const nativeBluetoothPrinting = supportsBluetoothPrinting();
 const syncing = ref(false);
 const lastSyncAt = ref("");
 const crewOrderForPrint = ref(null);
@@ -398,7 +416,19 @@ function loadDeviceData() {
     deviceSettings.value = {
       receiptCopies: Number.isInteger(receiptCopies) && receiptCopies >= 1 && receiptCopies <= 5
         ? receiptCopies
-        : 1
+        : 1,
+      customerPrinterAddress: typeof savedSettings.customerPrinterAddress === "string"
+        ? savedSettings.customerPrinterAddress
+        : "",
+      customerPrinterName: typeof savedSettings.customerPrinterName === "string"
+        ? savedSettings.customerPrinterName
+        : "",
+      crewPrinterAddress: typeof savedSettings.crewPrinterAddress === "string"
+        ? savedSettings.crewPrinterAddress
+        : "",
+      crewPrinterName: typeof savedSettings.crewPrinterName === "string"
+        ? savedSettings.crewPrinterName
+        : ""
     };
     selectedShiftId.value =
       shiftSessions.value.find(shift => shift.status === "open")?.id ||
@@ -500,6 +530,84 @@ function setReceiptCopies(value) {
   if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan printer")) {
     deviceSettings.value = nextSettings;
     statusMessage.value = `Nota akan dicetak ${receiptCopies} kali.`;
+  }
+}
+
+async function loadBluetoothPrinters() {
+  if (!nativeBluetoothPrinting) {
+    errorMessage.value = "Pilih printer Bluetooth dari aplikasi Android KoPinisi Hub.";
+    return;
+  }
+  bluetoothPrintersLoading.value = true;
+  errorMessage.value = "";
+  try {
+    bluetoothPrinters.value = await listPairedPrinters();
+    bluetoothPrintersLoaded.value = true;
+    statusMessage.value = bluetoothPrinters.value.length
+      ? `${bluetoothPrinters.value.length} printer Bluetooth ditemukan.`
+      : "Belum ada printer dipasangkan. Pasangkan printer melalui pengaturan Bluetooth Android.";
+  } catch (error) {
+    console.error("Gagal memuat printer Bluetooth:", error);
+    errorMessage.value = `Printer Bluetooth gagal dimuat: ${error.message}`;
+  } finally {
+    bluetoothPrintersLoading.value = false;
+  }
+}
+
+async function openAndroidBluetoothSettings() {
+  try {
+    await openBluetoothSettings();
+  } catch (error) {
+    console.error("Pengaturan Bluetooth gagal dibuka:", error);
+    errorMessage.value = `Pengaturan Bluetooth gagal dibuka: ${error.message}`;
+  }
+}
+
+function printerIsListed(address) {
+  return bluetoothPrinters.value.some(printer => printer.address === address);
+}
+
+function setPrinterSelection(type, address) {
+  const isCustomer = type === "customer";
+  const selectedPrinter = bluetoothPrinters.value.find(printer => printer.address === address);
+  const nextSettings = {
+    ...deviceSettings.value,
+    [isCustomer ? "customerPrinterAddress" : "crewPrinterAddress"]: address,
+    [isCustomer ? "customerPrinterName" : "crewPrinterName"]: selectedPrinter?.name || ""
+  };
+  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan printer")) {
+    deviceSettings.value = nextSettings;
+    statusMessage.value = `${isCustomer ? "Printer customer" : "Printer crew"} diperbarui.`;
+  }
+}
+
+async function printToBluetooth(type, order) {
+  const isCrew = type === "crew";
+  const address = isCrew
+    ? deviceSettings.value.crewPrinterAddress
+    : deviceSettings.value.customerPrinterAddress;
+  if (!address) {
+    errorMessage.value = `Pilih printer ${isCrew ? "Karyawan" : "Customer"} di Pengaturan terlebih dahulu.`;
+    return false;
+  }
+  if (printerActionPending.value) {
+    errorMessage.value = "Tunggu proses cetak sebelumnya selesai.";
+    return false;
+  }
+
+  printerActionPending.value = type;
+  errorMessage.value = "";
+  try {
+    const text = isCrew ? formatCrewTicket(order) : formatCustomerReceipt(order);
+    await printBluetoothText(address, text, deviceSettings.value.receiptCopies);
+    statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke printer.`;
+    return true;
+  } catch (error) {
+    console.error(`Cetak Bluetooth ${isCrew ? "Karyawan" : "Customer"} gagal:`, error);
+    errorMessage.value = `Cetak ${isCrew ? "Karyawan" : "Customer"} gagal: ${error.message}`;
+    return false;
+  } finally {
+    printerActionPending.value = "";
   }
 }
 
@@ -1401,7 +1509,7 @@ async function syncKasirData() {
 
 async function printCrewOrder() {
   if (!cart.value.length) return;
-  crewOrderForPrint.value = {
+  const crewOrder = {
     customerName: customerName.value,
     orderType: orderType.value,
     createdAt: new Date().toISOString(),
@@ -1411,6 +1519,11 @@ async function printCrewOrder() {
       notes: cartItemNotes(item)
     }))
   };
+  if (nativeBluetoothPrinting) {
+    await printToBluetooth("crew", crewOrder);
+    return;
+  }
+  crewOrderForPrint.value = crewOrder;
   await nextTick();
   document.body.classList.add("kasir-crew-printing");
   window.print();
@@ -1418,16 +1531,38 @@ async function printCrewOrder() {
 
 async function testPrint(receiptType) {
   const isCrewReceipt = receiptType === "crew";
-  crewOrderForPrint.value = {
+  const testOrder = {
     kind: isCrewReceipt ? "crewTest" : "receiptTest",
     customerName: isCrewReceipt ? "TES NOTA KARYAWAN" : "TES NOTA CUSTOMER",
     orderType: "Uji cetak",
     createdAt: new Date().toISOString(),
     items: [{ name: "Contoh menu", quantity: 1, price: 10000, notes: "" }]
   };
+  if (nativeBluetoothPrinting) {
+    await printToBluetooth(isCrewReceipt ? "crew" : "customer", {
+      ...testOrder,
+      orderId: "TES",
+      subtotal: 10000,
+      total: 10000,
+      paymentMethodTitle: "Tunai",
+      cashReceived: 10000,
+      changeDue: 0
+    });
+    return;
+  }
+  crewOrderForPrint.value = testOrder;
   await nextTick();
   document.body.classList.add("kasir-crew-printing");
   window.print();
+}
+
+async function printCustomerOrder(order) {
+  await printToBluetooth("customer", order);
+}
+
+async function printCompletedCustomerOrder() {
+  if (!completedOrder.value) return;
+  await printToBluetooth("customer", completedOrder.value);
 }
 
 function finishCrewPrint() {
@@ -1654,6 +1789,8 @@ watch(selectedShiftId, () => {
       :methods-error="paymentMethodsError"
       :processing="checkingOut"
       :completed="Boolean(completedOrder)"
+      :native-printing="nativeBluetoothPrinting"
+      :printing="printerActionPending === 'customer'"
       @select-method="selectPaymentMethod"
       @cash-digit="addCashDigit"
       @cash-backspace="removeCashDigit"
@@ -1661,6 +1798,7 @@ watch(selectedShiftId, () => {
       @confirm="confirmPayment"
       @back="returnToCart"
       @finish="finishPayment"
+      @print="printCompletedCustomerOrder"
       @retry="loadPaymentMethods"
     />
 
@@ -1794,8 +1932,8 @@ watch(selectedShiftId, () => {
           >
             {{ activeDraftOrderId ? "Batalkan order" : "Simpan order" }}
           </button>
-          <button type="button" :disabled="!cart.length || checkingOut" @click="printCrewOrder">
-            Cetak order
+          <button type="button" :disabled="!cart.length || checkingOut || printerActionPending === 'crew'" @click="printCrewOrder">
+            {{ printerActionPending === "crew" ? "Mencetak order..." : "Cetak order" }}
           </button>
         </div>
         <div class="kasir-summary">
@@ -2039,15 +2177,76 @@ watch(selectedShiftId, () => {
       </div>
       <section class="kasir-setting-card">
         <h3>Printer nota</h3>
-        <p>Tes nota Customer atau Karyawan secara terpisah. Saat dialog cetak browser muncul, pilih printer fisik yang sesuai.</p>
+        <p>Nota customer dicetak ke Majoo M58BT; order crew dicetak ke KASSEN MT-200VL.</p>
         <label>Jumlah cetak
           <select :value="deviceSettings.receiptCopies" @change="setReceiptCopies($event.target.value)">
             <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
           </select>
         </label>
+        <template v-if="nativeBluetoothPrinting">
+          <p>Pasangkan printer melalui Bluetooth Android, lalu muat ulang daftar perangkat di sini.</p>
+          <div class="kasir-printer-tests">
+            <button type="button" @click="openAndroidBluetoothSettings">Buka pengaturan Bluetooth</button>
+            <button type="button" :disabled="bluetoothPrintersLoading" @click="loadBluetoothPrinters">
+              {{ bluetoothPrintersLoading ? "Memuat printer..." : "Muat printer dipasangkan" }}
+            </button>
+          </div>
+          <p v-if="bluetoothPrintersLoaded && !bluetoothPrinters.length">
+            Belum ada perangkat Bluetooth yang dipasangkan.
+          </p>
+          <label>Printer struk customer · Majoo M58BT
+            <select
+              :value="deviceSettings.customerPrinterAddress"
+              @change="setPrinterSelection('customer', $event.target.value)"
+            >
+              <option value="">Pilih printer customer</option>
+              <option
+                v-if="deviceSettings.customerPrinterAddress && !printerIsListed(deviceSettings.customerPrinterAddress)"
+                :value="deviceSettings.customerPrinterAddress"
+              >
+                {{ deviceSettings.customerPrinterName || "Printer tersimpan" }} · perlu dipasangkan ulang
+              </option>
+              <option v-for="printer in bluetoothPrinters" :key="printer.address" :value="printer.address">
+                {{ printer.name }}
+              </option>
+            </select>
+          </label>
+          <label>Printer order crew · KASSEN MT-200VL
+            <select
+              :value="deviceSettings.crewPrinterAddress"
+              @change="setPrinterSelection('crew', $event.target.value)"
+            >
+              <option value="">Pilih printer crew</option>
+              <option
+                v-if="deviceSettings.crewPrinterAddress && !printerIsListed(deviceSettings.crewPrinterAddress)"
+                :value="deviceSettings.crewPrinterAddress"
+              >
+                {{ deviceSettings.crewPrinterName || "Printer tersimpan" }} · perlu dipasangkan ulang
+              </option>
+              <option v-for="printer in bluetoothPrinters" :key="printer.address" :value="printer.address">
+                {{ printer.name }}
+              </option>
+            </select>
+          </label>
+        </template>
+        <p v-else>
+          Cetak Bluetooth langsung tersedia di aplikasi Android. Pada web, gunakan tes cetak untuk membuka dialog printer browser.
+        </p>
         <div class="kasir-printer-tests">
-          <button type="button" @click="testPrint('customer')">Tes nota Customer</button>
-          <button type="button" @click="testPrint('crew')">Tes nota Karyawan</button>
+          <button
+            type="button"
+            :disabled="Boolean(printerActionPending)"
+            @click="testPrint('customer')"
+          >
+            {{ printerActionPending === "customer" ? "Mencetak..." : "Tes nota Customer" }}
+          </button>
+          <button
+            type="button"
+            :disabled="Boolean(printerActionPending)"
+            @click="testPrint('crew')"
+          >
+            {{ printerActionPending === "crew" ? "Mencetak..." : "Tes nota Karyawan" }}
+          </button>
         </div>
       </section>
       <section class="kasir-setting-card">
@@ -2064,8 +2263,10 @@ watch(selectedShiftId, () => {
     <OrderDetailsDialog
       :order="selectedOrder"
       :print-copies="deviceSettings.receiptCopies"
+      :native-printing="nativeBluetoothPrinting"
       :refunding="refunding"
       @close="selectedOrder = null"
+      @print-order="printCustomerOrder"
       @refund-items="refundSelectedItems"
     />
 
@@ -2490,7 +2691,8 @@ watch(selectedShiftId, () => {
 .kasir-setting-card { display: grid; justify-items: start; gap: 10px; padding: 15px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; }
 .kasir-setting-card h3, .kasir-setting-card p { margin: 0; }
 .kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; }
-.kasir-setting-card label { width: min(100%, 240px); }
+.kasir-setting-card label { display: grid; width: min(100%, 360px); gap: 6px; font-size: 13px; font-weight: 700; }
+.kasir-setting-card select { min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
 .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
 .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }
 .kasir-setting-card button:disabled { cursor: not-allowed; opacity: .55; }

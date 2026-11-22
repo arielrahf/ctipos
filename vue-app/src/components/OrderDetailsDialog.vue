@@ -5,9 +5,10 @@ import receiptLogoUrl from "../../../logo nota.webp";
 const props = defineProps({
   order: { type: Object, default: null },
   printCopies: { type: Number, default: 1 },
+  nativePrinting: { type: Boolean, default: false },
   refunding: { type: Boolean, default: false }
 });
-const emit = defineEmits(["close", "refund-items"]);
+const emit = defineEmits(["close", "refund-items", "print-order"]);
 const refundQuantities = ref({});
 const isPrinting = ref(false);
 
@@ -88,6 +89,10 @@ function submitRefund() {
 }
 
 async function printOrder() {
+  if (props.nativePrinting) {
+    emit("print-order", props.order);
+    return;
+  }
   isPrinting.value = true;
   await nextTick();
   document.body.classList.add("kasir-receipt-printing");

@@ -10,10 +10,12 @@ const props = defineProps({
   methodsLoading: { type: Boolean, default: false },
   methodsError: { type: String, default: "" },
   processing: { type: Boolean, default: false },
-  completed: { type: Boolean, default: false }
+  completed: { type: Boolean, default: false },
+  nativePrinting: { type: Boolean, default: false },
+  printing: { type: Boolean, default: false }
 });
 
-const emit = defineEmits(["select-method", "confirm", "back", "finish", "retry", "cash-digit", "cash-backspace", "cash-clear"]);
+const emit = defineEmits(["select-method", "confirm", "back", "finish", "print", "retry", "cash-digit", "cash-backspace", "cash-clear"]);
 const selectedMethod = computed(() => props.paymentMethods.find(
   method => String(method.id) === String(props.selectedPaymentMethodId)
 ) || null);
@@ -120,6 +122,15 @@ function formatTimestamp(value) {
           <h1 id="kasir-payment-title">Pembayaran berhasil</h1>
           <p>Pesanan #{{ receipt.displayOrderNumber ?? receipt.orderId }} dicatat dengan metode {{ receipt.paymentMethodTitle }}.</p>
           <strong class="kasir-payment-due">{{ formatRupiah(receipt.total) }}</strong>
+          <button
+            v-if="nativePrinting"
+            class="kasir-checkout"
+            type="button"
+            :disabled="printing"
+            @click="emit('print')"
+          >
+            {{ printing ? "Mencetak nota..." : "Cetak nota" }}
+          </button>
           <button class="kasir-checkout" type="button" @click="emit('finish')">Selesai</button>
         </div>
       </template>
