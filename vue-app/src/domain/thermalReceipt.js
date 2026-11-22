@@ -41,6 +41,10 @@ function formatCurrency(value) {
   return `Rp${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(Number(value) || 0)}`;
 }
 
+function formatPreviewCurrency(value) {
+  return formatCurrency(value).replace(/^Rp/, "Rp ");
+}
+
 function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
@@ -246,15 +250,6 @@ function wrapThermalText(value, width = THERMAL_COLUMNS) {
   return lines;
 }
 
-function formatThermalPair(label, value, width = THERMAL_COLUMNS) {
-  const left = thermalText(label);
-  const right = thermalText(value);
-  if (left.length + right.length + 1 <= width) {
-    return [`${left}${" ".repeat(width - left.length - right.length)}${right}`];
-  }
-  return [...wrapThermalText(left, width), right.padStart(width)];
-}
-
 class EscPosReceiptBuilder {
   constructor() {
     this.bytes = [ESC, 0x40];
@@ -268,8 +263,8 @@ class EscPosReceiptBuilder {
     for (const byte of bytes) this.bytes.push(byte);
   }
 
-  line(value = "", { align = 0, bold = false, size = 0 } = {}) {
-    this.command(ESC, 0x61, align, ESC, 0x45, bold ? 1 : 0, GS, 0x21, size);
+  line(value = "", { align = 0, bold = false, size = 0, font = 0 } = {}) {
+    this.command(ESC, 0x61, align, ESC, 0x4d, font, ESC, 0x45, bold ? 1 : 0, GS, 0x21, size);
     this.append(thermalEncoder.encode(thermalText(value)));
     this.command(0x0a);
   }
@@ -278,8 +273,26 @@ class EscPosReceiptBuilder {
     for (const value of values) this.line(value, options);
   }
 
-  pair(label, value, options) {
-    this.lines(formatThermalPair(label, value), options);
+  pair(label, value, { labelBold = false, valueBold = true, size = 0, font = 0 } = {}) {
+    const left = thermalText(label);
+    const right = thermalText(value);
+    if (left.length + right.length + 1 <= THERMAL_COLUMNS) {
+      this.command(ESC, 0x61, 0, ESC, 0x4d, font, ESC, 0x45, labelBold ? 1 : 0, GS, 0x21, size);
+      this.append(thermalEncoder.encode(left));
+      this.command(ESC, 0x45, valueBold ? 1 : 0);
+      this.append(thermalEncoder.encode(
+        `${" ".repeat(THERMAL_COLUMNS - left.length - right.length)}${right}`
+      ));
+      this.command(0x0a);
+      return;
+    }
+
+    this.lines(wrapThermalText(left), { bold: labelBold, size, font });
+    this.lines(wrapThermalText(right).map(line => line.padStart(THERMAL_COLUMNS)), {
+      bold: valueBold,
+      size,
+      font
+    });
   }
 
   divider() {
@@ -309,22 +322,22 @@ class EscPosReceiptBuilder {
 }
 
 function appendThermalItem(builder, item, { withPrice }) {
-  const quantityAndName = `${Number(item.quantity) || 0} x ${itemName(item)}`;
+  const quantity = Number(item.quantity) || 0;
+  const quantityAndName = withPrice
+    ? `${itemName(item)} x ${quantity}`
+    : `${quantity} x ${itemName(item)}`;
   if (withPrice) {
-    const amount = formatCurrency(itemSubtotal(item));
-    const line = formatThermalPair(quantityAndName, amount);
-    if (line.length === 1) builder.line(line[0], { bold: true });
-    else {
-      builder.lines(wrapThermalText(quantityAndName), { bold: true });
-      builder.lines(formatThermalPair("", amount));
-    }
+    builder.pair(quantityAndName, formatPreviewCurrency(itemSubtotal(item)));
+    const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
+    builder.line(`${formatPreviewCurrency(unitPrice)} / item`, { font: 1 });
   } else {
     builder.lines(wrapThermalText(quantityAndName), { bold: true });
   }
-  if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`));
+  if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`), { font: withPrice ? 1 : 0 });
   if (withPrice) {
     const refunded = refundedQuantity(item);
-    if (refunded) builder.lines(wrapThermalText(`Refund ${refunded} item`));
+    if (refunded) builder.lines(wrapThermalText(`Refund ${refunded} item`), { font: 1 });
+    builder.line("", { font: 1 });
   }
 }
 
@@ -379,45 +392,48 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
 
   builder.raster(logoRaster);
   builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
-  builder.line("+62 815-1842-000", { align: 1 });
-  builder.line("NOTA PEMBAYARAN", { align: 1, bold: true, size: 1 });
-  builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true });
-  builder.pair("Tanggal:", formatReceiptDate(field(order, "createdAt", "created_at")));
-  builder.pair("Waktu:", formatReceiptTime(field(order, "createdAt", "created_at")));
+  builder.line("+62 815-1842-000", { align: 1, font: 1 });
+  builder.line("NOTA PEMBAYARAN", { align: 1, font: 1 });
+  builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
   builder.divider();
-  builder.pair("Pelanggan:", field(order, "customerName", "customer_name") || "—");
-  builder.pair("Jenis:", field(order, "orderType", "order_type") || "—");
-  builder.pair("Metode:", field(order, "paymentMethodTitle", "payment_method_title") || "—");
+  builder.line("", { font: 1 });
+  builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
+  builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
+  builder.pair("Pelanggan", field(order, "customerName", "customer_name") || "—");
+  builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   builder.divider();
+  builder.line("", { font: 1 });
 
   for (const item of items) appendThermalItem(builder, item, { withPrice: true });
 
   builder.divider();
-  builder.pair("Subtotal:", formatCurrency(
+  builder.line("", { font: 1 });
+  builder.pair("Subtotal", formatPreviewCurrency(
     order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0)
   ));
   if (charges.length) {
     for (const charge of charges) {
-      builder.pair(`${charge.charge_title || charge.title || "Biaya"}:`, formatCurrency(charge.amount));
+      builder.pair(charge.charge_title || charge.title || "Biaya", formatPreviewCurrency(charge.amount));
     }
   } else {
-    if (Number(order.tax)) builder.pair("Tax:", formatCurrency(order.tax));
-    if (Number(order.additional_fee)) builder.pair("Biaya tambahan:", formatCurrency(order.additional_fee));
+    if (Number(order.tax)) builder.pair("Tax", formatPreviewCurrency(order.tax));
+    if (Number(order.additional_fee)) builder.pair("Biaya tambahan", formatPreviewCurrency(order.additional_fee));
   }
-  builder.lines(formatThermalPair("TOTAL", formatCurrency(order.total)), { bold: true, size: 1 });
+  builder.line("_".repeat(THERMAL_COLUMNS));
+  builder.line("", { font: 1 });
+  builder.pair("Total", formatPreviewCurrency(order.total), { labelBold: true, valueBold: true });
   if (totalRefunded) {
-    builder.pair("Sudah direfund:", formatCurrency(totalRefunded));
-    builder.pair("Sisa setelah refund:", formatCurrency(Math.max(0, Number(order.total) - totalRefunded)));
+    builder.pair("Sudah direfund", formatPreviewCurrency(totalRefunded));
+    builder.pair("Sisa setelah refund", formatPreviewCurrency(Math.max(0, Number(order.total) - totalRefunded)));
   }
-  if (String(field(order, "paymentMethodTitle", "payment_method_title") || "").trim().toLocaleLowerCase("id-ID") === "tunai") {
-    builder.pair("Uang diterima:", formatCurrency(field(order, "cashReceived", "cash_received")));
-    builder.pair("Kembalian:", formatCurrency(field(order, "changeDue", "change_due")));
-  }
+  builder.pair("Metode", field(order, "paymentMethodTitle", "payment_method_title") || "—");
+  builder.pair("Uang diterima", formatPreviewCurrency(field(order, "cashReceived", "cash_received")));
+  builder.pair("Kembalian", formatPreviewCurrency(field(order, "changeDue", "change_due")));
   builder.divider();
-  builder.line("Terima kasih", { align: 1, bold: true });
-  builder.line("Wifi Password: bugis510", { align: 1 });
-  builder.line("Instagram: kopinisijogja", { align: 1 });
-  builder.line("**SUCCESS**", { align: 1, bold: true, size: 1 });
+  builder.line("", { font: 1 });
+  builder.line("Wifi Password: bugis510", { align: 1, font: 1 });
+  builder.line("Instagram: kopinisijogja", { align: 1, font: 1 });
+  builder.line("**SUCCESS**", { align: 1, bold: true });
   return builder.finish();
 }
 

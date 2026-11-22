@@ -10,7 +10,22 @@ import {
 } from "../src/domain/thermalReceipt.js";
 
 function printableText(bytes) {
-  return String.fromCharCode(...bytes.filter(byte => byte >= 0x20 && byte <= 0x7e));
+  let text = "";
+  for (let index = 0; index < bytes.length;) {
+    if (bytes[index] === 0x1b) {
+      index += [0x61, 0x45, 0x4d].includes(bytes[index + 1]) ? 3 : 2;
+    } else if (bytes[index] === 0x1d && bytes[index + 1] === 0x21) {
+      index += 3;
+    } else if (bytes[index] === 0x1d && bytes[index + 1] === 0x76 && bytes[index + 2] === 0x30) {
+      const widthBytes = bytes[index + 4] + (bytes[index + 5] << 8);
+      const height = bytes[index + 6] + (bytes[index + 7] << 8);
+      index += 8 + widthBytes * height;
+    } else {
+      const byte = bytes[index++];
+      if (byte >= 0x20 && byte <= 0x7e) text += String.fromCharCode(byte);
+    }
+  }
+  return text;
 }
 
 function containsBytes(bytes, expected) {
@@ -100,8 +115,13 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
   assert.ok(containsBytes(receipt, [0x1b, 0x45, 1]));
   assert.match(text, /NOTA PEMBAYARAN/);
   assert.match(text, /Nomor Pesanan: #7/);
-  assert.match(text, /TOTAL/);
-  assert.match(text, /Rp24\.000/);
+  assert.match(text, /Kopi Susu Gula Aren x 2/);
+  assert.match(text, /Rp 12\.000 \/ item/);
+  assert.match(text, /Subtotal\s+Rp 24\.000/);
+  assert.ok(text.indexOf("Metode") > text.indexOf("Total"));
+  assert.match(text, /Uang diterima\s+Rp 30\.000/);
+  assert.match(text, /Kembalian\s+Rp 6\.000/);
+  assert.doesNotMatch(text, /Terima kasih/);
 });
 
 test("crew ESC/POS ticket keeps its order layout and does not print prices or a logo", () => {
