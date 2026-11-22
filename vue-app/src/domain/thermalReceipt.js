@@ -507,3 +507,114 @@ export function formatCrewTicketEscPos(order, paperWidthMm = 58) {
   builder.line("**INI BUKAN STRUK**", { align: 1, bold: true });
   return builder.finish();
 }
+
+export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
+  const { columns } = getThermalPaperFormat(paperWidthMm);
+  const report = shift?.endShiftReport || {};
+  const itemSales = Array.isArray(report.itemSales) ? report.itemSales : [];
+  const paymentTotals = Array.isArray(report.paymentTotals) ? report.paymentTotals : [];
+  const chargeTotals = Array.isArray(report.chargeTotals) ? report.chargeTotals : [];
+  const refundTotal = Number(report.refundTotal) || 0;
+  const totalTax = chargeTotals.reduce(
+    (total, charge) => total + (Number(charge.amount) || 0),
+    0
+  );
+  const totalAfterTax = paymentTotals.reduce(
+    (total, payment) => total + (Number(payment.amount) || 0),
+    0
+  );
+  const builder = new EscPosReceiptBuilder(columns);
+
+  builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
+  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
+  builder.line("+62 815-1842-000", { align: 1, font: 1 });
+  builder.line("REKAP END SHIFT", { align: 1, bold: true });
+  builder.divider();
+  builder.pair("Nama", shift?.employeeName || "Kasir");
+  builder.pair("Mulai Shift", formatTimestamp(shift?.startedAt));
+  builder.pair("Selesai Shift", formatTimestamp(shift?.endedAt));
+
+  builder.divider();
+  builder.line("KAS MANAJEMEN", { bold: true });
+  builder.pair("Kas Awal", formatPreviewCurrency(shift?.openingCash));
+  const cashPayment = paymentTotals.find(payment =>
+    normalizedText(payment.title) === "tunai"
+  );
+  builder.pair("Pembayaran Tunai", formatPreviewCurrency(cashPayment?.amount));
+  builder.pair("Kas Akhir Seharusnya", formatPreviewCurrency(report.expectedClosingCash));
+  builder.pair("Kas Akhir Aktual", formatPreviewCurrency(shift?.closingCash));
+  builder.pair("Selisih Kas", formatPreviewCurrency(report.cashVariance));
+
+  builder.divider();
+  builder.line("DETAIL TRANSAKSI", { bold: true });
+  builder.pair("Item Terjual", String(itemSales.reduce(
+    (total, item) => total + (Number(item.quantity) || 0),
+    0
+  )));
+  builder.pair("Item Refund", String(itemSales.reduce(
+    (total, item) => total + (Number(item.refundedQuantity) || 0),
+    0
+  )));
+  builder.pair("Nominal Refund", formatPreviewCurrency(refundTotal));
+  builder.pair("Total Transaksi Bersih", formatPreviewCurrency(totalAfterTax));
+
+  builder.divider();
+  builder.line("ITEM TERJUAL PER PRODUK", { bold: true });
+  if (itemSales.length) {
+    for (const item of itemSales) {
+      builder.pair(item.name, `x ${Number(item.quantity) || 0}`);
+      if (item.amount !== undefined) {
+        const unitPrice = item.unitPrice === null
+          ? "—"
+          : formatPreviewCurrency(item.unitPrice);
+        builder.lines(wrapThermalText(
+          `Rata-rata ${unitPrice} / item · total ${formatPreviewCurrency(item.amount)}`,
+          columns
+        ), { font: 1 });
+      }
+      if (item.refundedQuantity || item.refundedAmount) {
+        builder.lines(wrapThermalText(
+          `Refund ${Number(item.refundedQuantity) || 0} item · ${formatPreviewCurrency(item.refundedAmount)} · bersih ${formatPreviewCurrency(item.netAmount)}`,
+          columns
+        ), { font: 1 });
+      }
+    }
+  } else {
+    builder.line("Tidak ada item terjual.", { font: 1 });
+  }
+
+  builder.divider();
+  builder.line("RINCIAN PAJAK", { bold: true });
+  if (chargeTotals.length) {
+    for (const charge of chargeTotals) {
+      const percentage = Number(charge.percentage);
+      const label = Number.isFinite(percentage)
+        ? `${charge.title} (${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%)`
+        : charge.title;
+      builder.pair(label, formatPreviewCurrency(charge.amount));
+      if (charge.refundAmount) {
+        builder.line(`Refund pajak ${formatPreviewCurrency(charge.refundAmount)}`, { font: 1 });
+      }
+    }
+  } else {
+    builder.line("Tidak ada pajak tercatat.", { font: 1 });
+  }
+  builder.pair("Total Pajak", formatPreviewCurrency(totalTax), { labelBold: true });
+  builder.pair("Total Setelah Pajak", formatPreviewCurrency(totalAfterTax), {
+    labelBold: true,
+    valueBold: true
+  });
+
+  builder.divider();
+  builder.line("DETAIL PEMBAYARAN", { bold: true });
+  for (const payment of paymentTotals) {
+    builder.pair(payment.title, formatPreviewCurrency(payment.amount));
+  }
+  builder.divider();
+  builder.line("Terima kasih", { align: 1, font: 1 });
+  return builder.finish();
+}
+
+function normalizedText(value) {
+  return String(value || "").trim().toLocaleLowerCase("id-ID");
+}

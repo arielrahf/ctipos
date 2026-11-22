@@ -7,19 +7,24 @@ import {
   sumShiftRevenue
 } from "../src/domain/shiftReport.js";
 
-test("shift report groups payments and net item quantities without item prices", () => {
+test("shift report groups payments and calculates per-product prices and refund totals", () => {
   const report = buildShiftReport([
     {
       payment_method_title: "Tunai",
       total: 10000,
-      order_items: [{ product_name: "Ice Tiramisu Latte", quantity: 2 }]
+      order_items: [{
+        product_name: "Ice Tiramisu Latte",
+        quantity: 2,
+        price: 5000,
+        subtotal: 10000
+      }]
     },
     {
       payment_method_title: "QRIS",
       total: 20000,
       order_items: [
-        { product_name: "Ice Cappucino", quantity: 1 },
-        { product_name: "Air Mineral", quantity: 3 }
+        { product_name: "Ice Cappucino", quantity: 1, price: 11000, subtotal: 11000 },
+        { product_name: "Air Mineral", quantity: 3, price: 3000, subtotal: 9000 }
       ]
     }
   ], [
@@ -41,12 +46,101 @@ test("shift report groups payments and net item quantities without item prices",
     { title: "Transfer", grossAmount: 0, refundAmount: 0, amount: 0 }
   ]);
   assert.deepEqual(report.itemSales, [
-    { name: "Air Mineral", quantity: 3, refundedQuantity: 0, netQuantity: 3 },
-    { name: "Ice Cappucino", quantity: 1, refundedQuantity: 0, netQuantity: 1 },
-    { name: "Ice Tiramisu Latte", quantity: 2, refundedQuantity: 1, netQuantity: 1 }
+    {
+      name: "Air Mineral",
+      quantity: 3,
+      amount: 9000,
+      refundedQuantity: 0,
+      refundedAmount: 0,
+      unitPrice: 3000,
+      netAmount: 9000,
+      netQuantity: 3
+    },
+    {
+      name: "Ice Cappucino",
+      quantity: 1,
+      amount: 11000,
+      refundedQuantity: 0,
+      refundedAmount: 0,
+      unitPrice: 11000,
+      netAmount: 11000,
+      netQuantity: 1
+    },
+    {
+      name: "Ice Tiramisu Latte",
+      quantity: 2,
+      amount: 10000,
+      refundedQuantity: 1,
+      refundedAmount: 5000,
+      unitPrice: 5000,
+      netAmount: 5000,
+      netQuantity: 1
+    }
   ]);
   assert.equal(report.cashTotal, 5000);
   assert.equal(report.refundTotal, 5000);
+});
+
+test("shift item prices average multiple sales and fall back to unit price", () => {
+  const report = buildShiftReport([
+    {
+      payment_method_title: "Tunai",
+      total: 7000,
+      order_items: [
+        { product_name: "Kopi Susu", quantity: 1, price: 1000 },
+        { product_name: "Kopi Susu", quantity: 3, price: 2000, subtotal: 6000 }
+      ]
+    }
+  ]);
+
+  assert.deepEqual(report.itemSales, [{
+    name: "Kopi Susu",
+    quantity: 4,
+    amount: 7000,
+    refundedQuantity: 0,
+    refundedAmount: 0,
+    unitPrice: 1750,
+    netAmount: 7000,
+    netQuantity: 4
+  }]);
+});
+
+test("shift tax totals use recorded charges and subtract refunded tax amounts", () => {
+  const report = buildShiftReport([
+    {
+      payment_method_title: "Tunai",
+      total: 34650,
+      order_charges: [
+        { charge_type: "additional_fee", charge_title: "Tax Service", percentage: 5, amount: 1500 },
+        { charge_type: "tax", charge_title: "PPN", percentage: 10.5, amount: 3150 },
+        { charge_type: "additional_fee", charge_title: "Kemasan", percentage: 2, amount: 600 }
+      ]
+    }
+  ], [], [{
+    payment_method_title: "Tunai",
+    quantity: 1,
+    amount: 10350,
+    chargeRefunds: [
+      { title: "PPN", percentage: 10.5, amount: 315 }
+    ]
+  }]);
+
+  assert.deepEqual(report.chargeTotals, [
+    {
+      title: "PPN",
+      percentage: 10.5,
+      grossAmount: 3150,
+      refundAmount: 315,
+      amount: 2835
+    },
+    {
+      title: "Tax Service",
+      percentage: 5,
+      grossAmount: 1500,
+      refundAmount: 0,
+      amount: 1500
+    }
+  ]);
 });
 
 test("shift cash variance compares actual cash to opening cash plus cash sales", () => {

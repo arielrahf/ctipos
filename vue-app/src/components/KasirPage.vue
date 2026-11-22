@@ -6,6 +6,7 @@ import { formatCashInput as formatCashInputValue, parseCashInput } from "../doma
 import {
   buildShiftReport,
   calculateShiftCashVariance,
+  isShiftTaxCharge,
   summarizeShiftSales,
   sumShiftRevenue
 } from "../domain/shiftReport.js";
@@ -17,6 +18,7 @@ import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
   formatCustomerReceiptEscPos,
+  formatShiftReceiptEscPos,
   getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime,
@@ -118,6 +120,9 @@ const printerConfigDraft = ref({
 const printerPreviewType = computed(() => printerConfigDraft.value.printTo || "customer");
 const printerPreviewWidth = computed(() =>
   Math.round(getThermalPaperFormat(printerConfigDraft.value.paperWidth).widthDots / 384 * 260)
+);
+const shiftReceiptPreviewMaxWidth = computed(() =>
+  Math.round(getThermalPaperFormat(deviceSettings.value.shiftPrintPaperWidth).widthDots / 384 * 260)
 );
 const printerPreviewOrder = {
   displayOrderNumber: "123",
@@ -292,6 +297,75 @@ const currentShift = computed(() =>
 const endShiftSummary = computed(() =>
   buildShiftReport(endShiftOrders.value, paymentMethods.value, endShiftRefunds.value)
 );
+const shiftReceiptPreview = computed(() => {
+  const shift = currentShift.value || selectedShift.value;
+  const isOpen = shift?.status === "open";
+  const reportLoadedForShift =
+    endShiftReportLoaded.value && endShiftReportShiftId.value === shift?.id;
+  const reportAvailable = reportLoadedForShift || Boolean(shift?.endShiftReport);
+  const report = !reportAvailable
+    ? null
+    : reportLoadedForShift
+      ? { ...(shift?.endShiftReport || {}), ...endShiftSummary.value }
+      : shift.endShiftReport;
+  const paymentTotals = report?.paymentTotals || [];
+  const itemSales = report?.itemSales || [];
+  const cashPayment = paymentTotals.find(payment =>
+    String(payment.title || "").trim().toLocaleLowerCase("id-ID") === "tunai"
+  );
+  const soldQuantity = itemSales.reduce(
+    (total, item) => total + (Number(item.quantity) || 0),
+    0
+  );
+  const refundedQuantity = itemSales.reduce(
+    (total, item) => total + (Number(item.refundedQuantity) || 0),
+    0
+  );
+  const transactionTotal = sumShiftRevenue(paymentTotals);
+  const totalTax = (report?.chargeTotals || []).reduce(
+    (total, tax) => total + (Number(tax.amount) || 0),
+    0
+  );
+  const expectedCash = !reportAvailable
+    ? null
+    : isOpen
+      ? Number(shift.openingCash || 0) + (Number(report.cashTotal) || 0)
+      : Number(report.expectedClosingCash);
+  const actualCash = !shift
+    ? null
+    : isOpen
+      ? closingCashValue.value
+      : Number(shift.closingCash);
+  const cashVariance = isOpen
+    ? actualCash === null || expectedCash === null
+      ? null
+      : calculateShiftCashVariance(shift.openingCash, report.cashTotal, actualCash)
+    : reportAvailable ? Number(report.cashVariance) : null;
+
+  return {
+    shift,
+    isOpen,
+    loading: Boolean(endShiftReportLoading.value),
+    reportAvailable,
+    employeeName: shift?.employeeName || props.employeeName || "Kasir",
+    startedAt: shift?.startedAt || "",
+    endedAt: shift?.endedAt || "",
+    soldQuantity,
+    refundedQuantity,
+    refundTotal: Number(report?.refundTotal) || 0,
+    cashPayment: Number(cashPayment?.amount) || 0,
+    expectedCash,
+    actualCash,
+    cashVariance,
+    transactionTotal,
+    totalTax,
+    itemSales,
+    chargeTotals: report?.chargeTotals || [],
+    paymentTotals: paymentTotals.filter(payment =>
+      Number(payment.amount) !== 0 || Number(payment.refundAmount) > 0
+    )
+  };
+});
 const selectedShiftRevenue = computed(() => {
   const shift = selectedShift.value;
   if (!shift) return null;
@@ -443,6 +517,13 @@ function formatRupiah(value) {
   }).format(Number(value) || 0);
 }
 
+function formatChargePercentage(value) {
+  const percentage = Number(value);
+  return Number.isFinite(percentage)
+    ? `${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%`
+    : "";
+}
+
 function loadDeviceData() {
   cashierStartupPhase.value = "loadingShift";
   cashierStartupError.value = "";
@@ -482,7 +563,16 @@ function loadDeviceData() {
         ? savedSettings.crewPrinterName
         : "",
       printerAliases: normalizePrinterAliases(savedSettings.printerAliases),
-      printerConfigs: normalizePrinterConfigurations(savedSettings)
+      printerConfigs: normalizePrinterConfigurations(savedSettings),
+      shiftPrintEnabled: savedSettings.shiftPrintEnabled === true,
+      shiftPrintCopies: Number.isInteger(Number(savedSettings.shiftPrintCopies)) &&
+        Number(savedSettings.shiftPrintCopies) >= 1 &&
+        Number(savedSettings.shiftPrintCopies) <= 5
+        ? Number(savedSettings.shiftPrintCopies)
+        : 1,
+      shiftPrintPaperWidth: [58, 75, 80].includes(Number(savedSettings.shiftPrintPaperWidth))
+        ? Number(savedSettings.shiftPrintPaperWidth)
+        : 58
     };
     selectedShiftId.value =
       shiftSessions.value.find(shift => shift.status === "open")?.id ||
@@ -760,6 +850,24 @@ function savePrinterConfiguration() {
   }
 }
 
+function saveShiftPrintSettings(patch) {
+  const nextSettings = { ...deviceSettings.value, ...patch };
+  if (
+    typeof nextSettings.shiftPrintEnabled !== "boolean" ||
+    !Number.isInteger(nextSettings.shiftPrintCopies) ||
+    nextSettings.shiftPrintCopies < 1 ||
+    nextSettings.shiftPrintCopies > 5 ||
+    ![58, 75, 80].includes(nextSettings.shiftPrintPaperWidth)
+  ) {
+    errorMessage.value = "Periksa status, jumlah salinan, dan ukuran kertas nota End Shift.";
+    return;
+  }
+  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan Print End Shift")) {
+    deviceSettings.value = nextSettings;
+    statusMessage.value = "Pengaturan Print End Shift disimpan di perangkat ini.";
+  }
+}
+
 async function printToBluetooth(type, order) {
   const isCrew = type === "crew";
   const printers = Object.entries(deviceSettings.value.printerConfigs)
@@ -793,6 +901,47 @@ async function printToBluetooth(type, order) {
   } catch (error) {
     console.error(`Cetak Bluetooth ${isCrew ? "Karyawan" : "Customer"} gagal:`, error);
     errorMessage.value = `Cetak ${isCrew ? "Karyawan" : "Customer"} gagal: ${error.message}`;
+    return false;
+  } finally {
+    printerActionPending.value = "";
+  }
+}
+
+async function printShiftReceipt(shift) {
+  if (!deviceSettings.value.shiftPrintEnabled) {
+    errorMessage.value = "Print End Shift belum diaktifkan di perangkat ini.";
+    return false;
+  }
+  const { shiftPrintCopies, shiftPrintPaperWidth } = deviceSettings.value;
+  const printers = Object.entries(deviceSettings.value.printerConfigs)
+    .filter(([, config]) => config.printTo === "customer")
+    .map(([address, config]) => ({ address, config }));
+  if (!printers.length) {
+    errorMessage.value = "Shift sudah ditutup, tetapi belum ada printer Customer. Atur printer lalu cetak ulang rekap.";
+    return false;
+  }
+  if (printerActionPending.value) {
+    errorMessage.value = "Shift sudah ditutup, tetapi proses cetak lain masih berjalan. Coba cetak ulang rekap setelahnya.";
+    return false;
+  }
+
+  printerActionPending.value = "shift";
+  errorMessage.value = "";
+  let printedCount = 0;
+  try {
+    for (const { address, config } of printers) {
+      const receipt = formatShiftReceiptEscPos(shift, shiftPrintPaperWidth);
+      await printBluetoothBytes(address, receipt, shiftPrintCopies);
+      printedCount += 1;
+    }
+    statusMessage.value = `Rekap shift berhasil dicetak ${shiftPrintCopies} salinan ke ${printedCount} printer Customer.`;
+    return true;
+  } catch (error) {
+    console.error("Cetak rekap shift gagal:", error);
+    const partialPrint = printedCount
+      ? ` Berhasil dicetak ke ${printedCount} printer sebelumnya.`
+      : "";
+    errorMessage.value = `Shift sudah ditutup, tetapi cetak rekap gagal: ${error.message}.${partialPrint} Gunakan Cetak ulang rekap untuk mencoba lagi.`;
     return false;
   } finally {
     printerActionPending.value = "";
@@ -862,6 +1011,10 @@ async function endShift() {
   }
   if (!currentShift.value) return;
   if (endingShift.value) return;
+  if (printerActionPending.value) {
+    errorMessage.value = "Tunggu proses cetak sebelumnya selesai sebelum mengakhiri shift.";
+    return;
+  }
   endingShift.value = true;
   try {
     if (!(await loadEndShiftReport())) return;
@@ -871,14 +1024,14 @@ async function endShift() {
     const endShiftReport = {
       paymentTotals: endShiftSummary.value.paymentTotals,
       itemSales: endShiftSummary.value.itemSales,
+      chargeTotals: endShiftSummary.value.chargeTotals,
       expectedClosingCash: expectedClosingCash.value,
       cashVariance: closingCashVariance.value,
       refundTotal: endShiftSummary.value.refundTotal
     };
+    const closedShift = { ...shift, endedAt, closingCash, endShiftReport, status: "closed" };
     const nextShifts = shiftSessions.value.map(item =>
-      item.id === shift.id
-        ? { ...item, endedAt, closingCash, endShiftReport, status: "closed" }
-        : item
+      item.id === shift.id ? closedShift : item
     );
     if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Shift kasir")) return;
     shiftSessions.value = nextShifts;
@@ -889,6 +1042,10 @@ async function endShift() {
     cashierStartupError.value = "";
     cashierStartupErrorType.value = "";
     openingCashInput.value = "";
+    statusMessage.value = "Shift berhasil diakhiri.";
+    if (deviceSettings.value.shiftPrintEnabled) {
+      await printShiftReceipt(closedShift);
+    }
   } finally {
     endingShift.value = false;
   }
@@ -1515,9 +1672,9 @@ async function loadOrders() {
   }
 }
 
-async function loadEndShiftReport() {
+async function loadEndShiftReport(reportShift = currentShift.value) {
   const requestId = ++endShiftReportRequestId;
-  const shift = currentShift.value;
+  const shift = reportShift;
   endShiftReportLoading.value = true;
   endShiftReportLoaded.value = false;
   endShiftReportShiftId.value = "";
@@ -1537,17 +1694,19 @@ async function loadEndShiftReport() {
     }
     const employeeId = shift.employeeId || props.employeeId;
     if (!employeeId) throw new Error("ID akun kasir tidak tersedia untuk rekap shift.");
-    const reportEndedAt = new Date().toISOString();
+    const reportEndedAt = shift.status === "open"
+      ? new Date().toISOString()
+      : shift.endedAt || new Date().toISOString();
     const ordersRequest = supabase
       .from("orders")
-      .select("id, payment_method_title, total, created_at, order_items(product_name, quantity)")
+      .select("id, payment_method_title, total, created_at, order_items(product_name, quantity, price, subtotal), order_charges(charge_type, charge_title, percentage, amount)")
       .eq("created_by", employeeId)
       .gte("created_at", shift.startedAt)
       .lte("created_at", reportEndedAt)
       .order("created_at", { ascending: true });
     const refundsRequest = supabase
       .from("order_item_refunds")
-      .select("quantity, amount, order_item:order_items!inner(product_name, order_id)")
+      .select("quantity, amount, order_item:order_items!inner(product_name, order_id, price)")
       .eq("refunded_by", employeeId)
       .gte("created_at", shift.startedAt)
       .lte("created_at", reportEndedAt)
@@ -1589,7 +1748,7 @@ async function loadEndShiftReport() {
       const batch = orderIds.slice(offset, offset + 500);
       const { data, error } = await supabase
         .from("orders")
-        .select("id, payment_method_title")
+        .select("id, payment_method_title, subtotal, order_charges(charge_type, charge_title, percentage, amount)")
         .in("id", batch);
       if (error) throw error;
       for (const order of data || []) {
@@ -1603,16 +1762,29 @@ async function loadEndShiftReport() {
       if (!item || !order) {
         throw new Error("Data pesanan untuk refund tidak lengkap.");
       }
+      const orderSubtotal = Number(order.subtotal) || 0;
+      const refundedItemSubtotal =
+        (Number(item.price) || 0) * (Number(row.quantity) || 0);
+      const refundRatio = orderSubtotal > 0
+        ? refundedItemSubtotal / orderSubtotal
+        : 0;
       return {
         quantity: row.quantity,
         amount: row.amount,
         product_name: item.product_name,
-        payment_method_title: order.payment_method_title
+        payment_method_title: order.payment_method_title,
+        chargeRefunds: (order.order_charges || [])
+          .filter(isShiftTaxCharge)
+          .map(charge => ({
+            title: charge.charge_title,
+            percentage: charge.percentage,
+            amount: Math.round((Number(charge.amount) || 0) * refundRatio * 100) / 100
+          }))
       };
     });
     if (
       requestId !== endShiftReportRequestId ||
-      currentShift.value?.id !== shift.id
+      (currentShift.value || selectedShift.value)?.id !== shift.id
     ) return false;
     endShiftOrders.value = loadedOrders;
     endShiftRefunds.value = refunds;
@@ -1761,6 +1933,21 @@ watch(activeView, view => {
   statusMessage.value = "";
   menuDrawerOpen.value = false;
   if (view === "settings" && nativeBluetoothPrinting) void loadBluetoothPrinters();
+  const reportShift = currentShift.value || selectedShift.value;
+  if (view === "settings" && reportShift) {
+    const savedItemSales = reportShift.endShiftReport?.itemSales;
+    const hasSavedItemAmounts = Array.isArray(savedItemSales) &&
+      savedItemSales.every(item =>
+        typeof item.amount === "number" && typeof item.unitPrice === "number"
+      );
+    const hasSavedTaxTotals = Array.isArray(reportShift.endShiftReport?.chargeTotals);
+    if (
+      endShiftReportShiftId.value !== reportShift.id &&
+      (reportShift.status === "open" || !hasSavedItemAmounts || !hasSavedTaxTotals)
+    ) {
+      void loadEndShiftReport(reportShift);
+    }
+  }
   if (view === "history" || view === "shift") void loadOrders();
   if (
     view === "endShift" ||
@@ -2262,10 +2449,26 @@ watch(selectedShiftId, () => {
         <div>
           <h2>End Shift</h2>
           <p v-if="currentShift">Rekap sejak shift dimulai {{ formatTimestamp(currentShift.startedAt) }}.</p>
+          <p v-else-if="selectedShift?.status === 'closed'">Shift ditutup {{ formatTimestamp(selectedShift.endedAt) }}.</p>
           <p v-else>Tidak ada shift yang sedang berjalan.</p>
         </div>
-        <button class="kasir-refresh" type="button" :disabled="endShiftReportLoading || endingShift" @click="loadEndShiftReport">
+        <button
+          v-if="currentShift"
+          class="kasir-refresh"
+          type="button"
+          :disabled="endShiftReportLoading || endingShift"
+          @click="loadEndShiftReport"
+        >
           {{ endShiftReportLoading ? "Memuat..." : "Muat ulang rekap" }}
+        </button>
+        <button
+          v-else-if="deviceSettings.shiftPrintEnabled && selectedShift?.status === 'closed' && selectedShift.endShiftReport"
+          class="kasir-refresh"
+          type="button"
+          :disabled="endingShift || printerActionPending === 'shift'"
+          @click="printShiftReceipt(selectedShift)"
+        >
+          {{ printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap" }}
         </button>
       </div>
       <p v-if="endShiftReportError" class="kasir-notice error">{{ endShiftReportError }}</p>
@@ -2325,18 +2528,26 @@ watch(selectedShiftId, () => {
         <button
           class="kasir-checkout kasir-end-shift-submit"
           type="submit"
-          :disabled="!endShiftReportLoaded || endShiftReportLoading || endingShift || closingCashValue === null"
+          :disabled="!endShiftReportLoaded || endShiftReportLoading || endingShift || printerActionPending || closingCashValue === null"
         >
-          {{ endingShift ? "Menyimpan rekap..." : "Akhiri Shift" }}
+          {{ endingShift ? "Memproses End Shift..." : "Akhiri Shift" }}
         </button>
       </form>
+      <section
+        v-else-if="selectedShift?.status === 'closed' && selectedShift.endShiftReport"
+        class="kasir-end-shift-card"
+      >
+        <h3>Rekap shift tersimpan</h3>
+        <p v-if="deviceSettings.shiftPrintEnabled">Gunakan tombol Cetak ulang rekap jika ingin mencetaknya lagi.</p>
+        <p v-else>Print End Shift dinonaktifkan di perangkat ini.</p>
+      </section>
     </section>
 
     <section v-else class="kasir-orders kasir-settings">
       <div class="kasir-subheading">
         <div>
           <h2>Pengaturan</h2>
-          <p>Printer nota dan sinkronisasi data kasir.</p>
+          <p>Pengaturan printer dan sinkronisasi data kasir. Print End Shift diaktifkan per perangkat.</p>
         </div>
       </div>
       <section class="kasir-setting-card">
@@ -2391,6 +2602,176 @@ watch(selectedShiftId, () => {
             {{ nearbyBluetoothPrinters.length ? "Semua printer yang ditemukan sudah terhubung." : "Belum ada printer lain yang tersedia." }}
           </p>
         </template>
+        <div class="kasir-shift-print-heading">
+          <div>
+            <h4>Print End Shift</h4>
+            <p>Aktifkan hanya di perangkat Android yang akan mencetak rekap shift.</p>
+          </div>
+          <div class="kasir-shift-print-toggles">
+            <button
+              type="button"
+              :class="{ active: deviceSettings.shiftPrintEnabled }"
+              :aria-pressed="deviceSettings.shiftPrintEnabled"
+              :disabled="deviceSettings.shiftPrintEnabled || !nativeBluetoothPrinting"
+              @click="saveShiftPrintSettings({ shiftPrintEnabled: true })"
+            >
+              Enable
+            </button>
+            <button
+              type="button"
+              :class="{ active: !deviceSettings.shiftPrintEnabled }"
+              :aria-pressed="!deviceSettings.shiftPrintEnabled"
+              :disabled="!deviceSettings.shiftPrintEnabled"
+              @click="saveShiftPrintSettings({ shiftPrintEnabled: false })"
+            >
+              Disable
+            </button>
+          </div>
+          <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
+            Cetak End Shift hanya tersedia di aplikasi Android KoPinisi Hub.
+          </p>
+        </div>
+        <section v-if="deviceSettings.shiftPrintEnabled" class="kasir-shift-preview-section">
+          <div class="kasir-shift-print-content">
+            <div class="kasir-shift-print-fields">
+              <label>Salinan cetakan
+                <select
+                  :value="deviceSettings.shiftPrintCopies"
+                  @change="saveShiftPrintSettings({ shiftPrintCopies: Number($event.target.value) })"
+                >
+                  <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                </select>
+              </label>
+              <label>Ukuran kertas
+                <select
+                  :value="deviceSettings.shiftPrintPaperWidth"
+                  @change="saveShiftPrintSettings({ shiftPrintPaperWidth: Number($event.target.value) })"
+                >
+                  <option :value="58">58 mm</option>
+                  <option :value="75">75 mm</option>
+                  <option :value="80">80 mm</option>
+                </select>
+              </label>
+            </div>
+            <div class="kasir-shift-preview-heading">
+              <div>
+                <h4>Preview Nota Rekap Shift</h4>
+                <p>
+                  {{ shiftReceiptPreview.shift
+                    ? `Menggunakan data ${shiftReceiptPreview.isOpen ? "shift aktif" : "shift terpilih"}.`
+                    : "Contoh format; data shift muncul setelah shift dimulai." }}
+                </p>
+              </div>
+              <button
+                v-if="shiftReceiptPreview.shift"
+                type="button"
+                :disabled="endShiftReportLoading"
+                @click="loadEndShiftReport(shiftReceiptPreview.shift)"
+              >
+                {{ endShiftReportLoading ? "Memuat..." : "↻ Muat ulang" }}
+              </button>
+            </div>
+            <p v-if="endShiftReportError" class="kasir-shift-preview-error">
+              Rekap shift tidak berhasil dimuat: {{ endShiftReportError }}
+            </p>
+            <article
+              class="kasir-shift-receipt-preview"
+              :style="{ maxWidth: `${shiftReceiptPreviewMaxWidth}px` }"
+            >
+              <header>
+                <strong>KoPinisi Coffee &amp; Eatery</strong>
+                <span>{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
+                <span>+62 815-1842-000</span>
+                <b>DETAIL SHIFT</b>
+              </header>
+              <section class="kasir-shift-receipt-details">
+                <div><span>Nama</span><strong>{{ shiftReceiptPreview.employeeName }}</strong></div>
+                <div><span>Mulai Shift</span><strong>{{ shiftReceiptPreview.startedAt ? formatTimestamp(shiftReceiptPreview.startedAt) : "—" }}</strong></div>
+                <div>
+                  <span>Selesai Shift</span>
+                  <strong>{{ shiftReceiptPreview.endedAt ? formatTimestamp(shiftReceiptPreview.endedAt) : shiftReceiptPreview.isOpen ? "Berjalan" : "—" }}</strong>
+                </div>
+                <div><span>Item Terjual</span><strong>{{ shiftReceiptPreview.loading ? "Memuat..." : shiftReceiptPreview.soldQuantity }}</strong></div>
+                <div><span>Item Refund</span><strong>{{ shiftReceiptPreview.loading ? "Memuat..." : shiftReceiptPreview.refundedQuantity }}</strong></div>
+              </section>
+              <h4>KAS MANAJEMEN</h4>
+              <section class="kasir-shift-receipt-details">
+                <div><span>Kas Awal</span><strong>{{ shiftReceiptPreview.shift ? formatRupiah(shiftReceiptPreview.shift.openingCash) : "—" }}</strong></div>
+                <div><span>Pembayaran Tunai</span><strong>{{ shiftReceiptPreview.reportAvailable ? formatRupiah(shiftReceiptPreview.cashPayment) : "—" }}</strong></div>
+                <div><span>Kas Akhir Seharusnya</span><strong>{{ shiftReceiptPreview.expectedCash === null ? "—" : formatRupiah(shiftReceiptPreview.expectedCash) }}</strong></div>
+                <div><span>Kas Akhir Aktual</span><strong>{{ shiftReceiptPreview.actualCash === null ? "—" : formatRupiah(shiftReceiptPreview.actualCash) }}</strong></div>
+                <div>
+                  <span>Selisih Kas</span>
+                  <strong>{{ shiftReceiptPreview.cashVariance === null ? "—" : formatRupiah(shiftReceiptPreview.cashVariance) }}</strong>
+                </div>
+              </section>
+              <h4>DETAIL TRANSAKSI</h4>
+              <section class="kasir-shift-receipt-details">
+                <div><span>Total Item Terjual</span><strong>{{ shiftReceiptPreview.loading ? "Memuat..." : shiftReceiptPreview.soldQuantity }}</strong></div>
+                <div><span>Total Item Refund</span><strong>{{ shiftReceiptPreview.loading ? "Memuat..." : shiftReceiptPreview.refundedQuantity }}</strong></div>
+                <div><span>Nominal Refund</span><strong>{{ shiftReceiptPreview.reportAvailable ? formatRupiah(shiftReceiptPreview.refundTotal) : "—" }}</strong></div>
+                <div><span>Total Transaksi Bersih</span><strong>{{ shiftReceiptPreview.reportAvailable ? formatRupiah(shiftReceiptPreview.transactionTotal) : "—" }}</strong></div>
+              </section>
+              <section class="kasir-shift-receipt-list">
+                <h5>Item Terjual per Produk</h5>
+                <p v-if="shiftReceiptPreview.loading">Memuat transaksi shift...</p>
+                <p v-else-if="!shiftReceiptPreview.itemSales.length">Kosong</p>
+                <div v-for="item in shiftReceiptPreview.itemSales" v-else :key="item.name">
+                  <span>
+                    {{ item.name }}
+                    <small v-if="item.amount !== undefined">
+                      Rata-rata {{ item.unitPrice === null ? "—" : formatRupiah(item.unitPrice) }} / item · total {{ formatRupiah(item.amount) }}
+                    </small>
+                    <small v-else>Nominal belum tersimpan untuk shift ini</small>
+                    <small v-if="item.refundedQuantity || item.refundedAmount">
+                      Refund {{ item.refundedQuantity }} item · {{ formatRupiah(item.refundedAmount) }} · bersih {{ formatRupiah(item.netAmount) }}
+                    </small>
+                  </span>
+                  <strong>x {{ item.quantity }}</strong>
+                </div>
+              </section>
+              <section class="kasir-shift-receipt-list">
+                <h5>Rincian Pajak</h5>
+                <p v-if="shiftReceiptPreview.loading">Memuat rincian pajak...</p>
+                <p v-else-if="!shiftReceiptPreview.reportAvailable">Data pajak belum tersedia.</p>
+                <p v-else-if="!shiftReceiptPreview.chargeTotals.length">Tidak ada pajak tercatat.</p>
+                <div
+                  v-for="tax in shiftReceiptPreview.chargeTotals"
+                  v-else
+                  :key="`${tax.title}-${tax.percentage}`"
+                >
+                  <span>
+                    {{ tax.title }}{{ tax.percentage === null ? "" : ` (${formatChargePercentage(tax.percentage)})` }}
+                    <small v-if="tax.refundAmount">Refund pajak {{ formatRupiah(tax.refundAmount) }}</small>
+                  </span>
+                  <strong>{{ formatRupiah(tax.amount) }}</strong>
+                </div>
+                <div v-if="shiftReceiptPreview.reportAvailable" class="kasir-shift-receipt-total">
+                  <span>Total Pajak</span>
+                  <strong>{{ formatRupiah(shiftReceiptPreview.totalTax) }}</strong>
+                </div>
+                <div v-if="shiftReceiptPreview.reportAvailable" class="kasir-shift-receipt-total">
+                  <span>Total Setelah Pajak</span>
+                  <strong>{{ formatRupiah(shiftReceiptPreview.transactionTotal) }}</strong>
+                </div>
+              </section>
+              <h4>DETAIL PEMBAYARAN</h4>
+              <section class="kasir-shift-receipt-list">
+                <p v-if="!shiftReceiptPreview.reportAvailable || !shiftReceiptPreview.paymentTotals.length">
+                  {{ shiftReceiptPreview.loading ? "Memuat pembayaran..." : "Kosong" }}
+                </p>
+                <div v-for="payment in shiftReceiptPreview.paymentTotals" v-else :key="payment.title">
+                  <span>{{ payment.title }}</span>
+                  <strong>{{ formatRupiah(payment.amount) }}</strong>
+                </div>
+                <div class="kasir-shift-receipt-total">
+                  <span>Total Transaksi</span>
+                  <strong>{{ shiftReceiptPreview.reportAvailable ? formatRupiah(shiftReceiptPreview.transactionTotal) : "—" }}</strong>
+                </div>
+              </section>
+            </article>
+          </div>
+        </section>
       </section>
       <section class="kasir-setting-card">
         <h3>Sinkronisasi</h3>
@@ -3019,6 +3400,36 @@ watch(selectedShiftId, () => {
 .kasir-printer-discovery-list article { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; }
 .kasir-printer-discovery-list article > span { display: grid; min-width: 0; gap: 3px; }
 .kasir-printer-discovery-list small { color: var(--kasir-muted); font-size: 11px; }
+.kasir-shift-print-heading { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--kasir-border); }
+.kasir-shift-print-heading h4, .kasir-shift-print-heading p { width: auto; margin: 0; }
+.kasir-shift-print-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; }
+.kasir-shift-print-toggles, .kasir-shift-print-fields { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-shift-print-toggles button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; }
+.kasir-shift-print-content { display: grid; max-height: min(72vh, 760px); gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 8px 0; }
+.kasir-shift-print-fields label { width: min(100%, 220px); }
+.kasir-shift-print-fields select { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
+.kasir-shift-preview-section { display: grid; width: 100%; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
+.kasir-shift-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.kasir-shift-preview-heading h4, .kasir-shift-preview-heading p { margin: 0; }
+.kasir-shift-preview-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; }
+.kasir-shift-preview-heading button { flex: 0 0 auto; }
+.kasir-shift-preview-error { margin: 0; color: #a33 !important; }
+.kasir-shift-receipt-preview { box-sizing: border-box; display: grid; width: min(100%, 330px); justify-self: center; gap: 7px; padding: 16px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font: 12px/1.35 "Courier New", monospace; }
+.kasir-shift-receipt-preview > header { display: grid; justify-items: center; gap: 3px; padding-bottom: 8px; border-bottom: 1px dashed #7b8982; text-align: center; }
+.kasir-shift-receipt-preview > header strong { font-size: 14px; }
+.kasir-shift-receipt-preview > header span { font-size: 10px; }
+.kasir-shift-receipt-preview > header b { margin-top: 5px; font-size: 13px; }
+.kasir-shift-receipt-preview > h4 { width: 100%; margin: 4px 0 0; padding: 5px 0; border-top: 1px dashed #7b8982; border-bottom: 1px dashed #7b8982; text-align: center; }
+.kasir-shift-receipt-details, .kasir-shift-receipt-list { display: grid; gap: 3px; }
+.kasir-shift-receipt-details > div, .kasir-shift-receipt-list > div, .kasir-shift-receipt-total { display: flex; justify-content: space-between; gap: 8px; }
+.kasir-shift-receipt-details span, .kasir-shift-receipt-list span { min-width: 0; overflow-wrap: anywhere; }
+.kasir-shift-receipt-details strong, .kasir-shift-receipt-list strong { flex: 0 0 auto; text-align: right; }
+.kasir-shift-receipt-list h5, .kasir-shift-receipt-list p { margin: 0; }
+.kasir-shift-receipt-list h5 { font-size: 12px; }
+.kasir-shift-receipt-list small { display: block; color: #64746d; font-size: 10px; }
+.kasir-shift-receipt-list p { text-align: center; }
+.kasir-shift-receipt-total { padding-top: 5px; border-top: 1px solid #7b8982; font-weight: 700; }
+.kasir-shift-receipt-note { margin: 4px 0 0; padding-top: 6px; border-top: 1px dashed #7b8982; color: #64746d; font: 10px/1.4 Arial, sans-serif; text-align: center; }
 .kasir-open-orders-dialog { width: min(100%, 560px); max-height: 90vh; overflow-y: auto; }
 .kasir-open-orders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; }

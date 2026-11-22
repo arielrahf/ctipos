@@ -2,6 +2,11 @@ function normalizedTitle(value) {
   return String(value || "").trim().toLocaleLowerCase("id-ID");
 }
 
+export function isShiftTaxCharge(charge) {
+  return normalizedTitle(charge?.charge_type) === "tax" ||
+    normalizedTitle(charge?.charge_title || charge?.title) === "tax service";
+}
+
 export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
   const paymentTotals = new Map();
   const ensurePaymentMethod = title => {
@@ -16,17 +21,52 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
   paymentMethods.forEach(method => ensurePaymentMethod(method.title));
 
   const itemTotals = new Map();
+  const chargeTotals = new Map();
+  const ensureTax = (title, percentage) => {
+    const label = String(title || "").trim() || "Pajak";
+    const rate = Number(percentage);
+    const key = `${normalizedTitle(label)}:${Number.isFinite(rate) ? rate : ""}`;
+    if (!chargeTotals.has(key)) {
+      chargeTotals.set(key, {
+        title: label,
+        percentage: Number.isFinite(rate) ? rate : null,
+        grossAmount: 0,
+        refundAmount: 0
+      });
+    }
+    return chargeTotals.get(key);
+  };
+  const ensureItem = name => {
+    if (!itemTotals.has(name)) {
+      itemTotals.set(name, {
+        quantity: 0,
+        amount: 0,
+        refundedQuantity: 0,
+        refundedAmount: 0
+      });
+    }
+    return itemTotals.get(name);
+  };
   for (const order of orders || []) {
     const payment = ensurePaymentMethod(order.payment_method_title);
     payment.grossAmount += Number(order.total) || 0;
+
+    for (const charge of order.order_charges || []) {
+      if (!isShiftTaxCharge(charge)) continue;
+      const tax = ensureTax(charge.charge_title, charge.percentage);
+      tax.grossAmount += Number(charge.amount) || 0;
+    }
 
     for (const item of order.order_items || []) {
       const name = String(item.product_name || "").trim();
       const quantity = Math.max(0, Number(item.quantity) || 0);
       if (!name || quantity === 0) continue;
-      const totals = itemTotals.get(name) || { quantity: 0, refundedQuantity: 0 };
+      const totals = ensureItem(name);
       totals.quantity += quantity;
-      itemTotals.set(name, totals);
+      const subtotal = Number(item.subtotal);
+      totals.amount += Number.isFinite(subtotal)
+        ? subtotal
+        : (Number(item.price) || 0) * quantity;
     }
   }
 
@@ -38,26 +78,46 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
     payment.refundAmount += amount;
     refundTotal += amount;
 
+    for (const charge of refund.chargeRefunds || []) {
+      const tax = ensureTax(charge.title, charge.percentage);
+      tax.refundAmount += Math.max(0, Number(charge.amount) || 0);
+    }
+
     const name = String(refund.product_name || "").trim();
-    if (!name || quantity === 0) continue;
-    const totals = itemTotals.get(name) || { quantity: 0, refundedQuantity: 0 };
+    if (!name) continue;
+    const totals = ensureItem(name);
     totals.refundedQuantity += quantity;
-    itemTotals.set(name, totals);
+    totals.refundedAmount += amount;
   }
 
   const paymentSummary = [...paymentTotals.values()].map(payment => ({
     ...payment,
     amount: payment.grossAmount - payment.refundAmount
   }));
+  const taxSummary = [...chargeTotals.values()]
+    .map(tax => ({
+      ...tax,
+      amount: tax.grossAmount - tax.refundAmount
+    }))
+    .sort((left, right) => left.title.localeCompare(right.title, "id") ||
+      (left.percentage || 0) - (right.percentage || 0));
   const itemSales = [...itemTotals]
     .map(([name, totals]) => ({
       name,
       ...totals,
+      unitPrice: totals.quantity > 0 ? totals.amount / totals.quantity : null,
+      netAmount: totals.amount - totals.refundedAmount,
       netQuantity: Math.max(0, totals.quantity - totals.refundedQuantity)
     }))
     .sort((left, right) => left.name.localeCompare(right.name, "id"));
   const cashTotal = paymentSummary.find(method => normalizedTitle(method.title) === "tunai")?.amount || 0;
-  return { paymentTotals: paymentSummary, itemSales, cashTotal, refundTotal };
+  return {
+    paymentTotals: paymentSummary,
+    itemSales,
+    chargeTotals: taxSummary,
+    cashTotal,
+    refundTotal
+  };
 }
 
 export function calculateShiftCashVariance(openingCash, cashSales, closingCash) {

@@ -5,6 +5,7 @@ import {
   formatCrewTicketEscPos,
   formatCustomerReceipt,
   formatCustomerReceiptEscPos,
+  formatShiftReceiptEscPos,
   getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime
@@ -176,6 +177,50 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
   assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
+});
+
+test("shift receipt prints the saved report with tax totals", () => {
+  const shift = {
+    employeeName: "Dina",
+    startedAt: "2026-11-22T04:30:00.000Z",
+    endedAt: "2026-11-22T08:30:00.000Z",
+    openingCash: 700000,
+    closingCash: 718480,
+    endShiftReport: {
+      expectedClosingCash: 718480,
+      cashVariance: 0,
+      refundTotal: 0,
+      paymentTotals: [
+        { title: "Tunai", amount: 18480 },
+        { title: "QRIS", amount: 16170 }
+      ],
+      itemSales: [{
+        name: "Americano",
+        quantity: 2,
+        unitPrice: 15000,
+        amount: 30000,
+        refundedQuantity: 0,
+        refundedAmount: 0,
+        netAmount: 40000
+      }],
+      chargeTotals: [
+        { title: "Tax Service", percentage: 5, amount: 1500, refundAmount: 0 },
+        { title: "PPN", percentage: 10.5, amount: 3150, refundAmount: 0 }
+      ]
+    }
+  };
+  for (const paperWidth of [58, 75, 80]) {
+    const text = printableText(formatShiftReceiptEscPos(shift, paperWidth));
+    const { columns } = getThermalPaperFormat(paperWidth);
+
+    assert.match(text, /REKAP END SHIFT/);
+    assert.match(text, /Tax Service \(5%\)\s+Rp 1\.500/);
+    assert.match(text, /PPN \(10,5%\)\s+Rp 3\.150/);
+    assert.match(text, /Total Pajak\s+Rp 4\.650/);
+    assert.match(text, /Total Setelah Pajak\s+Rp 34\.650/);
+    assert.match(text, /Americano.*x 2/);
+    assert.ok(text.split("\n").every(line => line.length <= columns));
+  }
 });
 
 test("receipt layouts adapt to the selected paper width", () => {
