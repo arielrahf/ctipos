@@ -1,7 +1,7 @@
 const PAPER_COLUMNS = 32;
 export const CUSTOMER_RECEIPT_ADDRESS = "Jl. Bonjotan 2, Sardonoharjo, Ngaglik, Kab. Sleman";
 
-function wrapText(value) {
+function wrapText(value, width = PAPER_COLUMNS) {
   const words = String(value ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   if (!words.length) return [""];
 
@@ -9,18 +9,18 @@ function wrapText(value) {
   let line = "";
   for (const word of words) {
     let remaining = word;
-    while (remaining.length > PAPER_COLUMNS) {
+    while (remaining.length > width) {
       if (line) {
         lines.push(line);
         line = "";
       }
-      lines.push(remaining.slice(0, PAPER_COLUMNS));
-      remaining = remaining.slice(PAPER_COLUMNS);
+      lines.push(remaining.slice(0, width));
+      remaining = remaining.slice(width);
     }
     if (!remaining) continue;
     if (!line) {
       line = remaining;
-    } else if (line.length + remaining.length + 1 <= PAPER_COLUMNS) {
+    } else if (line.length + remaining.length + 1 <= width) {
       line += ` ${remaining}`;
     } else {
       lines.push(line);
@@ -208,10 +208,10 @@ export function formatCrewTicket(order) {
   ];
 
   for (const item of items) {
-    addWrapped(lines, `${Number(item.quantity) || 0} x ${itemName(item)}`);
-    if (item.notes) addWrapped(lines, `  Catatan: ${item.notes}`);
+    lines.push(...crewItemLines(item));
+    if (item.notes) addWrapped(lines, `Catatan: ${item.notes}`);
   }
-  lines.push("", "", "");
+  lines.push("", "");
   lines.push(centerText("**INI BUKAN STRUK**"));
   return lines.join("\n");
 }
@@ -257,6 +257,15 @@ function wrapThermalText(value, width = THERMAL_COLUMNS) {
   }
   if (line) lines.push(line);
   return lines;
+}
+
+function crewItemLines(item, wrap = wrapText) {
+  const quantity = `x ${Number(item.quantity) || 0}`;
+  const nameWidth = Math.max(1, PAPER_COLUMNS - quantity.length - 1);
+  const nameLines = wrap(itemName(item), nameWidth);
+  const lastNameLine = nameLines.pop() || "";
+  const padding = " ".repeat(Math.max(1, PAPER_COLUMNS - lastNameLine.length - quantity.length));
+  return [...nameLines, `${lastNameLine}${padding}${quantity}`];
 }
 
 class EscPosReceiptBuilder {
@@ -460,9 +469,11 @@ export function formatCrewTicketEscPos(order) {
   builder.pair("Jenis pesanan:", field(order, "orderType", "order_type") || "—");
   builder.divider();
 
-  for (const item of items) appendThermalItem(builder, item, { withPrice: false });
+  for (const item of items) {
+    builder.lines(crewItemLines(item, wrapThermalText), { bold: true });
+    if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`));
+  }
 
-  builder.line();
   builder.line();
   builder.line();
   builder.line();

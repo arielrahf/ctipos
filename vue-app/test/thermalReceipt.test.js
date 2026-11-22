@@ -22,7 +22,8 @@ function printableText(bytes) {
       index += 8 + widthBytes * height;
     } else {
       const byte = bytes[index++];
-      if (byte >= 0x20 && byte <= 0x7e) text += String.fromCharCode(byte);
+      if (byte === 0x0a) text += "\n";
+      else if (byte >= 0x20 && byte <= 0x7e) text += String.fromCharCode(byte);
     }
   }
   return text;
@@ -90,7 +91,10 @@ test("crew ticket prints order notes without customer receipt prices", () => {
 
   assert.match(ticket, /^Nomor Pesanan: #8\nTanggal: 22\/11\/26\nWaktu: 11\.30\.00\nPelanggan: Rina\nJenis pesanan: Take Away/);
   assert.doesNotMatch(ticket, /ORDER UNTUK CREW/);
-  assert.match(ticket, /1 x Kopi Susu\nCatatan: Less ice, no sugar\n\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
+  const itemLine = ticket.split("\n").find(line => line.startsWith("Kopi Susu"));
+  assert.equal(itemLine.length, 32);
+  assert.match(itemLine, /^Kopi Susu\s+x 1$/);
+  assert.match(ticket, /Catatan: Less ice, no sugar\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
   assert.doesNotMatch(ticket, /Rp18\.000/);
 });
 
@@ -161,8 +165,9 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
 
   assert.match(text, /Nomor Pesanan: #8/);
   assert.match(text, /Pelanggan:\s+Rina/);
-  assert.match(text, /1 x Kopi Susu/);
+  assert.match(text, /Kopi Susu\s+x 1/);
   assert.match(text, /Catatan: Less ice/);
+  assert.match(text, /Catatan: Less ice\n\n\n\n\*\*INI BUKAN STRUK\*\*/);
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
   assert.doesNotMatch(text, /Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));

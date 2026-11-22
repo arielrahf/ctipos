@@ -2421,7 +2421,10 @@ watch(selectedShiftId, () => {
                 <small v-if="item.notes">Catatan: {{ item.notes }}</small>
               </template>
               <template v-else>
-                <strong>{{ item.quantity }} × {{ item.name }}</strong>
+                <div class="kasir-printer-preview-line kasir-printer-preview-crew-item">
+                  <span>{{ item.name }}</span>
+                  <strong>x {{ item.quantity }}</strong>
+                </div>
                 <small v-if="item.notes">Catatan: {{ item.notes }}</small>
               </template>
             </article>
@@ -2511,7 +2514,10 @@ watch(selectedShiftId, () => {
         <p>Jenis pesanan: {{ crewOrderForPrint.orderType || "Jenis belum dipilih" }}</p>
         <hr />
         <div v-for="(item, index) in crewOrderForPrint.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
-          <strong>{{ item.quantity }} × {{ item.name }}</strong>
+          <div class="kasir-crew-print-item-line">
+            <strong>{{ item.name }}</strong>
+            <strong>x {{ item.quantity }}</strong>
+          </div>
           <small v-if="item.notes">Catatan: {{ item.notes }}</small>
         </div>
         <p class="kasir-crew-print-footer">**INI BUKAN STRUK**</p>
@@ -2903,9 +2909,10 @@ watch(selectedShiftId, () => {
 .kasir-printer-preview-items { display: grid; gap: 10px; padding: 12px 0; }
 .kasir-printer-preview-items article { display: grid; gap: 3px; }
 .kasir-printer-preview-items small { color: #64746d; white-space: pre-wrap; }
-.kasir-setting-card .kasir-printer-preview-crew-footer { margin: 48px 0 0; font-weight: 700; text-align: center; }
+.kasir-setting-card .kasir-printer-preview-crew-footer { margin: 32px 0 0; font-weight: 700; text-align: center; }
 .kasir-printer-preview-line { display: flex; justify-content: space-between; gap: 10px; }
 .kasir-printer-preview-line span { overflow-wrap: anywhere; }
+.kasir-printer-preview-crew-item { font-weight: 700; }
 .kasir-printer-preview-totals { display: grid; gap: 8px; padding-top: 11px; border-top: 1px dashed #b8c5bd; }
 .kasir-printer-preview-totals > div > span { min-width: 0; overflow-wrap: anywhere; }
 .kasir-printer-preview-totals > div > strong { flex: 0 0 auto; text-align: right; }
@@ -2932,7 +2939,9 @@ watch(selectedShiftId, () => {
 .kasir-crew-print-copy p, .kasir-crew-print-copy time { display: block; margin: 3px 0; font-size: 9pt; }
 .kasir-crew-print-item { display: grid; gap: 3px; margin: 8px 0; }
 .kasir-crew-print-item small { white-space: pre-wrap; }
-.kasir-crew-print-footer { margin-top: 48px !important; font-weight: 700; text-align: center; }
+.kasir-crew-print-item-line { display: flex; justify-content: space-between; gap: 10px; }
+.kasir-crew-print-item-line strong:first-child { overflow-wrap: anywhere; }
+.kasir-crew-print-footer { margin-top: 32px !important; font-weight: 700; text-align: center; }
 .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); }
 .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
 .kasir-popup-enter-active, .kasir-popup-leave-active { transition: opacity .18s ease; }
