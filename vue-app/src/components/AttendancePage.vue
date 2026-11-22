@@ -215,8 +215,16 @@ async function choosePhoto(action) {
       return;
     }
     cameraVideo.value.srcObject = stream;
-    await cameraVideo.value.play();
     cameraReady.value = true;
+    const playback = cameraVideo.value.play();
+    if (playback && typeof playback.catch === "function") {
+      void playback.catch(error => {
+        console.error("Pratinjau kamera absensi gagal diputar:", error);
+        if (cameraOpen.value) {
+          errorMessage.value = "Pratinjau kamera belum siap. Coba ambil foto lagi atau tutup lalu buka kamera.";
+        }
+      });
+    }
   } catch (error) {
     console.error("Akses kamera absensi gagal:", error);
     closeCamera();
@@ -229,7 +237,18 @@ async function choosePhoto(action) {
 async function captureAttendancePhoto() {
   const action = photoAction.value;
   const video = cameraVideo.value;
-  if (!action || !video?.videoWidth || !video.videoHeight) {
+  if (!action || !video) {
+    errorMessage.value = "Kamera belum siap. Tutup lalu buka kamera kembali.";
+    return;
+  }
+  try {
+    await video.play();
+  } catch (error) {
+    console.error("Pratinjau kamera absensi belum dapat diputar:", error);
+    errorMessage.value = "Pratinjau kamera belum siap. Coba lagi atau tutup lalu buka kamera.";
+    return;
+  }
+  if (!video.videoWidth || !video.videoHeight) {
     errorMessage.value = "Kamera belum siap. Tunggu pratinjau muncul lalu coba lagi.";
     return;
   }
@@ -254,6 +273,7 @@ async function captureAttendancePhoto() {
   clearCapturedPhoto();
   capturedPhoto.value = photoBlob;
   capturedPhotoUrl.value = URL.createObjectURL(photoBlob);
+  errorMessage.value = "";
 }
 
 async function saveAttendancePhoto(photoBlob, action) {
