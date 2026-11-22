@@ -26,7 +26,6 @@ const actionPending = ref("");
 const photoAction = ref("");
 const cameraOpen = ref(false);
 const cameraStarting = ref(false);
-const cameraReady = ref(false);
 const cameraVideo = ref(null);
 const capturedPhoto = ref(null);
 const capturedPhotoUrl = ref("");
@@ -157,7 +156,6 @@ async function reloadAttendance() {
 
 function closeCamera() {
   cameraOpen.value = false;
-  cameraReady.value = false;
   photoAction.value = "";
   cameraStream?.getTracks().forEach(track => track.stop());
   cameraStream = null;
@@ -215,7 +213,6 @@ async function choosePhoto(action) {
       return;
     }
     cameraVideo.value.srcObject = stream;
-    cameraReady.value = true;
     const playback = cameraVideo.value.play();
     if (playback && typeof playback.catch === "function") {
       void playback.catch(error => {
@@ -237,7 +234,7 @@ async function choosePhoto(action) {
 async function captureAttendancePhoto() {
   const action = photoAction.value;
   const video = cameraVideo.value;
-  if (!action || !video) {
+  if (!action || !video || !cameraStream) {
     errorMessage.value = "Kamera belum siap. Tutup lalu buka kamera kembali.";
     return;
   }
@@ -521,9 +518,9 @@ onUnmounted(closeCamera);
           <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
           <div class="attendance-camera-actions">
             <button
-              class="secondary-button"
+              class="primary-button attendance-capture-button"
               type="button"
-              :disabled="cameraStarting || !cameraReady || actionPending"
+              :disabled="Boolean(actionPending)"
               @click="captureAttendancePhoto"
             >
               {{ capturedPhoto ? "Ambil ulang" : "Ambil foto" }}
