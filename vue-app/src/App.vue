@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref } from "vue";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import { requestConfirmation } from "./domain/confirmation.js";
@@ -18,6 +18,7 @@ const RecipesSalesPage = defineAsyncComponent(() => import("./components/Recipes
 const RequestOrderPage = defineAsyncComponent(() => import("./components/RequestOrderPage.vue"));
 const SchedulePage = defineAsyncComponent(() => import("./components/SchedulePage.vue"));
 const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"));
+const AttendancePage = defineAsyncComponent(() => import("./components/AttendancePage.vue"));
 const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"));
 
 const managementPageIds = new Set(["categories", "catalog", "users"]);
@@ -43,6 +44,7 @@ const areaLabels = {
 };
 const pages = [
   { id: "dashboard", label: "Dashboard" },
+  { id: "attendance", label: "Absensi" },
   { id: "inventory", label: "Daily Inventory" },
   { id: "requestOrder", label: "Request Order" },
   { id: "recipes", label: "Resep", roles: ["admin", "tester", "barista", "kitchen"] },
@@ -97,6 +99,8 @@ const dashboardSales = ref({
 });
 const dashboardSalesPending = ref(false);
 const dashboardSalesError = ref("");
+const dashboardAttendanceStatus = ref("loading");
+const dashboardAttendanceError = ref("");
 const bootstrapAvailable = ref(false);
 const bootstrapPending = ref(false);
 const bootstrapError = ref("");
@@ -149,6 +153,60 @@ const isTester = computed(() => role.value === "tester");
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
 const operationalDropdown = ref(null);
 const manageDropdown = ref(null);
+const operationalMenuOpen = ref(false);
+const manageMenuOpen = ref(false);
+const operationalDropdownMenu = ref(null);
+const manageDropdownMenu = ref(null);
+
+function toggleNavigationDropdown(name, event) {
+  const isOpen = event.currentTarget.open;
+  if (name === "operational") operationalMenuOpen.value = isOpen;
+  else manageMenuOpen.value = isOpen;
+  if (isOpen) positionNavigationDropdown(name);
+}
+
+async function positionNavigationDropdown(name) {
+  await nextTick();
+  const dropdown = name === "operational"
+    ? operationalDropdown.value
+    : manageDropdown.value;
+  const menu = name === "operational"
+    ? operationalDropdownMenu.value
+    : manageDropdownMenu.value;
+  if (!menu) return;
+  if (window.innerWidth > 760) {
+    ["left", "top", "width", "max-height", "visibility"].forEach(property =>
+      menu.style.removeProperty(property)
+    );
+    return;
+  }
+
+  menu.style.visibility = "hidden";
+  window.requestAnimationFrame(() => {
+    const summary = dropdown?.querySelector("summary");
+    if (!dropdown?.open || !menu || !summary) return;
+
+    const bounds = summary.getBoundingClientRect();
+    const width = Math.min(Math.max(bounds.width, 190), window.innerWidth - 16);
+    const left = Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8));
+    const menuHeight = Math.min(menu.scrollHeight, window.innerHeight - 16);
+    const belowTop = bounds.bottom + 6;
+    const top = belowTop + menuHeight <= window.innerHeight - 8
+      ? belowTop
+      : Math.max(8, bounds.top - menuHeight - 6);
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.style.width = `${width}px`;
+    menu.style.maxHeight = `${window.innerHeight - 16}px`;
+    menu.style.visibility = "visible";
+  });
+}
+
+function updateOpenNavigationDropdowns() {
+  if (operationalDropdown.value?.open) positionNavigationDropdown("operational");
+  if (manageDropdown.value?.open) positionNavigationDropdown("manage");
+}
 
 function dateInJakarta(date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -302,6 +360,26 @@ async function loadDashboardSales(period = dashboardSalesPeriod.value) {
   }
 }
 
+async function loadDashboardAttendance() {
+  dashboardAttendanceStatus.value = "loading";
+  dashboardAttendanceError.value = "";
+  try {
+    if (!supabase || !user.value?.id) throw new Error("Sesi akun tidak tersedia.");
+    const { data, error } = await supabase
+      .from("attendance_records")
+      .select("id")
+      .eq("user_id", user.value.id)
+      .eq("attendance_date", todayJakarta())
+      .maybeSingle();
+    if (error) throw error;
+    dashboardAttendanceStatus.value = data ? "present" : "absent";
+  } catch (error) {
+    console.error("Gagal memuat status absensi dashboard:", error);
+    dashboardAttendanceStatus.value = "error";
+    dashboardAttendanceError.value = error.message;
+  }
+}
+
 function selectDashboardSalesPeriod(period) {
   if (!dashboardSalesPeriods.some(option => option.id === period) || period === dashboardSalesPeriod.value) return;
   dashboardSalesPeriod.value = period;
@@ -317,6 +395,8 @@ async function loadDashboard() {
   dashboardCatalogCount.value = 0;
   dashboardShift.value = "";
   dashboardShiftError.value = "";
+  dashboardAttendanceStatus.value = "loading";
+  dashboardAttendanceError.value = "";
   try {
     const date = isTester.value
       ? localStorage.getItem("diw_v02_inventory_operational_date") || todayJakarta()
@@ -325,6 +405,7 @@ async function loadDashboard() {
     const area = selectedArea.value;
     const dashboardDetailLoads = Promise.all([
       loadDashboardShift(date),
+      loadDashboardAttendance(),
       isAdmin.value ? loadDashboardSales() : Promise.resolve()
     ]);
     if (isTester.value) {
@@ -601,6 +682,8 @@ function navigateTo(pageId) {
   if (!visiblePages.value.some(page => page.id === pageId)) return;
   if (operationalDropdown.value) operationalDropdown.value.open = false;
   if (manageDropdown.value) manageDropdown.value.open = false;
+  operationalMenuOpen.value = false;
+  manageMenuOpen.value = false;
   if (activePage.value === pageId) return;
   activePage.value = pageId;
   void loadActivePage();
@@ -1071,6 +1154,8 @@ async function saveCatalog() {
 }
 
 onMounted(async () => {
+  window.addEventListener("resize", updateOpenNavigationDropdowns);
+  window.addEventListener("scroll", updateOpenNavigationDropdowns, true);
   await restoreSession();
   if (!supabase) return;
 
@@ -1090,6 +1175,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener("resize", updateOpenNavigationDropdowns);
+  window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
   authSubscription?.unsubscribe();
   stopRealtime();
   if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
@@ -1170,7 +1257,7 @@ onUnmounted(() => {
     </header>
 
     <div class="app-layout">
-      <nav class="navigation" aria-label="Navigasi utama">
+      <nav class="navigation" aria-label="Navigasi utama" @scroll.passive="updateOpenNavigationDropdowns">
         <button
           v-for="page in dashboardNavigationPages"
           :key="page.id"
@@ -1185,11 +1272,12 @@ onUnmounted(() => {
           ref="operationalDropdown"
           class="nav-dropdown"
           :class="{ active: operationalPages.some(page => activePage === page.id) }"
+          @toggle="toggleNavigationDropdown('operational', $event)"
         >
           <summary :class="{ active: operationalPages.some(page => activePage === page.id) }">
             Operasional
           </summary>
-          <div class="nav-dropdown-menu">
+          <div class="nav-dropdown-menu desktop-nav-dropdown-menu">
             <button
               v-for="page in operationalPages"
               :key="page.id"
@@ -1216,11 +1304,12 @@ onUnmounted(() => {
           ref="manageDropdown"
           class="nav-dropdown"
           :class="{ active: managementPages.some(page => activePage === page.id) }"
+          @toggle="toggleNavigationDropdown('manage', $event)"
         >
           <summary :class="{ active: managementPages.some(page => activePage === page.id) }">
             Kelola
           </summary>
-          <div class="nav-dropdown-menu">
+          <div class="nav-dropdown-menu desktop-nav-dropdown-menu">
             <button
               v-for="page in managementPages"
               :key="page.id"
@@ -1234,6 +1323,41 @@ onUnmounted(() => {
           </div>
         </details>
       </nav>
+
+      <Teleport to="body">
+        <div
+          v-if="operationalMenuOpen"
+          ref="operationalDropdownMenu"
+          class="nav-dropdown-menu mobile-nav-dropdown-menu"
+        >
+          <button
+            v-for="page in operationalPages"
+            :key="page.id"
+            type="button"
+            :class="{ active: activePage === page.id }"
+            :aria-current="activePage === page.id ? 'page' : undefined"
+            @click="navigateTo(page.id)"
+          >
+            {{ page.label }}
+          </button>
+        </div>
+        <div
+          v-if="manageMenuOpen"
+          ref="manageDropdownMenu"
+          class="nav-dropdown-menu mobile-nav-dropdown-menu"
+        >
+          <button
+            v-for="page in managementPages"
+            :key="page.id"
+            type="button"
+            :class="{ active: activePage === page.id }"
+            :aria-current="activePage === page.id ? 'page' : undefined"
+            @click="navigateTo(page.id)"
+          >
+            {{ page.label }}
+          </button>
+        </div>
+      </Teleport>
 
       <main class="content">
         <section v-if="activePage === 'dashboard'" class="page-section">
@@ -1352,6 +1476,22 @@ onUnmounted(() => {
               <small>Closing {{ isTester ? dashboardDate : "hari ini" }}</small>
               <strong>{{ dashboardClosingSubmitted ? "Submitted" : "Belum" }}</strong>
             </section>
+            <section class="card dashboard-stat dashboard-attendance-stat">
+              <small>Absensi</small>
+              <strong v-if="dashboardAttendanceStatus === 'loading'">Memeriksa...</strong>
+              <strong v-else-if="dashboardAttendanceStatus === 'present'" class="attendance-present">
+                Kamu sudah absen!
+              </strong>
+              <strong v-else-if="dashboardAttendanceStatus === 'absent'" class="attendance-absent">
+                Kamu belum absen!
+              </strong>
+              <strong v-else class="attendance-status-error" :title="dashboardAttendanceError">
+                Status gagal dimuat
+              </strong>
+              <small v-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error">
+                {{ dashboardAttendanceError }}
+              </small>
+            </section>
             <section class="card dashboard-stat">
               <small>Total barang · {{ areaLabels[selectedArea] }}</small>
               <strong>{{ dashboardCatalogCount }}</strong>
@@ -1391,6 +1531,13 @@ onUnmounted(() => {
           :is-tester="isTester"
           @area-change="changeInventoryArea"
           @submitted="loadDashboard"
+        />
+
+        <AttendancePage
+          v-else-if="activePage === 'attendance'"
+          :user="user"
+          :role="role"
+          @attendance-updated="loadDashboardAttendance"
         />
 
         <RequestOrderPage

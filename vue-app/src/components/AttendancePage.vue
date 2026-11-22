@@ -1,0 +1,569 @@
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { supabase } from "../supabase";
+import { formatAttendanceTime, getJakartaDate } from "../domain/attendance.js";
+import { watchForToast } from "../domain/toast.js";
+
+const ATTENDANCE_PHOTO_BUCKET = "attendance-photos";
+const MAX_PHOTO_SIZE = 5 * 1024 * 1024;
+
+const props = defineProps({
+  user: { type: Object, required: true },
+  role: { type: String, required: true }
+});
+const emit = defineEmits(["attendance-updated"]);
+
+const isAdmin = computed(() => props.role === "admin");
+const today = ref(getJakartaDate());
+const startDate = ref(`${today.value.slice(0, 7)}-01`);
+const endDate = ref(today.value);
+const records = ref([]);
+const currentRecord = ref(null);
+const openRecord = ref(null);
+const loadingRecords = ref(false);
+const loadingToday = ref(false);
+const actionPending = ref("");
+const photoAction = ref("");
+const cameraOpen = ref(false);
+const cameraStarting = ref(false);
+const cameraReady = ref(false);
+const cameraVideo = ref(null);
+const errorMessage = ref("");
+const recordsError = ref("");
+const todayError = ref("");
+const statusMessage = ref("");
+const selectedRecord = ref(null);
+const detailPhotos = ref([]);
+const detailLoading = ref(false);
+const detailError = ref("");
+let cameraStream = null;
+
+const canClockIn = computed(() =>
+  !currentRecord.value &&
+  !openRecord.value &&
+  !actionPending.value &&
+  !loadingToday.value &&
+  !todayError.value
+);
+const canClockOut = computed(() =>
+  Boolean(openRecord.value) &&
+  !actionPending.value &&
+  !loadingToday.value &&
+  !todayError.value
+);
+
+watchForToast(errorMessage);
+watchForToast(statusMessage, "success");
+
+function formatDate(value) {
+  if (!value) return "—";
+  const date = new Date(`${value}T12:00:00+07:00`);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "short",
+    year: "numeric"
+  }).format(date);
+}
+
+function formatTimestamp(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    dateStyle: "medium",
+    timeStyle: "short"
+  }).format(date);
+}
+
+async function loadRecords() {
+  recordsError.value = "";
+  if (!startDate.value || !endDate.value || startDate.value > endDate.value) {
+    recordsError.value = "Rentang tanggal tidak valid.";
+    records.value = [];
+    return;
+  }
+
+  loadingRecords.value = true;
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    let request = supabase
+      .from("attendance_records")
+      .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
+      .gte("attendance_date", startDate.value)
+      .lte("attendance_date", endDate.value)
+      .order("attendance_date", { ascending: false })
+      .order("clock_in_at", { ascending: false });
+    if (!isAdmin.value) request = request.eq("user_id", props.user.id);
+
+    const loadedRecords = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data, error } = await request.range(offset, offset + 499);
+      if (error) throw error;
+      const page = data || [];
+      loadedRecords.push(...page);
+      if (page.length < 500) break;
+    }
+    records.value = loadedRecords;
+  } catch (error) {
+    console.error("Gagal memuat absensi:", error);
+    recordsError.value = `Riwayat absensi gagal dimuat: ${error.message}`;
+  } finally {
+    loadingRecords.value = false;
+  }
+}
+
+async function loadCurrentAttendance() {
+  today.value = getJakartaDate();
+  loadingToday.value = true;
+  todayError.value = "";
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const [todayResult, openResult] = await Promise.all([
+      supabase
+        .from("attendance_records")
+        .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
+        .eq("user_id", props.user.id)
+        .eq("attendance_date", today.value)
+        .maybeSingle(),
+      supabase
+        .from("attendance_records")
+        .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
+        .eq("user_id", props.user.id)
+        .is("clock_out_at", null)
+        .order("clock_in_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    ]);
+    if (todayResult.error) throw todayResult.error;
+    if (openResult.error) throw openResult.error;
+    currentRecord.value = todayResult.data;
+    openRecord.value = openResult.data;
+  } catch (error) {
+    console.error("Gagal memuat status absensi hari ini:", error);
+    todayError.value = `Status absensi gagal dimuat: ${error.message}`;
+  } finally {
+    loadingToday.value = false;
+  }
+}
+
+async function reloadAttendance() {
+  await Promise.all([loadRecords(), loadCurrentAttendance()]);
+}
+
+function closeCamera() {
+  cameraOpen.value = false;
+  cameraReady.value = false;
+  photoAction.value = "";
+  cameraStream?.getTracks().forEach(track => track.stop());
+  cameraStream = null;
+  if (cameraVideo.value) {
+    cameraVideo.value.pause();
+    cameraVideo.value.srcObject = null;
+  }
+}
+
+function cameraPermissionError(error) {
+  if (["NotAllowedError", "PermissionDeniedError"].includes(error.name)) {
+    return "Izin kamera ditolak. Izinkan akses kamera di pengaturan perangkat lalu coba lagi.";
+  }
+  if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
+    return "Kamera tidak ditemukan pada perangkat ini.";
+  }
+  if (error.name === "NotReadableError" || error.name === "TrackStartError") {
+    return "Kamera sedang digunakan aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.";
+  }
+  return `Kamera gagal dibuka: ${error.message || "kesalahan tidak diketahui."}`;
+}
+
+async function choosePhoto(action) {
+  if ((action === "clock_in" && !canClockIn.value) ||
+      (action === "clock_out" && !canClockOut.value)) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    errorMessage.value = "Akses kamera langsung tidak tersedia. Gunakan aplikasi atau browser yang mendukung izin kamera.";
+    return;
+  }
+
+  photoAction.value = action;
+  cameraOpen.value = true;
+  cameraStarting.value = true;
+  errorMessage.value = "";
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "user" } }
+    });
+    if (!cameraOpen.value) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    cameraStream = stream;
+    await nextTick();
+    if (!cameraVideo.value || !cameraOpen.value) {
+      closeCamera();
+      return;
+    }
+    cameraVideo.value.srcObject = stream;
+    await cameraVideo.value.play();
+    cameraReady.value = true;
+  } catch (error) {
+    console.error("Akses kamera absensi gagal:", error);
+    closeCamera();
+    errorMessage.value = cameraPermissionError(error);
+  } finally {
+    cameraStarting.value = false;
+  }
+}
+
+async function captureAttendancePhoto() {
+  const action = photoAction.value;
+  const video = cameraVideo.value;
+  if (!action || !video?.videoWidth || !video.videoHeight) {
+    errorMessage.value = "Kamera belum siap. Tunggu pratinjau muncul lalu coba lagi.";
+    return;
+  }
+
+  let photoBlob;
+  try {
+    const scale = Math.min(1, 1280 / video.videoWidth);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Perangkat tidak dapat memproses foto kamera.");
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    photoBlob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.86));
+    if (!photoBlob) throw new Error("Foto kamera gagal dibuat.");
+  } catch (error) {
+    console.error("Gagal mengambil foto kamera absensi:", error);
+    errorMessage.value = error.message;
+    return;
+  }
+
+  closeCamera();
+  await saveAttendancePhoto(photoBlob, action);
+}
+
+async function saveAttendancePhoto(photoBlob, action) {
+  const actionLabel = action === "clock_in" ? "Clock In" : "Clock Out";
+  if (photoBlob.size > MAX_PHOTO_SIZE) {
+    errorMessage.value = "Ukuran foto maksimal 5 MB.";
+    return;
+  }
+  if (action === "clock_in" && !canClockIn.value) {
+    errorMessage.value = "Clock In sudah tercatat atau ada Clock Out yang belum diselesaikan.";
+    return;
+  }
+  if (action === "clock_out" && !canClockOut.value) {
+    errorMessage.value = "Belum ada Clock In yang menunggu Clock Out.";
+    return;
+  }
+
+  actionPending.value = action;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  const photoPath = `${props.user.id}/${crypto.randomUUID()}-${action === "clock_in" ? "clock-in" : "clock-out"}.jpg`;
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const storage = supabase.storage.from(ATTENDANCE_PHOTO_BUCKET);
+    const { error: uploadError } = await storage.upload(photoPath, photoBlob, {
+      cacheControl: "60",
+      contentType: "image/jpeg",
+      upsert: false
+    });
+    if (uploadError) throw uploadError;
+
+    const { data, error } = await supabase.rpc(
+      action === "clock_in" ? "attendance_clock_in" : "attendance_clock_out",
+      { p_photo_path: photoPath }
+    );
+    if (error) {
+      try {
+        const { error: cleanupError } = await storage.remove([photoPath]);
+        if (cleanupError) console.error("Foto absensi gagal dibersihkan:", cleanupError);
+      } catch (cleanupError) {
+        console.error("Foto absensi gagal dibersihkan:", cleanupError);
+      }
+      throw error;
+    }
+    if (!data) throw new Error("Respons absensi tidak valid.");
+
+    statusMessage.value = `${actionLabel} berhasil dicatat.`;
+    await reloadAttendance();
+    emit("attendance-updated");
+  } catch (error) {
+    console.error(`${actionLabel} gagal:`, error);
+    errorMessage.value = `${actionLabel} gagal dicatat: ${error.message}`;
+  } finally {
+    actionPending.value = "";
+  }
+}
+
+async function openDetails(record) {
+  selectedRecord.value = record;
+  detailPhotos.value = [];
+  detailError.value = "";
+  detailLoading.value = true;
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const photoEntries = [
+      ["Clock In", record.clock_in_photo_path],
+      ["Clock Out", record.clock_out_photo_path]
+    ].filter(([, path]) => path);
+    const signedPhotos = await Promise.all(photoEntries.map(async ([label, path]) => {
+      const { data, error } = await supabase.storage
+        .from(ATTENDANCE_PHOTO_BUCKET)
+        .createSignedUrl(path, 60);
+      if (error) throw error;
+      if (!data?.signedUrl) throw new Error(`Tautan foto ${label} tidak tersedia.`);
+      return { label, url: data.signedUrl };
+    }));
+    detailPhotos.value = signedPhotos;
+  } catch (error) {
+    console.error("Gagal membuka foto absensi:", error);
+    detailError.value = `Foto absensi gagal dibuka: ${error.message}`;
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+function closeDetails() {
+  selectedRecord.value = null;
+  detailPhotos.value = [];
+  detailError.value = "";
+}
+
+onMounted(() => {
+  void reloadAttendance();
+});
+
+onUnmounted(closeCamera);
+</script>
+
+<template>
+  <section class="page-section attendance-page">
+    <header class="section-heading">
+      <div>
+        <p class="eyebrow">KEHADIRAN KARYAWAN</p>
+        <h1>Absensi</h1>
+        <p class="muted">Tanggal dan waktu mengikuti zona Asia/Jakarta.</p>
+      </div>
+    </header>
+
+    <section class="card attendance-clock-card">
+      <div class="attendance-clock-status">
+        <span>Absensi hari ini</span>
+        <strong v-if="loadingToday">Memeriksa status...</strong>
+        <strong v-else-if="todayError" class="attendance-error">Status belum dapat diperiksa.</strong>
+        <strong v-else :class="currentRecord ? 'attendance-present' : 'attendance-absent'">
+          {{ currentRecord ? "Kamu sudah absen!" : "Kamu belum absen!" }}
+        </strong>
+        <small v-if="todayError">{{ todayError }}</small>
+      </div>
+
+      <p v-if="openRecord && openRecord.attendance_date !== today" class="attendance-pending-note">
+        Clock Out tanggal {{ formatDate(openRecord.attendance_date) }} masih belum dicatat.
+        Selesaikan Clock Out sebelum memulai absensi hari ini.
+      </p>
+
+      <div class="attendance-actions">
+        <button
+          class="primary-button"
+          type="button"
+          :disabled="!canClockIn || loadingToday"
+          @click="choosePhoto('clock_in')"
+        >
+          {{ actionPending === "clock_in" ? "Menyimpan..." : "Clock In" }}
+        </button>
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="!canClockOut || loadingToday"
+          @click="choosePhoto('clock_out')"
+        >
+          {{ actionPending === "clock_out" ? "Menyimpan..." : "Clock Out" }}
+        </button>
+        <button class="attendance-refresh" type="button" :disabled="loadingRecords" @click="reloadAttendance">
+          {{ loadingRecords ? "Memuat..." : "Muat ulang" }}
+        </button>
+      </div>
+      <p class="attendance-camera-note">Setiap Clock In dan Clock Out harus memakai foto yang diambil langsung dari kamera. Pemilihan foto dari file atau galeri tidak tersedia.</p>
+      <p v-if="openRecord" class="attendance-open-time">
+        Clock In aktif: {{ formatTimestamp(openRecord.clock_in_at) }}
+      </p>
+      <p v-if="statusMessage" class="attendance-success" role="status">{{ statusMessage }}</p>
+      <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
+    </section>
+
+    <section class="card attendance-history-card">
+      <div class="attendance-history-heading">
+        <div>
+          <h2>{{ isAdmin ? "Absensi karyawan" : "Riwayat absensi saya" }}</h2>
+          <p class="muted">
+            {{ isAdmin ? "Admin dapat melihat waktu dan foto absensi seluruh karyawan." : "Foto detail hanya dapat dilihat oleh kamu dan Admin." }}
+          </p>
+        </div>
+        <form class="attendance-date-filter" @submit.prevent="loadRecords">
+          <label>
+            Dari tanggal
+            <input v-model="startDate" type="date" required />
+          </label>
+          <label>
+            Sampai tanggal
+            <input v-model="endDate" type="date" required />
+          </label>
+          <button class="secondary-button" type="submit" :disabled="loadingRecords">
+            {{ loadingRecords ? "Memuat..." : "Tampilkan" }}
+          </button>
+        </form>
+      </div>
+
+      <p v-if="recordsError" class="attendance-error" role="alert">{{ recordsError }}</p>
+      <p v-else-if="loadingRecords" class="muted">Memuat riwayat absensi...</p>
+      <div v-else class="attendance-table-wrap">
+        <table class="attendance-table">
+          <thead>
+            <tr>
+              <th v-if="isAdmin">Karyawan</th>
+              <th>Tanggal</th>
+              <th>Clock In</th>
+              <th>Clock Out</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="record in records" :key="record.id">
+              <td v-if="isAdmin">{{ record.employee_name }}</td>
+              <td>{{ formatDate(record.attendance_date) }}</td>
+              <td>{{ formatTimestamp(record.clock_in_at) }}</td>
+              <td>{{ record.clock_out_at ? formatTimestamp(record.clock_out_at) : "Belum Clock Out" }}</td>
+              <td>
+                <button class="attendance-detail-button" type="button" @click="openDetails(record)">
+                  Lihat foto
+                </button>
+              </td>
+            </tr>
+            <tr v-if="!records.length">
+              <td :colspan="isAdmin ? 5 : 4" class="attendance-empty">
+                Tidak ada data absensi pada rentang tanggal ini.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <Teleport to="body">
+      <div v-if="cameraOpen" class="attendance-modal-backdrop" @click.self="closeCamera">
+        <section class="attendance-modal attendance-camera-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-camera-title">
+          <header class="attendance-modal-heading">
+            <div>
+              <h2 id="attendance-camera-title">{{ photoAction === "clock_in" ? "Foto Clock In" : "Foto Clock Out" }}</h2>
+              <p>Izinkan kamera, lalu ambil foto langsung untuk mencatat absensi.</p>
+            </div>
+            <button type="button" class="attendance-modal-close" aria-label="Tutup kamera" @click="closeCamera">×</button>
+          </header>
+          <p v-if="cameraStarting" class="muted">Meminta izin dan menyalakan kamera...</p>
+          <video
+            ref="cameraVideo"
+            class="attendance-camera-preview"
+            autoplay
+            playsinline
+            muted
+            aria-label="Pratinjau kamera absensi"
+          ></video>
+          <div class="attendance-camera-actions">
+            <button class="attendance-refresh" type="button" @click="closeCamera">Batal</button>
+            <button
+              class="primary-button"
+              type="button"
+              :disabled="cameraStarting || !cameraReady || actionPending"
+              @click="captureAttendancePhoto"
+            >
+              Ambil foto &amp; {{ photoAction === "clock_in" ? "Clock In" : "Clock Out" }}
+            </button>
+          </div>
+        </section>
+      </div>
+      <div v-if="selectedRecord" class="attendance-modal-backdrop" @click.self="closeDetails">
+        <section class="attendance-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-detail-title">
+          <header class="attendance-modal-heading">
+            <div>
+              <h2 id="attendance-detail-title">Detail absensi</h2>
+              <p>{{ formatDate(selectedRecord.attendance_date) }}<span v-if="isAdmin"> · {{ selectedRecord.employee_name }}</span></p>
+            </div>
+            <button type="button" class="attendance-modal-close" aria-label="Tutup detail" @click="closeDetails">×</button>
+          </header>
+          <p v-if="detailLoading" class="muted">Memuat foto dengan akses terbatas...</p>
+          <p v-else-if="detailError" class="attendance-error" role="alert">{{ detailError }}</p>
+          <div v-else class="attendance-photo-grid">
+            <article v-for="photo in detailPhotos" :key="photo.label" class="attendance-photo-card">
+              <h3>{{ photo.label }}</h3>
+              <img :src="photo.url" :alt="`Foto ${photo.label} ${selectedRecord.employee_name}`" />
+              <p>{{ photo.label === "Clock In" ? formatTimestamp(selectedRecord.clock_in_at) : formatTimestamp(selectedRecord.clock_out_at) }}</p>
+            </article>
+          </div>
+        </section>
+      </div>
+    </Teleport>
+  </section>
+</template>
+
+<style scoped>
+.attendance-page { display: grid; gap: 14px; }
+.attendance-clock-card { display: grid; gap: 14px; }
+.attendance-clock-status { display: grid; gap: 5px; }
+.attendance-clock-status > span, .attendance-date-filter label { color: #53656c; font-size: 12px; font-weight: 700; }
+.attendance-clock-status strong { font-size: 20px; }
+.attendance-clock-status small { color: #9c3d35; }
+.attendance-present { color: #16803c; }
+.attendance-absent, .attendance-error { color: #bd3434; }
+.attendance-success { margin: 0; color: #16803c; font-weight: 700; }
+.attendance-pending-note { margin: 0; padding: 10px 12px; border-radius: 9px; background: #fff5e8; color: #88510b; font-size: 13px; }
+.attendance-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.attendance-actions button { min-width: 120px; }
+.attendance-actions button:disabled { cursor: not-allowed; opacity: .55; }
+.attendance-refresh, .attendance-detail-button { min-height: 38px; padding: 8px 12px; border: 1px solid #dfe7e6; border-radius: 10px; background: #fff; color: #53656c; font: inherit; font-weight: 700; cursor: pointer; }
+.attendance-refresh:disabled { cursor: wait; opacity: .65; }
+.attendance-camera-note, .attendance-open-time { margin: 0; color: #6b7b82; font-size: 12px; }
+.attendance-history-card { display: grid; gap: 14px; }
+.attendance-history-heading { display: grid; gap: 12px; }
+.attendance-history-heading h2 { margin: 0; font-size: 18px; }
+.attendance-history-heading p { margin: 5px 0 0; }
+.attendance-date-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
+.attendance-date-filter label { display: grid; gap: 6px; }
+.attendance-date-filter input { min-height: 40px; padding: 8px 10px; border: 1px solid #dfe7e6; border-radius: 9px; background: #fff; color: #172a33; font: inherit; }
+.attendance-table-wrap { overflow-x: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
+.attendance-table { width: 100%; min-width: 640px; border-collapse: collapse; }
+.attendance-table th, .attendance-table td { padding: 11px 12px; border-bottom: 1px solid #edf1f0; text-align: left; vertical-align: middle; }
+.attendance-table th { background: #f7faf9; color: #53656c; font-size: 12px; }
+.attendance-table td { color: #33464d; font-size: 13px; }
+.attendance-table tbody tr:last-child td { border-bottom: 0; }
+.attendance-detail-button { min-height: 34px; padding: 6px 10px; color: #155a4b; }
+.attendance-detail-button:hover, .attendance-refresh:hover:not(:disabled) { background: #e8f4f0; color: #145d4d; }
+.attendance-empty { color: #6b7b82 !important; text-align: center !important; }
+.attendance-modal-backdrop { position: fixed; z-index: 1100; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: rgb(18 38 41 / 52%); }
+.attendance-modal { width: min(100%, 760px); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 18px; border-radius: 14px; background: #fff; box-shadow: 0 18px 54px rgb(0 0 0 / 22%); }
+.attendance-modal-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.attendance-modal-heading h2 { margin: 0; font-size: 18px; }
+.attendance-modal-heading p { margin: 5px 0 0; color: #6b7b82; font-size: 13px; }
+.attendance-modal-close { width: 34px; height: 34px; border: 0; border-radius: 50%; background: #f1f5f4; color: #53656c; font-size: 23px; cursor: pointer; }
+.attendance-camera-modal { display: grid; gap: 12px; }
+.attendance-camera-preview { width: 100%; max-height: 60dvh; border-radius: 10px; background: #152729; object-fit: cover; }
+.attendance-camera-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.attendance-camera-actions button { min-height: 40px; }
+.attendance-camera-actions button:disabled { cursor: not-allowed; opacity: .55; }
+.attendance-photo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.attendance-photo-card { display: grid; align-content: start; gap: 8px; padding: 12px; border: 1px solid #e1e9e9; border-radius: 10px; }
+.attendance-photo-card h3 { margin: 0; font-size: 14px; }
+.attendance-photo-card img { width: 100%; max-height: 55dvh; border-radius: 8px; object-fit: contain; background: #f5f8f7; }
+.attendance-photo-card p { margin: 0; color: #6b7b82; font-size: 12px; }
+@media (max-width: 600px) {
+  .attendance-history-heading { align-items: stretch; }
+  .attendance-date-filter label { flex: 1 1 140px; }
+  .attendance-date-filter button { flex: 1 1 100%; }
+  .attendance-actions button { flex: 1 1 120px; }
+}
+</style>

@@ -28,6 +28,25 @@ create table if not exists public.work_schedules (
   constraint work_schedules_date_range_check check (week_end >= week_start)
 );
 
+create table if not exists public.attendance_records (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  employee_name text not null,
+  attendance_date date not null,
+  clock_in_at timestamptz not null default now(),
+  clock_in_photo_path text not null,
+  clock_out_at timestamptz,
+  clock_out_photo_path text,
+  created_at timestamptz not null default now(),
+  constraint attendance_records_user_date_key unique (user_id, attendance_date),
+  constraint attendance_records_clock_out_pair_check
+    check ((clock_out_at is null) = (clock_out_photo_path is null)),
+  constraint attendance_records_clock_out_after_in_check
+    check (clock_out_at is null or clock_out_at >= clock_in_at)
+);
+create index if not exists attendance_records_date_time_idx
+  on public.attendance_records(attendance_date desc, clock_in_at desc);
+
 create table if not exists public.inventory_daily_movements (
   operational_date date not null,
   area text not null check (area in ('waiter', 'kitchen', 'barista')),
@@ -428,6 +447,9 @@ $$;
 
 alter table public.inventory_sessions enable row level security;
 alter table public.work_schedules enable row level security;
+alter table public.attendance_records enable row level security;
+revoke insert, update, delete on public.attendance_records from anon, authenticated;
+grant select on public.attendance_records to authenticated;
 alter table public.inventory_daily_movements enable row level security;
 grant select, insert, update, delete on public.inventory_daily_movements to authenticated;
 alter table public.inventory_area_columns enable row level security;
@@ -438,6 +460,17 @@ alter table public.inventory_catalog_source_state enable row level security;
 grant select, insert, update on public.inventory_catalog_source_state to authenticated;
 alter table public.barista_recipes_shared enable row level security;
 grant select, insert, update on public.barista_recipes_shared to authenticated;
+
+drop policy if exists "users and admin can read attendance records" on public.attendance_records;
+create policy "users and admin can read attendance records"
+on public.attendance_records for select
+to authenticated using (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
+  and (
+    user_id = auth.uid()
+    or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  )
+);
 
 -- Role admin harus diset pada app_metadata melalui jalur tepercaya
 -- (Supabase Admin API/server), bukan user_metadata yang dapat diubah user.
@@ -1468,6 +1501,60 @@ using (
   and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
     = 'admin'
   and name ~ '^barista/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
+);
+
+insert into storage.buckets (
+  id, name, public, file_size_limit, allowed_mime_types
+) values (
+  'attendance-photos',
+  'attendance-photos',
+  false,
+  5242880,
+  array['image/jpeg', 'image/png', 'image/webp']
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "attendance users can read own photos and admin all" on storage.objects;
+create policy "attendance users can read own photos and admin all"
+on storage.objects for select to authenticated
+using (
+  bucket_id = 'attendance-photos'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
+  and (
+    (storage.foldername(name))[1] = auth.uid()::text
+    or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  )
+);
+
+drop policy if exists "attendance users can upload own photos" on storage.objects;
+create policy "attendance users can upload own photos"
+on storage.objects for insert to authenticated
+with check (
+  bucket_id = 'attendance-photos'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
+  and (storage.foldername(name))[1] = auth.uid()::text
+  and name ~ (
+    '^' || auth.uid()::text ||
+    '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-clock-(in|out)[.](jpg|png|webp)$'
+  )
+);
+
+drop policy if exists "attendance users can delete unlinked own photos" on storage.objects;
+create policy "attendance users can delete unlinked own photos"
+on storage.objects for delete to authenticated
+using (
+  bucket_id = 'attendance-photos'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
+  and (storage.foldername(name))[1] = auth.uid()::text
+  and not exists (
+    select 1
+    from public.attendance_records
+    where clock_in_photo_path = name
+      or clock_out_photo_path = name
+  )
 );
 
 drop policy if exists "Kasir and admin can read POS orders" on public.orders;
@@ -3274,3 +3361,127 @@ $$;
 alter function public.delete_kasir_order(bigint) owner to postgres;
 revoke all on function public.delete_kasir_order(bigint) from public, anon;
 grant execute on function public.delete_kasir_order(bigint) to authenticated;
+
+create or replace function public.attendance_clock_in(p_photo_path text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  attendance_day date := (now() at time zone 'Asia/Jakarta')::date;
+  actor_name text;
+  attendance_id uuid;
+begin
+  if actor_id is null then
+    raise exception 'Login diperlukan untuk Clock In.';
+  end if;
+  if actor_role = 'kasir' then
+    raise exception 'Role Kasir tidak menggunakan fitur absensi ini.';
+  end if;
+  if p_photo_path is null or p_photo_path !~
+    ('^' || actor_id::text ||
+     '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-clock-in[.](jpg|png|webp)$') then
+    raise exception 'Path foto Clock In tidak valid.';
+  end if;
+  if not exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'attendance-photos'
+      and name = p_photo_path
+  ) then
+    raise exception 'Foto Clock In belum berhasil diunggah.';
+  end if;
+  if exists (
+    select 1 from public.attendance_records
+    where user_id = actor_id and clock_out_at is null
+  ) then
+    raise exception 'Selesaikan Clock Out sebelumnya terlebih dahulu.';
+  end if;
+
+  select coalesce(
+    nullif(trim(raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(raw_user_meta_data ->> 'name'), ''),
+    nullif(split_part(email, '@', 1), ''),
+    'Pengguna'
+  )
+  into actor_name
+  from auth.users
+  where id = actor_id;
+
+  insert into public.attendance_records (
+    user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path
+  ) values (
+    actor_id, coalesce(actor_name, 'Pengguna'), attendance_day, now(), p_photo_path
+  )
+  returning id into attendance_id;
+
+  return attendance_id;
+exception
+  when unique_violation then
+    raise exception 'Kamu sudah Clock In untuk tanggal WIB ini.';
+end;
+$$;
+
+alter function public.attendance_clock_in(text) owner to postgres;
+revoke all on function public.attendance_clock_in(text) from public, anon;
+grant execute on function public.attendance_clock_in(text) to authenticated;
+
+create or replace function public.attendance_clock_out(p_photo_path text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  attendance_id uuid;
+begin
+  if actor_id is null then
+    raise exception 'Login diperlukan untuk Clock Out.';
+  end if;
+  if actor_role = 'kasir' then
+    raise exception 'Role Kasir tidak menggunakan fitur absensi ini.';
+  end if;
+  if p_photo_path is null or p_photo_path !~
+    ('^' || actor_id::text ||
+     '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-clock-out[.](jpg|png|webp)$') then
+    raise exception 'Path foto Clock Out tidak valid.';
+  end if;
+  if not exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'attendance-photos'
+      and name = p_photo_path
+  ) then
+    raise exception 'Foto Clock Out belum berhasil diunggah.';
+  end if;
+
+  select id into attendance_id
+  from public.attendance_records
+  where user_id = actor_id and clock_out_at is null
+  order by clock_in_at desc
+  limit 1
+  for update;
+  if attendance_id is null then
+    raise exception 'Tidak ada Clock In yang menunggu Clock Out.';
+  end if;
+
+  update public.attendance_records
+  set clock_out_at = now(),
+      clock_out_photo_path = p_photo_path
+  where id = attendance_id and clock_out_at is null;
+  if not found then
+    raise exception 'Clock Out sudah dicatat.';
+  end if;
+
+  return attendance_id;
+end;
+$$;
+
+alter function public.attendance_clock_out(text) owner to postgres;
+revoke all on function public.attendance_clock_out(text) from public, anon;
+grant execute on function public.attendance_clock_out(text) to authenticated;
