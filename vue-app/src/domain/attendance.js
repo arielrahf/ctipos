@@ -21,3 +21,9 @@ export function formatAttendanceTime(value) {
     minute: "2-digit"
   }).format(date);
 }
+
+export function getAttendanceStatus(todayRecord, openRecord) {
+  if (todayRecord) return "present";
+  if (openRecord) return "pending";
+  return "absent";
+}

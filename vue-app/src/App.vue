@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref } from "vue";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
+import { getAttendanceStatus } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
 import { getLoginSessionTimeRemaining } from "./domain/loginSession.js";
 import { watchForToast } from "./domain/toast.js";
@@ -365,14 +366,25 @@ async function loadDashboardAttendance() {
   dashboardAttendanceError.value = "";
   try {
     if (!supabase || !user.value?.id) throw new Error("Sesi akun tidak tersedia.");
-    const { data, error } = await supabase
-      .from("attendance_records")
-      .select("id")
-      .eq("user_id", user.value.id)
-      .eq("attendance_date", todayJakarta())
-      .maybeSingle();
-    if (error) throw error;
-    dashboardAttendanceStatus.value = data ? "present" : "absent";
+    const [todayResult, openResult] = await Promise.all([
+      supabase
+        .from("attendance_records")
+        .select("id")
+        .eq("user_id", user.value.id)
+        .eq("attendance_date", todayJakarta())
+        .maybeSingle(),
+      supabase
+        .from("attendance_records")
+        .select("id")
+        .eq("user_id", user.value.id)
+        .is("clock_out_at", null)
+        .order("clock_in_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    ]);
+    if (todayResult.error) throw todayResult.error;
+    if (openResult.error) throw openResult.error;
+    dashboardAttendanceStatus.value = getAttendanceStatus(todayResult.data, openResult.data);
   } catch (error) {
     console.error("Gagal memuat status absensi dashboard:", error);
     dashboardAttendanceStatus.value = "error";
@@ -1482,6 +1494,9 @@ onUnmounted(() => {
               <strong v-else-if="dashboardAttendanceStatus === 'present'" class="attendance-present">
                 Kamu sudah absen!
               </strong>
+              <strong v-else-if="dashboardAttendanceStatus === 'pending'" class="attendance-pending-status">
+                Clock Out tertunda
+              </strong>
               <strong v-else-if="dashboardAttendanceStatus === 'absent'" class="attendance-absent">
                 Kamu belum absen!
               </strong>
@@ -1490,6 +1505,9 @@ onUnmounted(() => {
               </strong>
               <small v-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error">
                 {{ dashboardAttendanceError }}
+              </small>
+              <small v-if="dashboardAttendanceStatus === 'pending'" class="attendance-pending-status">
+                Selesaikan Clock Out sebelumnya di halaman Absensi.
               </small>
             </section>
             <section class="card dashboard-stat">

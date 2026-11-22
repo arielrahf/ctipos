@@ -254,6 +254,7 @@ input:focus-visible, button:focus-visible {
 .dashboard-attendance-stat strong { font-size: 16px; }
 .attendance-present { color: #16803c; }
 .attendance-absent { color: #bd3434; }
+.attendance-pending-status { color: #9a6b22 !important; }
 .attendance-status-error { color: #9a6b22 !important; }
 .dashboard-activity { margin-top: 12px; }
 .dashboard-sales { margin: 14px 0 18px; }

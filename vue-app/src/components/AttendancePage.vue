@@ -28,6 +28,8 @@ const cameraOpen = ref(false);
 const cameraStarting = ref(false);
 const cameraReady = ref(false);
 const cameraVideo = ref(null);
+const capturedPhoto = ref(null);
+const capturedPhotoUrl = ref("");
 const errorMessage = ref("");
 const recordsError = ref("");
 const todayError = ref("");
@@ -163,6 +165,13 @@ function closeCamera() {
     cameraVideo.value.pause();
     cameraVideo.value.srcObject = null;
   }
+  clearCapturedPhoto();
+}
+
+function clearCapturedPhoto() {
+  if (capturedPhotoUrl.value) URL.revokeObjectURL(capturedPhotoUrl.value);
+  capturedPhotoUrl.value = "";
+  capturedPhoto.value = null;
 }
 
 function cameraPermissionError(error) {
@@ -242,23 +251,24 @@ async function captureAttendancePhoto() {
     return;
   }
 
-  closeCamera();
-  await saveAttendancePhoto(photoBlob, action);
+  clearCapturedPhoto();
+  capturedPhoto.value = photoBlob;
+  capturedPhotoUrl.value = URL.createObjectURL(photoBlob);
 }
 
 async function saveAttendancePhoto(photoBlob, action) {
   const actionLabel = action === "clock_in" ? "Clock In" : "Clock Out";
   if (photoBlob.size > MAX_PHOTO_SIZE) {
     errorMessage.value = "Ukuran foto maksimal 5 MB.";
-    return;
+    return false;
   }
   if (action === "clock_in" && !canClockIn.value) {
     errorMessage.value = "Clock In sudah tercatat atau ada Clock Out yang belum diselesaikan.";
-    return;
+    return false;
   }
   if (action === "clock_out" && !canClockOut.value) {
     errorMessage.value = "Belum ada Clock In yang menunggu Clock Out.";
-    return;
+    return false;
   }
 
   actionPending.value = action;
@@ -293,12 +303,20 @@ async function saveAttendancePhoto(photoBlob, action) {
     statusMessage.value = `${actionLabel} berhasil dicatat.`;
     await reloadAttendance();
     emit("attendance-updated");
+    return true;
   } catch (error) {
     console.error(`${actionLabel} gagal:`, error);
     errorMessage.value = `${actionLabel} gagal dicatat: ${error.message}`;
+    return false;
   } finally {
     actionPending.value = "";
   }
+}
+
+async function submitCapturedPhoto() {
+  if (!capturedPhoto.value || !photoAction.value) return;
+  const saved = await saveAttendancePhoto(capturedPhoto.value, photoAction.value);
+  if (saved) closeCamera();
 }
 
 async function openDetails(record) {
@@ -363,8 +381,8 @@ onUnmounted(closeCamera);
         <small v-if="todayError">{{ todayError }}</small>
       </div>
 
-      <p v-if="openRecord && openRecord.attendance_date !== today" class="attendance-pending-note">
-        Clock Out tanggal {{ formatDate(openRecord.attendance_date) }} masih belum dicatat.
+      <p v-if="openRecord" class="attendance-pending-note">
+        Clock In tanggal {{ formatDate(openRecord.attendance_date) }} masih belum di-Clock Out.
         Selesaikan Clock Out sebelum memulai absensi hari ini.
       </p>
 
@@ -461,28 +479,43 @@ onUnmounted(closeCamera);
           <header class="attendance-modal-heading">
             <div>
               <h2 id="attendance-camera-title">{{ photoAction === "clock_in" ? "Foto Clock In" : "Foto Clock Out" }}</h2>
-              <p>Izinkan kamera, lalu ambil foto langsung untuk mencatat absensi.</p>
+              <p>Ambil foto, periksa hasilnya, lalu kirim absensi. Kamu bisa mengambil ulang foto.</p>
             </div>
-            <button type="button" class="attendance-modal-close" aria-label="Tutup kamera" @click="closeCamera">×</button>
           </header>
           <p v-if="cameraStarting" class="muted">Meminta izin dan menyalakan kamera...</p>
           <video
             ref="cameraVideo"
             class="attendance-camera-preview"
+            v-show="!capturedPhotoUrl"
             autoplay
             playsinline
             muted
             aria-label="Pratinjau kamera absensi"
           ></video>
+          <img
+            v-if="capturedPhotoUrl"
+            class="attendance-camera-preview attendance-camera-captured"
+            :src="capturedPhotoUrl"
+            alt="Foto absensi yang akan dikirim"
+          />
+          <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
           <div class="attendance-camera-actions">
-            <button class="attendance-refresh" type="button" @click="closeCamera">Batal</button>
             <button
-              class="primary-button"
+              class="secondary-button"
               type="button"
               :disabled="cameraStarting || !cameraReady || actionPending"
               @click="captureAttendancePhoto"
             >
-              Ambil foto &amp; {{ photoAction === "clock_in" ? "Clock In" : "Clock Out" }}
+              {{ capturedPhoto ? "Ambil ulang" : "Ambil foto" }}
+            </button>
+            <button class="attendance-refresh" type="button" @click="closeCamera">Batal</button>
+            <button
+              class="primary-button"
+              type="button"
+              :disabled="!capturedPhoto || cameraStarting || actionPending"
+              @click="submitCapturedPhoto"
+            >
+              {{ actionPending ? "Menyimpan..." : photoAction === "clock_in" ? "Clock In" : "Clock Out" }}
             </button>
           </div>
         </section>
@@ -552,6 +585,7 @@ onUnmounted(closeCamera);
 .attendance-modal-close { width: 34px; height: 34px; border: 0; border-radius: 50%; background: #f1f5f4; color: #53656c; font-size: 23px; cursor: pointer; }
 .attendance-camera-modal { display: grid; gap: 12px; }
 .attendance-camera-preview { width: 100%; max-height: 60dvh; border-radius: 10px; background: #152729; object-fit: cover; }
+.attendance-camera-captured { object-fit: contain; }
 .attendance-camera-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .attendance-camera-actions button { min-height: 40px; }
 .attendance-camera-actions button:disabled { cursor: not-allowed; opacity: .55; }
