@@ -1,7 +1,11 @@
 <script setup>
 import { computed } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
-import { formatReceiptDate, formatReceiptTime } from "../domain/thermalReceipt.js";
+import {
+  CUSTOMER_RECEIPT_ADDRESS,
+  formatReceiptDate,
+  formatReceiptTime
+} from "../domain/thermalReceipt.js";
 
 const props = defineProps({
   receipt: { type: Object, required: true },
@@ -57,6 +61,7 @@ function formatRupiah(value) {
         <header class="kasir-payment-receipt-header">
           <img class="kasir-payment-receipt-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
           <strong>KoPinisi Coffee &amp; Eatery</strong>
+          <span class="kasir-payment-receipt-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
           <span>+62 815-1842-000</span>
           <span>NOTA PEMBAYARAN</span>
           <b v-if="receipt.displayOrderNumber != null || receipt.orderId">
@@ -268,6 +273,7 @@ function formatRupiah(value) {
 .kasir-payment-receipt-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; }
 .kasir-payment-receipt-header strong { font-size: 15px; letter-spacing: 0.08em; }
 .kasir-payment-receipt-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
+.kasir-payment-receipt-header .kasir-payment-receipt-address { max-width: 100%; font-size: 9px; letter-spacing: normal; line-height: 1.35; }
 .kasir-payment-receipt-header time { color: #64746d; font-size: 10px; }
 
 .kasir-payment-customer {

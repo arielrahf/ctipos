@@ -1,4 +1,5 @@
 const PAPER_COLUMNS = 32;
+export const CUSTOMER_RECEIPT_ADDRESS = "Jl. Bonjotan 2, Sardonoharjo, Ngaglik, Kab. Sleman";
 
 function wrapText(value) {
   const words = String(value ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
@@ -35,6 +36,13 @@ function centerText(value) {
   if (text.length >= PAPER_COLUMNS) return text;
   const leftPadding = Math.floor((PAPER_COLUMNS - text.length) / 2);
   return `${" ".repeat(leftPadding)}${text}`;
+}
+
+function chargeLabel(charge) {
+  const title = charge?.charge_title || charge?.title || "Biaya";
+  if (charge?.percentage == null || charge.percentage === "") return title;
+  const percentage = Number(charge.percentage);
+  return Number.isFinite(percentage) ? `${title} (${Math.trunc(percentage)}%)` : title;
 }
 
 function formatCurrency(value) {
@@ -137,6 +145,7 @@ export function formatCustomerReceipt(order) {
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
   const lines = [
     centerText("KoPinisi Coffee & Eatery"),
+    ...wrapText(CUSTOMER_RECEIPT_ADDRESS).map(centerText),
     centerText("+62 815-1842-000"),
     centerText("NOTA PEMBAYARAN"),
     ...wrapText(`Nomor Pesanan: #${orderNumber}`),
@@ -162,7 +171,7 @@ export function formatCustomerReceipt(order) {
   addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0));
   if (charges.length) {
     for (const charge of charges) {
-      addAmount(lines, charge.charge_title || charge.title || "Biaya", charge.amount);
+      addAmount(lines, chargeLabel(charge), charge.amount);
     }
   } else {
     if (Number(order.tax)) addAmount(lines, "Tax", order.tax);
@@ -392,6 +401,7 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
 
   builder.raster(logoRaster);
   builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
+  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS), { align: 1, font: 1 });
   builder.line("+62 815-1842-000", { align: 1, font: 1 });
   builder.line("NOTA PEMBAYARAN", { align: 1, font: 1 });
   builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
@@ -413,7 +423,7 @@ export function formatCustomerReceiptEscPos(order, logoRaster) {
   ));
   if (charges.length) {
     for (const charge of charges) {
-      builder.pair(charge.charge_title || charge.title || "Biaya", formatPreviewCurrency(charge.amount));
+      builder.pair(chargeLabel(charge), formatPreviewCurrency(charge.amount));
     }
   } else {
     if (Number(order.tax)) builder.pair("Tax", formatPreviewCurrency(order.tax));

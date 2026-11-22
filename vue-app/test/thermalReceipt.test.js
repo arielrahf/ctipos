@@ -94,6 +94,31 @@ test("crew ticket prints order notes without customer receipt prices", () => {
   assert.doesNotMatch(ticket, /Rp18\.000/);
 });
 
+test("customer receipt includes centered address and charge percentages", () => {
+  const order = {
+    displayOrderNumber: 9,
+    customerName: "Dina",
+    orderType: "Dine In",
+    createdAt: "2026-11-22T04:30:00.000Z",
+    paymentMethodTitle: "Tunai",
+    subtotal: 10000,
+    total: 11000,
+    cashReceived: 12000,
+    changeDue: 1000,
+    charges: [{ title: "PPN", percentage: 10, amount: 1000 }],
+    items: [{ name: "Americano", quantity: 1, price: 10000, subtotal: 10000 }]
+  };
+  const textReceipt = formatCustomerReceipt(order);
+  const thermalReceipt = printableText(formatCustomerReceiptEscPos(order));
+
+  assert.match(textReceipt, /Jl\. Bonjotan 2, Sardonoharjo/);
+  assert.match(textReceipt, /Ngaglik, Kab\. Sleman/);
+  assert.match(textReceipt, /PPN \(10%\): Rp1\.000/);
+  assert.match(thermalReceipt, /Jl\. Bonjotan 2, Sardonoharjo/);
+  assert.match(thermalReceipt, /Ngaglik, Kab\. Sleman/);
+  assert.match(thermalReceipt, /PPN \(10%\)/);
+});
+
 test("customer ESC/POS receipt includes a raster logo and styled payment hierarchy", () => {
   const receipt = formatCustomerReceiptEscPos({
     displayOrderNumber: 7,

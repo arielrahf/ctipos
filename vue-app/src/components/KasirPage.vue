@@ -14,6 +14,7 @@ import {
   getNextShiftOrderNumber
 } from "../domain/shiftOrderNumber.js";
 import {
+  CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
   formatCustomerReceiptEscPos,
   formatReceiptDate,
@@ -2395,6 +2396,7 @@ watch(selectedShiftId, () => {
           <header v-if="printerPreviewType === 'customer'" class="kasir-printer-preview-header">
             <img class="kasir-printer-preview-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
             <strong>KoPinisi Coffee &amp; Eatery</strong>
+            <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
             <span>+62 815-1842-000</span>
             <span>NOTA PEMBAYARAN</span>
             <b>Nomor Pesanan: #{{ printerPreviewOrder.displayOrderNumber }}</b>
@@ -2892,6 +2894,7 @@ watch(selectedShiftId, () => {
 .kasir-printer-preview-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; }
 .kasir-printer-preview-header strong { font-size: 15px; letter-spacing: 0.08em; }
 .kasir-printer-preview-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
+.kasir-printer-preview-header .kasir-printer-preview-address { max-width: 100%; font-size: 9px; letter-spacing: normal; line-height: 1.35; }
 .kasir-printer-preview-header b { font-size: 11px; }
 .kasir-printer-preview-meta { display: grid; gap: 7px; margin: 0; padding: 11px 0; border-bottom: 1px dashed #b8c5bd; }
 .kasir-printer-preview-meta div, .kasir-printer-preview-totals > div { display: flex; justify-content: space-between; gap: 10px; }

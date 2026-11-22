@@ -1,7 +1,11 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
-import { formatReceiptDate, formatReceiptTime } from "../domain/thermalReceipt.js";
+import {
+  CUSTOMER_RECEIPT_ADDRESS,
+  formatReceiptDate,
+  formatReceiptTime
+} from "../domain/thermalReceipt.js";
 
 const props = defineProps({
   order: { type: Object, default: null },
@@ -138,6 +142,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
           <div class="receipt-print-brand">
             <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
             <strong>KoPinisi Coffee &amp; Eatery</strong>
+            <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
             <span>NOTA PEMBAYARAN</span>
             <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
           </div>
@@ -305,6 +310,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 .receipt-print-brand img { width: min(100%, 38mm); max-height: 18mm; object-fit: contain; }
 .receipt-print-brand strong { font-size: 0.9rem; }
 .receipt-print-brand span { color: #64746d; font-size: 0.7rem; letter-spacing: 0.1em; }
+.receipt-print-brand .receipt-print-address { max-width: 100%; font-size: 0.65rem; letter-spacing: normal; line-height: 1.35; }
 .receipt-refund-note { flex: 1 1 100%; margin: 0; color: #64746d; font-size: 0.75rem; }
 
 .receipt-print,
