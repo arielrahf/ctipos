@@ -44,3 +44,25 @@ export async function printBluetoothText(address, text, copies = 1) {
   }
   return BluetoothPrinter.printText({ address, text, copies });
 }
+
+export async function printBluetoothBytes(address, bytes, copies = 1) {
+  assertAndroidPrinterSupport();
+  if (!address) throw new Error("Pilih printer Bluetooth terlebih dahulu.");
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new Error("Data nota untuk printer kosong.");
+  }
+  if (!Number.isInteger(copies) || copies < 1 || copies > 5) {
+    throw new Error("Jumlah cetak harus antara 1 sampai 5.");
+  }
+
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return BluetoothPrinter.printRaw({
+    address,
+    data: btoa(binary),
+    copies
+  });
+}

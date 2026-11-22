@@ -2,10 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   formatCrewTicket,
+  formatCrewTicketEscPos,
   formatCustomerReceipt,
+  formatCustomerReceiptEscPos,
   formatReceiptDate,
   formatReceiptTime
 } from "../src/domain/thermalReceipt.js";
+
+function printableText(bytes) {
+  return String.fromCharCode(...bytes.filter(byte => byte >= 0x20 && byte <= 0x7e));
+}
+
+function containsBytes(bytes, expected) {
+  return bytes.some((_, index) =>
+    expected.every((byte, offset) => bytes[index + offset] === byte)
+  );
+}
 
 test("receipt date and time use the requested Indonesian formats", () => {
   const timestamp = "2026-11-22T04:30:00.000Z";
@@ -57,4 +69,46 @@ test("crew ticket prints order notes without customer receipt prices", () => {
   assert.doesNotMatch(ticket, /ORDER UNTUK CREW/);
   assert.match(ticket, /1 x Kopi Susu\nCatatan: Less ice, no sugar\n\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
   assert.doesNotMatch(ticket, /Rp18\.000/);
+});
+
+test("customer ESC/POS receipt includes a raster logo and styled payment hierarchy", () => {
+  const receipt = formatCustomerReceiptEscPos({
+    displayOrderNumber: 7,
+    customerName: "Dina",
+    orderType: "Dine In",
+    createdAt: "2026-11-22T04:30:00.000Z",
+    paymentMethodTitle: "Tunai",
+    subtotal: 24000,
+    total: 24000,
+    cashReceived: 30000,
+    changeDue: 6000,
+    items: [{ name: "Kopi Susu Gula Aren", quantity: 2, subtotal: 24000 }]
+  }, { widthBytes: 1, height: 1, data: Uint8Array.of(0x80) });
+  const text = printableText(receipt);
+
+  assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0]));
+  assert.ok(containsBytes(receipt, [0x1b, 0x45, 1]));
+  assert.match(text, /NOTA PEMBAYARAN/);
+  assert.match(text, /Nomor Pesanan: #7/);
+  assert.match(text, /TOTAL/);
+  assert.match(text, /Rp24\.000/);
+});
+
+test("crew ESC/POS ticket keeps its order layout and does not print prices or a logo", () => {
+  const ticket = formatCrewTicketEscPos({
+    displayOrderNumber: 8,
+    createdAt: "2026-11-22T04:30:00.000Z",
+    customerName: "Rina",
+    orderType: "Take Away",
+    items: [{ name: "Kopi Susu", quantity: 1, price: 18000, notes: "Less ice" }]
+  });
+  const text = printableText(ticket);
+
+  assert.match(text, /Nomor Pesanan: #8/);
+  assert.match(text, /Pelanggan:\s+Rina/);
+  assert.match(text, /1 x Kopi Susu/);
+  assert.match(text, /Catatan: Less ice/);
+  assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
+  assert.doesNotMatch(text, /Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
+  assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
 });

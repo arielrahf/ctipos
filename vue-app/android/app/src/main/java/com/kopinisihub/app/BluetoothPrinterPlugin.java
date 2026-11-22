@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Base64;
 
 import androidx.core.content.ContextCompat;
 
@@ -49,6 +50,7 @@ public class BluetoothPrinterPlugin extends Plugin {
     private static final UUID SERIAL_PORT_PROFILE =
         UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final long DISCOVERY_TIMEOUT_MS = 20000L;
+    private static final int MAX_RECEIPT_BYTES = 1024 * 1024;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, BluetoothDevice> discoveredDevices = new LinkedHashMap<>();
     private BroadcastReceiver discoveryReceiver;
@@ -158,7 +160,44 @@ public class BluetoothPrinterPlugin extends Plugin {
             requestPermissionForAlias("bluetoothConnect", call, "printPermissionCallback");
             return;
         }
-        printOnWorker(call, address, text, copies);
+        printOnWorker(call, address, text.getBytes(StandardCharsets.UTF_8), copies);
+    }
+
+    @PluginMethod
+    public void printRaw(PluginCall call) {
+        String address = call.getString("address");
+        String data = call.getString("data");
+        Integer requestedCopies = call.getInt("copies");
+        int copies = requestedCopies == null ? 1 : requestedCopies;
+
+        if (address == null || address.trim().isEmpty()) {
+            call.reject("Alamat printer Bluetooth belum dipilih.");
+            return;
+        }
+        if (data == null || data.trim().isEmpty()) {
+            call.reject("Data nota untuk printer kosong.");
+            return;
+        }
+        if (copies < 1 || copies > 5) {
+            call.reject("Jumlah cetak harus antara 1 sampai 5.");
+            return;
+        }
+        byte[] receipt;
+        try {
+            receipt = Base64.decode(data, Base64.DEFAULT);
+        } catch (IllegalArgumentException error) {
+            call.reject("Data nota untuk printer tidak valid.", error);
+            return;
+        }
+        if (receipt.length == 0 || receipt.length > MAX_RECEIPT_BYTES) {
+            call.reject("Ukuran data nota tidak valid.");
+            return;
+        }
+        if (needsBluetoothPermission()) {
+            requestPermissionForAlias("bluetoothConnect", call, "printPermissionCallback");
+            return;
+        }
+        printOnWorker(call, address, receipt, copies);
     }
 
     @PermissionCallback
@@ -168,9 +207,29 @@ public class BluetoothPrinterPlugin extends Plugin {
             return;
         }
         String address = call.getString("address");
-        String text = call.getString("text");
         Integer requestedCopies = call.getInt("copies");
-        printOnWorker(call, address, text, requestedCopies == null ? 1 : requestedCopies);
+        byte[] receipt;
+        try {
+            String data = call.getString("data");
+            if (data != null) {
+                receipt = Base64.decode(data, Base64.DEFAULT);
+            } else {
+                String text = call.getString("text");
+                if (text == null) {
+                    call.reject("Isi nota kosong.");
+                    return;
+                }
+                receipt = text.getBytes(StandardCharsets.UTF_8);
+            }
+        } catch (IllegalArgumentException error) {
+            call.reject("Data nota untuk printer tidak valid.", error);
+            return;
+        }
+        if (receipt.length == 0 || receipt.length > MAX_RECEIPT_BYTES) {
+            call.reject("Ukuran data nota tidak valid.");
+            return;
+        }
+        printOnWorker(call, address, receipt, requestedCopies == null ? 1 : requestedCopies);
     }
 
     private boolean needsBluetoothPermission() {
@@ -398,7 +457,7 @@ public class BluetoothPrinterPlugin extends Plugin {
         }
     }
 
-    private void printOnWorker(PluginCall call, String address, String text, int copies) {
+    private void printOnWorker(PluginCall call, String address, byte[] receipt, int copies) {
         new Thread(() -> {
             BluetoothSocket socket = null;
             try {
@@ -411,7 +470,6 @@ public class BluetoothPrinterPlugin extends Plugin {
                 OutputStream output = socket.getOutputStream();
                 byte[] initialize = new byte[] { 0x1B, 0x40 };
                 byte[] feedPaper = new byte[] { 0x1B, 0x64, 0x03 };
-                byte[] receipt = text.getBytes(StandardCharsets.UTF_8);
                 for (int copy = 0; copy < copies; copy++) {
                     output.write(initialize);
                     output.write(receipt);

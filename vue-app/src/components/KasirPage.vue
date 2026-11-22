@@ -14,16 +14,17 @@ import {
   getNextShiftOrderNumber
 } from "../domain/shiftOrderNumber.js";
 import {
-  formatCrewTicket,
-  formatCustomerReceipt,
+  formatCrewTicketEscPos,
+  formatCustomerReceiptEscPos,
   formatReceiptDate,
-  formatReceiptTime
+  formatReceiptTime,
+  rasterizeReceiptLogo
 } from "../domain/thermalReceipt.js";
 import {
   pairBluetoothPrinter,
   listPairedPrinters,
   openBluetoothSettings,
-  printBluetoothText,
+  printBluetoothBytes,
   scanBluetoothPrinters,
   supportsBluetoothPrinting
 } from "../bluetoothPrinter.js";
@@ -710,8 +711,10 @@ async function printToBluetooth(type, order) {
   printerActionPending.value = type;
   errorMessage.value = "";
   try {
-    const text = isCrew ? formatCrewTicket(order) : formatCustomerReceipt(order);
-    await printBluetoothText(address, text, 1);
+    const receipt = isCrew
+      ? formatCrewTicketEscPos(order)
+      : formatCustomerReceiptEscPos(order, await rasterizeReceiptLogo(receiptLogoUrl));
+    await printBluetoothBytes(address, receipt, 1);
     statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke printer.`;
     return true;
   } catch (error) {
