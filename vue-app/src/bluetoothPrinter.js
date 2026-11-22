@@ -18,6 +18,18 @@ export async function listPairedPrinters() {
   return Array.isArray(result?.devices) ? result.devices : [];
 }
 
+export async function scanBluetoothPrinters() {
+  assertAndroidPrinterSupport();
+  const result = await BluetoothPrinter.scanForDevices();
+  return Array.isArray(result?.devices) ? result.devices : [];
+}
+
+export async function pairBluetoothPrinter(address) {
+  assertAndroidPrinterSupport();
+  if (!address) throw new Error("Pilih perangkat Bluetooth terlebih dahulu.");
+  return BluetoothPrinter.pairDevice({ address });
+}
+
 export async function openBluetoothSettings() {
   assertAndroidPrinterSupport();
   await BluetoothPrinter.openBluetoothSettings();

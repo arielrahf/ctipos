@@ -5,9 +5,14 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 
 import androidx.core.content.ContextCompat;
@@ -25,19 +30,30 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 @CapacitorPlugin(
     name = "BluetoothPrinter",
     permissions = {
-        @Permission(alias = "bluetoothConnect", strings = { Manifest.permission.BLUETOOTH_CONNECT })
+        @Permission(alias = "bluetoothConnect", strings = { Manifest.permission.BLUETOOTH_CONNECT }),
+        @Permission(alias = "bluetoothScan", strings = { Manifest.permission.BLUETOOTH_SCAN }),
+        @Permission(alias = "location", strings = { Manifest.permission.ACCESS_FINE_LOCATION })
     }
 )
 public class BluetoothPrinterPlugin extends Plugin {
     private static final UUID SERIAL_PORT_PROFILE =
         UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+    private static final long DISCOVERY_TIMEOUT_MS = 20000L;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Map<String, BluetoothDevice> discoveredDevices = new LinkedHashMap<>();
+    private BroadcastReceiver discoveryReceiver;
+    private PluginCall discoveryCall;
+    private Runnable discoveryTimeout;
 
     @PluginMethod
     public void listPairedDevices(PluginCall call) {
@@ -65,6 +81,58 @@ public class BluetoothPrinterPlugin extends Plugin {
         } catch (Exception error) {
             call.reject("Pengaturan Bluetooth tidak dapat dibuka.", error);
         }
+    }
+
+    @PluginMethod
+    public void scanForDevices(PluginCall call) {
+        if (needsScanPermissions()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                requestPermissionForAliases(
+                    new String[] { "bluetoothScan", "bluetoothConnect" },
+                    call,
+                    "scanPermissionCallback"
+                );
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                requestPermissionForAlias("location", call, "scanPermissionCallback");
+            } else {
+                startDeviceDiscovery(call);
+            }
+            return;
+        }
+        startDeviceDiscovery(call);
+    }
+
+    @PermissionCallback
+    private void scanPermissionCallback(PluginCall call) {
+        if (needsScanPermissions()) {
+            call.reject("Izin Bluetooth diperlukan untuk mencari printer di sekitar.");
+            return;
+        }
+        startDeviceDiscovery(call);
+    }
+
+    @PluginMethod
+    public void pairDevice(PluginCall call) {
+        String address = call.getString("address");
+        if (address == null || address.trim().isEmpty()) {
+            call.reject("Pilih perangkat Bluetooth terlebih dahulu.");
+            return;
+        }
+        if (needsBluetoothPermission()) {
+            requestPermissionForAlias("bluetoothConnect", call, "pairPermissionCallback");
+            return;
+        }
+        createBond(call, address);
+    }
+
+    @PermissionCallback
+    private void pairPermissionCallback(PluginCall call) {
+        String address = call.getString("address");
+        if (needsBluetoothPermission()) {
+            call.reject("Izin Bluetooth diperlukan untuk memasangkan printer.");
+            return;
+        }
+        createBond(call, address);
     }
 
     @PluginMethod
@@ -111,6 +179,17 @@ public class BluetoothPrinterPlugin extends Plugin {
                 PackageManager.PERMISSION_GRANTED;
     }
 
+    private boolean needsScanPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.BLUETOOTH_SCAN) !=
+                    PackageManager.PERMISSION_GRANTED ||
+                needsBluetoothPermission();
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION) !=
+                PackageManager.PERMISSION_GRANTED;
+    }
+
     private BluetoothAdapter getBluetoothAdapter() {
         BluetoothManager manager =
             (BluetoothManager) getContext().getSystemService(android.content.Context.BLUETOOTH_SERVICE);
@@ -142,6 +221,171 @@ public class BluetoothPrinterPlugin extends Plugin {
             call.reject("Izin Bluetooth ditolak. Izinkan akses Bluetooth lalu coba lagi.", error);
         } catch (Exception error) {
             call.reject("Perangkat Bluetooth yang sudah dipasangkan gagal dimuat.", error);
+        }
+    }
+
+    private void startDeviceDiscovery(PluginCall call) {
+        if (discoveryCall != null) {
+            call.reject("Pencarian Bluetooth sedang berlangsung.");
+            return;
+        }
+        discoveryCall = call;
+        try {
+            BluetoothAdapter adapter = getBluetoothAdapter();
+            if (adapter == null) {
+                finishDeviceDiscovery(null, "Perangkat ini tidak memiliki Bluetooth.");
+                return;
+            }
+            if (!adapter.isEnabled()) {
+                finishDeviceDiscovery(null, "Aktifkan Bluetooth terlebih dahulu.");
+                return;
+            }
+
+            discoveredDevices.clear();
+            for (BluetoothDevice device : adapter.getBondedDevices()) {
+                discoveredDevices.put(device.getAddress(), device);
+            }
+            registerDiscoveryReceiver();
+            if (!adapter.isDiscovering() && !adapter.startDiscovery()) {
+                finishDeviceDiscovery(adapter, "Pencarian Bluetooth tidak dapat dimulai.");
+                return;
+            }
+            discoveryTimeout = () -> finishDeviceDiscovery(adapter, null);
+            mainHandler.postDelayed(discoveryTimeout, DISCOVERY_TIMEOUT_MS);
+        } catch (SecurityException error) {
+            finishDeviceDiscovery(null, "Izin Bluetooth ditolak. Izinkan akses perangkat terdekat lalu coba lagi.", error);
+        } catch (Exception error) {
+            finishDeviceDiscovery(null, "Pencarian Bluetooth gagal dimulai.", error);
+        }
+    }
+
+    private void registerDiscoveryReceiver() {
+        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        discoveryReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String action = intent.getAction();
+                if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                    try {
+                        BluetoothDevice device = getBluetoothDevice(intent);
+                        if (device != null) {
+                            discoveredDevices.put(device.getAddress(), device);
+                        }
+                    } catch (SecurityException error) {
+                        finishDeviceDiscovery(null, "Izin Bluetooth dicabut saat pencarian berlangsung.", error);
+                    }
+                } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+                    finishDeviceDiscovery(null, null);
+                }
+            }
+        };
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getContext().registerReceiver(discoveryReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            getContext().registerReceiver(discoveryReceiver, filter);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private BluetoothDevice getBluetoothDevice(Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+        }
+        return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+    }
+
+    private void finishDeviceDiscovery(BluetoothAdapter adapter, String errorMessage) {
+        finishDeviceDiscovery(adapter, errorMessage, null);
+    }
+
+    private void finishDeviceDiscovery(BluetoothAdapter adapter, String errorMessage, Exception error) {
+        if (discoveryTimeout != null) {
+            mainHandler.removeCallbacks(discoveryTimeout);
+            discoveryTimeout = null;
+        }
+        if (discoveryReceiver != null) {
+            try {
+                getContext().unregisterReceiver(discoveryReceiver);
+            } catch (IllegalArgumentException ignored) {
+                // The receiver may already have been unregistered by the discovery callback.
+            }
+            discoveryReceiver = null;
+        }
+
+        PluginCall call = discoveryCall;
+        discoveryCall = null;
+        if (call == null) return;
+
+        if (adapter != null) {
+            try {
+                if (adapter.isDiscovering()) adapter.cancelDiscovery();
+            } catch (SecurityException cancelError) {
+                if (error == null) error = cancelError;
+            }
+        }
+        if (errorMessage != null) {
+            call.reject(errorMessage, error);
+            return;
+        }
+        try {
+            call.resolve(createDeviceListResult(discoveredDevices.values()));
+        } catch (Exception resultError) {
+            call.reject("Daftar perangkat Bluetooth gagal disiapkan.", resultError);
+        }
+    }
+
+    private JSObject createDeviceListResult(Iterable<BluetoothDevice> devices) {
+        List<BluetoothDevice> sortedDevices = new ArrayList<>();
+        for (BluetoothDevice device : devices) sortedDevices.add(device);
+        Collections.sort(sortedDevices, (left, right) ->
+            safeDeviceName(left).compareToIgnoreCase(safeDeviceName(right))
+        );
+
+        JSArray resultDevices = new JSArray();
+        for (BluetoothDevice device : sortedDevices) {
+            JSObject item = new JSObject();
+            item.put("name", safeDeviceName(device));
+            item.put("address", device.getAddress());
+            item.put("paired", device.getBondState() == BluetoothDevice.BOND_BONDED);
+            resultDevices.put(item);
+        }
+        JSObject result = new JSObject();
+        result.put("devices", resultDevices);
+        return result;
+    }
+
+    private void createBond(PluginCall call, String address) {
+        try {
+            BluetoothAdapter adapter = getBluetoothAdapter();
+            if (adapter == null) {
+                call.reject("Perangkat ini tidak memiliki Bluetooth.");
+                return;
+            }
+            if (!adapter.isEnabled()) {
+                call.reject("Aktifkan Bluetooth terlebih dahulu.");
+                return;
+            }
+            BluetoothDevice device = adapter.getRemoteDevice(address);
+            if (device.getBondState() == BluetoothDevice.BOND_BONDED) {
+                JSObject result = new JSObject();
+                result.put("paired", true);
+                result.put("name", safeDeviceName(device));
+                call.resolve(result);
+                return;
+            }
+            if (!device.createBond()) {
+                call.reject("Android tidak dapat memulai pairing. Pastikan printer menyala dan siap dipasangkan.");
+                return;
+            }
+            JSObject result = new JSObject();
+            result.put("paired", false);
+            result.put("name", safeDeviceName(device));
+            call.resolve(result);
+        } catch (SecurityException error) {
+            call.reject("Izin Bluetooth ditolak. Izinkan akses perangkat terdekat lalu coba lagi.", error);
+        } catch (Exception error) {
+            call.reject("Pairing printer gagal dimulai.", error);
         }
     }
 

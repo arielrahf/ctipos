@@ -12,9 +12,11 @@ import {
 import { assignShiftOrderNumber } from "../domain/shiftOrderNumber.js";
 import { formatCrewTicket, formatCustomerReceipt } from "../domain/thermalReceipt.js";
 import {
+  pairBluetoothPrinter,
   listPairedPrinters,
   openBluetoothSettings,
   printBluetoothText,
+  scanBluetoothPrinters,
   supportsBluetoothPrinting
 } from "../bluetoothPrinter.js";
 import { watchForToast } from "../domain/toast.js";
@@ -96,6 +98,9 @@ const deviceSettings = ref({
 const bluetoothPrinters = ref([]);
 const bluetoothPrintersLoaded = ref(false);
 const bluetoothPrintersLoading = ref(false);
+const nearbyBluetoothPrinters = ref([]);
+const bluetoothScanning = ref(false);
+const pairingPrinterAddress = ref("");
 const printerActionPending = ref("");
 const nativeBluetoothPrinting = supportsBluetoothPrinting();
 const syncing = ref(false);
@@ -543,14 +548,61 @@ async function loadBluetoothPrinters() {
   try {
     bluetoothPrinters.value = await listPairedPrinters();
     bluetoothPrintersLoaded.value = true;
+    const pairedAddresses = new Set(bluetoothPrinters.value.map(printer => printer.address));
+    nearbyBluetoothPrinters.value = nearbyBluetoothPrinters.value.map(printer => ({
+      ...printer,
+      paired: pairedAddresses.has(printer.address)
+    }));
     statusMessage.value = bluetoothPrinters.value.length
-      ? `${bluetoothPrinters.value.length} printer Bluetooth ditemukan.`
+      ? `${bluetoothPrinters.value.length} perangkat Bluetooth dipasangkan.`
       : "Belum ada printer dipasangkan. Pasangkan printer melalui pengaturan Bluetooth Android.";
   } catch (error) {
     console.error("Gagal memuat printer Bluetooth:", error);
     errorMessage.value = `Printer Bluetooth gagal dimuat: ${error.message}`;
   } finally {
     bluetoothPrintersLoading.value = false;
+  }
+}
+
+async function searchNearbyBluetoothPrinters() {
+  if (!nativeBluetoothPrinting) {
+    errorMessage.value = "Pencarian printer Bluetooth tersedia di aplikasi Android KoPinisi Hub.";
+    return;
+  }
+  bluetoothScanning.value = true;
+  nearbyBluetoothPrinters.value = [];
+  errorMessage.value = "";
+  try {
+    nearbyBluetoothPrinters.value = await scanBluetoothPrinters();
+    const count = nearbyBluetoothPrinters.value.length;
+    statusMessage.value = count
+      ? `${count} perangkat Bluetooth ditemukan. Pilih printer lalu tekan Pair.`
+      : "Printer tidak ditemukan. Pastikan printer menyala dan mode pairing aktif, lalu coba lagi.";
+  } catch (error) {
+    console.error("Pencarian printer Bluetooth gagal:", error);
+    errorMessage.value = `Pencarian printer gagal: ${error.message}`;
+  } finally {
+    bluetoothScanning.value = false;
+  }
+}
+
+async function pairNearbyBluetoothPrinter(printer) {
+  if (!printer?.address || printer.paired) return;
+  pairingPrinterAddress.value = printer.address;
+  errorMessage.value = "";
+  try {
+    const result = await pairBluetoothPrinter(printer.address);
+    if (result?.paired) {
+      statusMessage.value = `${result.name || printer.name} sudah dipasangkan.`;
+      await loadBluetoothPrinters();
+    } else {
+      statusMessage.value = `Dialog pairing ${result?.name || printer.name} dibuka. Konfirmasi dialog Android, lalu muat ulang perangkat dipasangkan.`;
+    }
+  } catch (error) {
+    console.error("Pairing printer Bluetooth gagal:", error);
+    errorMessage.value = `Pairing printer gagal: ${error.message}`;
+  } finally {
+    pairingPrinterAddress.value = "";
   }
 }
 
@@ -2184,12 +2236,41 @@ watch(selectedShiftId, () => {
           </select>
         </label>
         <template v-if="nativeBluetoothPrinting">
-          <p>Pasangkan printer melalui Bluetooth Android, lalu muat ulang daftar perangkat di sini.</p>
+          <p>Nyalakan printer dan aktifkan mode pairing. Tekan Cari printer, pilih perangkat yang muncul, lalu tekan Pair.</p>
           <div class="kasir-printer-tests">
             <button type="button" @click="openAndroidBluetoothSettings">Buka pengaturan Bluetooth</button>
-            <button type="button" :disabled="bluetoothPrintersLoading" @click="loadBluetoothPrinters">
+            <button
+              type="button"
+              :disabled="bluetoothScanning || Boolean(pairingPrinterAddress)"
+              @click="searchNearbyBluetoothPrinters"
+            >
+              {{ bluetoothScanning ? "Mencari printer..." : "Cari printer" }}
+            </button>
+            <button
+              type="button"
+              :disabled="bluetoothPrintersLoading || bluetoothScanning"
+              @click="loadBluetoothPrinters"
+            >
               {{ bluetoothPrintersLoading ? "Memuat printer..." : "Muat printer dipasangkan" }}
             </button>
+          </div>
+          <p v-if="bluetoothScanning" role="status">Memindai perangkat Bluetooth sekitar, tunggu hingga 20 detik...</p>
+          <div v-if="nearbyBluetoothPrinters.length" class="kasir-printer-discovery-list">
+            <article v-for="printer in nearbyBluetoothPrinters" :key="printer.address">
+              <span>
+                <strong>{{ printer.name }}</strong>
+                <small>{{ printer.address }}</small>
+              </span>
+              <button
+                type="button"
+                :disabled="printer.paired || Boolean(pairingPrinterAddress)"
+                @click="pairNearbyBluetoothPrinter(printer)"
+              >
+                {{ printer.paired
+                  ? "Sudah dipasangkan"
+                  : pairingPrinterAddress === printer.address ? "Memasangkan..." : "Pair" }}
+              </button>
+            </article>
           </div>
           <p v-if="bluetoothPrintersLoaded && !bluetoothPrinters.length">
             Belum ada perangkat Bluetooth yang dipasangkan.
@@ -2697,6 +2778,10 @@ watch(selectedShiftId, () => {
 .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }
 .kasir-setting-card button:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-printer-tests { display: flex; flex-wrap: wrap; gap: 8px; }
+.kasir-printer-discovery-list { display: grid; width: min(100%, 520px); gap: 7px; }
+.kasir-printer-discovery-list article { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; }
+.kasir-printer-discovery-list article > span { display: grid; min-width: 0; gap: 3px; }
+.kasir-printer-discovery-list small { color: var(--kasir-muted); font-size: 11px; }
 .kasir-open-orders-dialog { width: min(100%, 560px); max-height: 90vh; overflow-y: auto; }
 .kasir-open-orders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; }
