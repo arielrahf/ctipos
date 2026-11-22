@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref } from "vue";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
-import { getAttendanceStatus } from "./domain/attendance.js";
+import { getAttendanceCompletion } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
 import { getLoginSessionTimeRemaining } from "./domain/loginSession.js";
 import { watchForToast } from "./domain/toast.js";
@@ -102,6 +102,8 @@ const dashboardSalesPending = ref(false);
 const dashboardSalesError = ref("");
 const dashboardAttendanceStatus = ref("loading");
 const dashboardAttendanceError = ref("");
+const dashboardClockInDone = ref(false);
+const dashboardClockOutDone = ref(false);
 const bootstrapAvailable = ref(false);
 const bootstrapPending = ref(false);
 const bootstrapError = ref("");
@@ -364,27 +366,21 @@ async function loadDashboardSales(period = dashboardSalesPeriod.value) {
 async function loadDashboardAttendance() {
   dashboardAttendanceStatus.value = "loading";
   dashboardAttendanceError.value = "";
+  dashboardClockInDone.value = false;
+  dashboardClockOutDone.value = false;
   try {
     if (!supabase || !user.value?.id) throw new Error("Sesi akun tidak tersedia.");
-    const [todayResult, openResult] = await Promise.all([
-      supabase
-        .from("attendance_records")
-        .select("id")
-        .eq("user_id", user.value.id)
-        .eq("attendance_date", todayJakarta())
-        .maybeSingle(),
-      supabase
-        .from("attendance_records")
-        .select("id")
-        .eq("user_id", user.value.id)
-        .is("clock_out_at", null)
-        .order("clock_in_at", { ascending: false })
-        .limit(1)
-        .maybeSingle()
-    ]);
-    if (todayResult.error) throw todayResult.error;
-    if (openResult.error) throw openResult.error;
-    dashboardAttendanceStatus.value = getAttendanceStatus(todayResult.data, openResult.data);
+    const { data, error } = await supabase
+      .from("attendance_records")
+      .select("clock_in_at, clock_out_at")
+      .eq("user_id", user.value.id)
+      .eq("attendance_date", todayJakarta())
+      .maybeSingle();
+    if (error) throw error;
+    const completion = getAttendanceCompletion(data);
+    dashboardClockInDone.value = completion.clockIn;
+    dashboardClockOutDone.value = completion.clockOut;
+    dashboardAttendanceStatus.value = "loaded";
   } catch (error) {
     console.error("Gagal memuat status absensi dashboard:", error);
     dashboardAttendanceStatus.value = "error";
@@ -1479,41 +1475,48 @@ onUnmounted(() => {
             </button>
           </section>
           <p v-if="pagePending" class="muted">Memuat ringkasan...</p>
-          <div v-else class="dashboard-stats">
-            <section class="card dashboard-stat">
-              <small>Opening {{ isTester ? dashboardDate : "hari ini" }}</small>
-              <strong>{{ dashboardOpeningSubmitted ? "Submitted" : "Belum" }}</strong>
-            </section>
-            <section class="card dashboard-stat">
-              <small>Closing {{ isTester ? dashboardDate : "hari ini" }}</small>
-              <strong>{{ dashboardClosingSubmitted ? "Submitted" : "Belum" }}</strong>
-            </section>
-            <section class="card dashboard-stat dashboard-attendance-stat">
-              <small>Absensi</small>
-              <strong v-if="dashboardAttendanceStatus === 'loading'">Memeriksa...</strong>
-              <strong v-else-if="dashboardAttendanceStatus === 'present'" class="attendance-present">
-                Kamu sudah absen!
-              </strong>
-              <strong v-else-if="dashboardAttendanceStatus === 'pending'" class="attendance-pending-status">
-                Clock Out tertunda
-              </strong>
-              <strong v-else-if="dashboardAttendanceStatus === 'absent'" class="attendance-absent">
-                Kamu belum absen!
-              </strong>
-              <strong v-else class="attendance-status-error" :title="dashboardAttendanceError">
-                Status gagal dimuat
-              </strong>
+          <div v-else>
+            <section class="dashboard-attendance-summary">
+              <div class="dashboard-attendance-stats">
+                <section class="card dashboard-stat">
+                  <small>Clock In</small>
+                  <strong v-if="dashboardAttendanceStatus === 'loading'">Memeriksa...</strong>
+                  <strong v-else-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error" :title="dashboardAttendanceError">
+                    Gagal dimuat
+                  </strong>
+                  <strong v-else :class="dashboardClockInDone ? 'attendance-present' : 'attendance-absent'">
+                    {{ dashboardClockInDone ? "Sudah" : "Belum" }}
+                  </strong>
+                </section>
+                <section class="card dashboard-stat">
+                  <small>Clock Out</small>
+                  <strong v-if="dashboardAttendanceStatus === 'loading'">Memeriksa...</strong>
+                  <strong v-else-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error" :title="dashboardAttendanceError">
+                    Gagal dimuat
+                  </strong>
+                  <strong v-else :class="dashboardClockOutDone ? 'attendance-present' : 'attendance-absent'">
+                    {{ dashboardClockOutDone ? "Sudah" : "Belum" }}
+                  </strong>
+                </section>
+              </div>
               <small v-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error">
                 {{ dashboardAttendanceError }}
               </small>
-              <small v-if="dashboardAttendanceStatus === 'pending'" class="attendance-pending-status">
-                Selesaikan Clock Out sebelumnya di halaman Absensi.
-              </small>
             </section>
-            <section class="card dashboard-stat">
-              <small>Total barang · {{ areaLabels[selectedArea] }}</small>
-              <strong>{{ dashboardCatalogCount }}</strong>
-            </section>
+            <div class="dashboard-stats">
+              <section class="card dashboard-stat">
+                <small>Opening {{ isTester ? dashboardDate : "hari ini" }}</small>
+                <strong>{{ dashboardOpeningSubmitted ? "Submitted" : "Belum" }}</strong>
+              </section>
+              <section class="card dashboard-stat">
+                <small>Closing {{ isTester ? dashboardDate : "hari ini" }}</small>
+                <strong>{{ dashboardClosingSubmitted ? "Submitted" : "Belum" }}</strong>
+              </section>
+              <section class="card dashboard-stat">
+                <small>Total barang · {{ areaLabels[selectedArea] }}</small>
+                <strong>{{ dashboardCatalogCount }}</strong>
+              </section>
+            </div>
           </div>
           <section class="card dashboard-activity">
             <div class="card-heading">

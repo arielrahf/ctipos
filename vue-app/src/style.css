@@ -247,14 +247,15 @@ input:focus-visible, button:focus-visible {
 .activity-list { display: grid; gap: 0; margin: 12px 0 0; padding: 0; list-style: none; }
 .activity-list li { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #edf1f0; }
 .activity-list small { color: #6b7b82; }
-.dashboard-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.dashboard-attendance-summary { margin: 12px 0; }
+.dashboard-attendance-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dashboard-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
 .dashboard-stat { display: grid; gap: 9px; }
 .dashboard-stat small { color: #6b7b82; }
 .dashboard-stat strong { font-size: 22px; }
-.dashboard-attendance-stat strong { font-size: 16px; }
+.dashboard-attendance-summary > small { display: block; margin-top: 8px; }
 .attendance-present { color: #16803c; }
 .attendance-absent { color: #bd3434; }
-.attendance-pending-status { color: #9a6b22 !important; }
 .attendance-status-error { color: #9a6b22 !important; }
 .dashboard-activity { margin-top: 12px; }
 .dashboard-sales { margin: 14px 0 18px; }

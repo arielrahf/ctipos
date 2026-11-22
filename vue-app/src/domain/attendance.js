@@ -22,8 +22,9 @@ export function formatAttendanceTime(value) {
   }).format(date);
 }
 
-export function getAttendanceStatus(todayRecord, openRecord) {
-  if (todayRecord) return "present";
-  if (openRecord) return "pending";
-  return "absent";
+export function getAttendanceCompletion(record) {
+  return {
+    clockIn: Boolean(record?.clock_in_at),
+    clockOut: Boolean(record?.clock_out_at)
+  };
 }
