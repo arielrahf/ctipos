@@ -267,6 +267,17 @@ test("duplicate shared recipe names can be identified without blocking the recip
   assert.equal(duplicates[0].id, "shared-duplicate");
 });
 
+test("shared menu can have no inventory ingredients", () => {
+  const [recipe] = normalizeSharedRecipes([{
+    id: "shared-mineral-water",
+    name: "Air Mineral",
+    category: "Minuman",
+    ingredients: []
+  }]);
+
+  assert.deepEqual(recipe.ingredients, []);
+});
+
 test("Kasir menu titles sync even when a bundled recipe has incomplete ingredients", () => {
   const rows = normalizeKasirMenuRows([
     {
@@ -369,6 +380,8 @@ test("recipe editor only accepts positive amounts for existing inventory ingredi
     ], catalogs),
     /lebih besar dari 0/
   );
+  assert.deepEqual(normalizeRecipeIngredients([], catalogs, true), []);
+  assert.throws(() => normalizeRecipeIngredients([], catalogs), /minimal satu bahan/);
 });
 
 test("recipe ingredient selection can resolve the same material from its chosen inventory area", () => {

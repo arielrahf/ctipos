@@ -842,7 +842,11 @@ async function saveRecipeEdit() {
         throw new Error(`Menu "${recipeName}" sudah ada.`);
       }
     }
-    const ingredients = normalizeRecipeIngredients(recipeDraft.value.ingredients, catalogs.value);
+    const ingredients = normalizeRecipeIngredients(
+      recipeDraft.value.ingredients,
+      catalogs.value,
+      shared
+    );
     for (const [name, , unit, area] of ingredients) {
       const inventoryItem = catalogs.value[area].find(item => item.name === name);
       const inventoryUnit = String(inventoryItem?.unit || unit).trim();
@@ -1142,6 +1146,50 @@ function refreshKasirProductsIfNeeded() {
   void loadKasirProducts().catch(error =>
     reportError(error, "Gagal memuat ulang harga Kasir: ")
   );
+}
+
+async function removeBaristaMenuImage(recipe) {
+  const product = kasirProductForRecipe(recipe);
+  if (!isAdmin() || sharedRecipeArea.value !== "barista" ||
+      !product?.image_url || applying.value || !supabase) return;
+
+  const confirmed = await requestConfirmation(
+    `Hapus gambar menu "${recipe.name}"?`,
+    { confirmLabel: "Hapus gambar", tone: "danger" }
+  );
+  if (!confirmed) return;
+
+  const imagePath = String(product.image_url);
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("update_barista_menu_image", {
+      p_product_id: product.id,
+      p_image_path: null
+    });
+    if (error) throw error;
+
+    product.image_url = null;
+    if (imagePath.startsWith(`barista/${product.id}/`)) {
+      const { error: removeError } = await supabase
+        .storage
+        .from(KASIR_MENU_IMAGE_BUCKET)
+        .remove([imagePath]);
+      if (removeError) {
+        setStatus(
+          `Gambar ${recipe.name} sudah dilepas dari menu, tetapi file lama gagal dihapus: ${describeError(removeError)}`,
+          "warn"
+        );
+        return;
+      }
+    }
+
+    setStatus(`Gambar ${recipe.name} berhasil dihapus.`, "good");
+  } catch (error) {
+    reportError(error, `Gagal menghapus gambar ${recipe.name}: `);
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
 }
 
 async function saveBaristaMenuStock(recipe) {
@@ -1826,6 +1874,7 @@ onBeforeUnmount(() => {
                 <td><strong>{{ recipe.name }}</strong></td>
                 <td>{{ recipe.category }}</td>
                 <td class="ingredients">
+                  <span v-if="!recipe.ingredients.length" class="muted">Tidak menggunakan bahan inventory</span>
                   <span v-for="([name, amount, unit, sourceArea, note], index) in recipe.ingredients" :key="`${name}-${sourceArea}-${index}`">
                     {{ name }}:
                     <span v-if="Number.isFinite(amount) && unit">{{ amount }} {{ unit }}</span>
@@ -1922,6 +1971,13 @@ onBeforeUnmount(() => {
                         @change="uploadBaristaMenuImage(recipe, $event)"
                       />
                     </label>
+                    <button
+                      v-if="isAdmin() && kasirProductForRecipe(recipe).image_url"
+                      class="recipe-image-delete"
+                      type="button"
+                      :disabled="applying"
+                      @click="removeBaristaMenuImage(recipe)"
+                    >Hapus Gambar</button>
                   </div>
                   <span v-else class="muted">Produk belum tersinkron oleh Admin</span>
                 </td>
@@ -1971,7 +2027,7 @@ onBeforeUnmount(() => {
               <h2 id="recipe-edit-title">
                 {{ isCreatingRecipe ? "Tambah Menu" : `Edit resep ${editingRecipe.name}` }}
               </h2>
-              <p class="muted">Pilih area sumber, bahan dari Daily Inventory, lalu atur takaran untuk satu menu.</p>
+              <p class="muted">Bahan resep opsional. Menu seperti Air Mineral tidak perlu bahan; bahan yang ditambahkan tetap tercatat ke pemakaian inventory.</p>
             </div>
             <button
               class="secondary-button"
@@ -2287,6 +2343,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-image-preview { width: 100%; height: 88px; border-radius: 8px; object-fit: cover; background: #e8f4f0; }
 .recipe-image-upload { position: relative; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; overflow: hidden; padding: 6px 10px; white-space: nowrap; }
 .recipe-image-upload input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
+.recipe-image-delete { min-height: 36px; padding: 6px 10px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font: inherit; font-size: .86rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.recipe-image-delete:hover:not(:disabled) { background: #f7e5e5; }
+.recipe-image-delete:disabled { cursor: not-allowed; opacity: .55; }
 .sold-out-button { min-height: 36px; padding: 6px 10px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font: inherit; font-size: .86rem; font-weight: 700; white-space: nowrap; }
 .sold-out-button:hover:not(:disabled) { background: #f7e5e5; }
 .sold-out-button:disabled { cursor: not-allowed; opacity: .55; }

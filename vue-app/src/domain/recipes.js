@@ -42,7 +42,7 @@ export function normalizeRecipeOverrides(sourceRecipes, value) {
   return overrides;
 }
 
-function normalizeRecipeRecords(value, customOnly) {
+function normalizeRecipeRecords(value, customOnly, allowEmptyIngredients = false) {
   if (!Array.isArray(value)) {
     throw new Error("Format data resep tambahan tidak valid.");
   }
@@ -63,7 +63,8 @@ function normalizeRecipeRecords(value, customOnly) {
     if (names.has(normalizedName)) {
       throw new Error(`Nama resep tambahan "${name}" duplikat.`);
     }
-    if (!Array.isArray(recipe.ingredients) || recipe.ingredients.length === 0) {
+    if (!Array.isArray(recipe.ingredients) ||
+        (!allowEmptyIngredients && recipe.ingredients.length === 0)) {
       throw new Error(`Menu tambahan "${name}" harus memiliki minimal satu bahan.`);
     }
     ids.add(id);
@@ -90,7 +91,7 @@ export function inferMenuGroup(category) {
 }
 
 export function normalizeSharedRecipes(value) {
-  return normalizeRecipeRecords(value, false).map((recipe, index) => {
+  return normalizeRecipeRecords(value, false, true).map((recipe, index) => {
     const recipeArea = String(value[index]?.recipe_area || "barista").trim().toLowerCase();
     if (!["barista", "kitchen"].includes(recipeArea)) {
       throw new Error(`Area resep bersama pada baris ${index + 1} tidak valid.`);
@@ -178,8 +179,8 @@ export function applyRecipeOverrides(sourceRecipes, overrides) {
   });
 }
 
-export function normalizeRecipeIngredients(entries, catalogs) {
-  if (!Array.isArray(entries) || entries.length === 0) {
+export function normalizeRecipeIngredients(entries, catalogs, allowEmpty = false) {
+  if (!Array.isArray(entries) || (!allowEmpty && entries.length === 0)) {
     throw new Error("Tambahkan minimal satu bahan ke resep.");
   }
 

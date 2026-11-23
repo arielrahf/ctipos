@@ -1828,17 +1828,19 @@ begin
   if lower(actor_role) <> 'admin' then
     raise exception 'Hanya admin yang dapat mengubah gambar menu Barista.';
   end if;
-  if p_product_id is null or p_product_id <= 0 or p_image_path is null then
-    raise exception 'ID produk atau path gambar tidak valid.';
+  if p_product_id is null or p_product_id <= 0 then
+    raise exception 'ID produk gambar tidak valid.';
   end if;
 
-  image_filename := split_part(p_image_path, '/', 3);
-  if length(p_image_path) > 160
-    or array_length(string_to_array(p_image_path, '/'), 1) <> 3
-    or split_part(p_image_path, '/', 1) <> 'barista'
-    or split_part(p_image_path, '/', 2) <> p_product_id::text
-    or image_filename !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$' then
-    raise exception 'Path gambar menu tidak valid.';
+  if p_image_path is not null then
+    image_filename := split_part(p_image_path, '/', 3);
+    if length(p_image_path) > 160
+      or array_length(string_to_array(p_image_path, '/'), 1) <> 3
+      or split_part(p_image_path, '/', 1) <> 'barista'
+      or split_part(p_image_path, '/', 2) <> p_product_id::text
+      or image_filename !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$' then
+      raise exception 'Path gambar menu tidak valid.';
+    end if;
   end if;
 
   update public.products
@@ -2735,9 +2737,6 @@ begin
       if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
         recipe_is_usable := false;
         v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-      elsif jsonb_array_length(recipe_row.ingredients) = 0 then
-        recipe_is_usable := false;
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
       end if;
     end if;
 
@@ -3106,9 +3105,8 @@ begin
       = public.normalize_kasir_recipe_name(order_item.product_name)
     order by is_active desc, updated_at desc, id
     limit 1;
-    if jsonb_typeof(recipe_row.ingredients) is distinct from 'array'
-      or jsonb_array_length(recipe_row.ingredients) = 0 then
-      raise exception 'Resep historis untuk menu "%" tidak memiliki bahan.',
+    if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+      raise exception 'Format resep historis untuk menu "%" tidak valid.',
         order_item.product_name;
     end if;
 
@@ -3336,6 +3334,17 @@ begin
         select 1
         from public.kasir_order_recipe_consumptions as consumption_row
         where consumption_row.order_item_id = order_item.id
+      )
+      and not exists (
+        select 1
+        from public.barista_recipes_shared as recipe
+        left join public.products as product on product.id = order_item.product_id
+        where recipe.is_active
+          and recipe.recipe_area = coalesce(product.recipe_area, 'barista')
+          and public.normalize_kasir_recipe_name(recipe.name)
+            = public.normalize_kasir_recipe_name(order_item.product_name)
+          and jsonb_typeof(recipe.ingredients) = 'array'
+          and jsonb_array_length(recipe.ingredients) = 0
       )
   ) then
     raise exception 'Sebagian rincian resep transaksi ini tidak tersedia, sehingga pembatalan penuh tidak dapat dipastikan.';
