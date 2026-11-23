@@ -21,6 +21,10 @@ let requestVersion = 0;
 
 watchForToast(errorMessage);
 
+const totalItemSalesAmount = computed(() =>
+  report.value.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0)
+);
+
 const chart = computed(() => {
   const width = 760;
   const height = 280;
@@ -49,9 +53,6 @@ const chart = computed(() => {
       }).format(value)
     };
   });
-  const totalItemSalesAmount = computed(() =>
-    report.value.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0)
-  );
   const labelIndexes = new Set([
     0,
     Math.floor((points.length - 1) / 2),
