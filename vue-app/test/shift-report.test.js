@@ -4,7 +4,8 @@ import {
   buildShiftReport,
   calculateShiftCashVariance,
   summarizeShiftSales,
-  sumShiftRevenue
+  sumShiftRevenue,
+  sumShiftRevenueExcludingTax
 } from "../src/domain/shiftReport.js";
 
 test("shift report groups payments and calculates per-product prices and refund totals", () => {
@@ -162,4 +163,14 @@ test("shift revenue totals net amounts across payment methods without including 
     { amount: 20000 },
     { amount: -1000 }
   ]), 24000);
+});
+
+test("shift net revenue excludes recorded taxes after refunds", () => {
+  assert.equal(sumShiftRevenueExcludingTax([
+    { amount: 46000 },
+    { amount: 69000 }
+  ], [
+    { amount: 10000 },
+    { amount: 5000 }
+  ]), 100000);
 });

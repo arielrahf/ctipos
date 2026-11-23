@@ -157,6 +157,31 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
   assert.doesNotMatch(text, /Terima kasih/);
 });
 
+test("customer QRIS receipt omits cash received and change fields in preview and print", () => {
+  const order = {
+    displayOrderNumber: 10,
+    customerName: "Dina",
+    orderType: "Dine In",
+    paymentMethodTitle: "QRIS",
+    subtotal: 18000,
+    total: 18000,
+    cashReceived: 0,
+    changeDue: 0,
+    items: [{ name: "Americano", quantity: 1, subtotal: 18000 }]
+  };
+  const preview = formatCustomerReceipt(order);
+  const printed = printableText(formatCustomerReceiptEscPos(order, {
+    widthBytes: 48,
+    height: 40,
+    data: new Uint8Array(48 * 40).fill(0x80)
+  }));
+
+  assert.match(preview, /Metode: QRIS/);
+  assert.match(printed, /Metode\s+QRIS/);
+  assert.doesNotMatch(preview, /Uang diterima|Kembalian/);
+  assert.doesNotMatch(printed, /Uang diterima|Kembalian/);
+});
+
 test("crew ESC/POS ticket keeps its order layout and does not print prices or a logo", () => {
   const ticket = formatCrewTicketEscPos({
     displayOrderNumber: 8,
@@ -179,7 +204,7 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
 });
 
-test("shift receipt prints the saved report with tax totals", () => {
+test("shift receipt separates pre-tax sales, tax, payment details, and final total", () => {
   const shift = {
     employeeName: "Dina",
     startedAt: "2026-11-22T04:30:00.000Z",
@@ -191,8 +216,8 @@ test("shift receipt prints the saved report with tax totals", () => {
       cashVariance: 0,
       refundTotal: 0,
       paymentTotals: [
-        { title: "Tunai", amount: 18480 },
-        { title: "QRIS", amount: 16170 }
+        { title: "Tunai", grossAmount: 18480, refundAmount: 0, amount: 18480 },
+        { title: "QRIS", grossAmount: 16170, refundAmount: 0, amount: 16170 }
       ],
       itemSales: [{
         name: "Americano",
@@ -201,7 +226,7 @@ test("shift receipt prints the saved report with tax totals", () => {
         amount: 30000,
         refundedQuantity: 0,
         refundedAmount: 0,
-        netAmount: 40000
+        netAmount: 30000
       }],
       chargeTotals: [
         { title: "Tax Service", percentage: 5, amount: 1500, refundAmount: 0 },
@@ -214,13 +239,66 @@ test("shift receipt prints the saved report with tax totals", () => {
     const { columns } = getThermalPaperFormat(paperWidth);
 
     assert.match(text, /REKAP END SHIFT/);
+    for (const heading of [
+      "KAS MANAJEMEN",
+      "DETAIL TRANSAKSI",
+      "ITEM TERJUAL PER PRODUK",
+      "RINCIAN PAJAK",
+      "DETAIL PEMBAYARAN",
+      "TOTAL TRANSAKSI"
+    ]) {
+      assert.match(text, new RegExp(`-+\\n\\s*${heading}\\s*\\n-+`));
+    }
     assert.match(text, /Tax Service \(5%\)\s+Rp 1\.500/);
-    assert.match(text, /PPN \(10,5%\)\s+Rp 3\.150/);
+    assert.match(text, /PPN \(10%\)\s+Rp 3\.150/);
     assert.match(text, /Total Pajak\s+Rp 4\.650/);
-    assert.match(text, /Total Setelah Pajak\s+Rp 34\.650/);
+    assert.match(text, /Total Transaksi Bersih\s+Rp 30\.000/);
+    assert.ok(text.indexOf("DETAIL PEMBAYARAN") < text.indexOf("TOTAL TRANSAKSI"));
+    assert.ok(text.indexOf("TOTAL TRANSAKSI") < text.indexOf("Total Setelah Pajak"));
+    assert.doesNotMatch(
+      text.slice(text.indexOf("RINCIAN PAJAK"), text.indexOf("DETAIL PEMBAYARAN")),
+      /Total Setelah Pajak/
+    );
+    assert.match(text, /Tunai\nPenjualan\s+Rp 18\.480\nRefund\s+Rp 0\nTotal\s+Rp 18\.480\n\n/);
     assert.match(text, /Americano.*x 2/);
     assert.ok(text.split("\n").every(line => line.length <= columns));
   }
+});
+
+test("shift receipt separates sold items, adds spacing, and omits the total for a single item", () => {
+  const text = printableText(formatShiftReceiptEscPos({
+    endShiftReport: {
+      paymentTotals: [],
+      itemSales: [
+        {
+          name: "Americano",
+          quantity: 2,
+          unitPrice: 23000,
+          amount: 46000,
+          refundedQuantity: 1,
+          refundedAmount: 26565,
+          netAmount: 19435
+        },
+        {
+          name: "Banana Coffee Frappe",
+          quantity: 1,
+          unitPrice: 35000,
+          amount: 35000,
+          refundedQuantity: 0,
+          refundedAmount: 0,
+          netAmount: 35000
+        }
+      ],
+      chargeTotals: []
+    }
+  }));
+  const americanoIndex = text.indexOf("Americano x 2");
+  const bananaIndex = text.indexOf("Banana Coffee Frappe x 1");
+
+  assert.ok(americanoIndex >= 0);
+  assert.ok(bananaIndex > americanoIndex);
+  assert.match(text, /Americano x 2\nRp 23\.000 \/ item\nTotal Rp 46\.000\nRefund 1 item Rp 26\.565\nBersih Rp 19\.435\n\nBanana Coffee Frappe x 1\nRp 35\.000 \/ item/);
+  assert.doesNotMatch(text, /Banana Coffee Frappe x 1\nRp 35\.000 \/ item\nTotal/);
 });
 
 test("receipt layouts adapt to the selected paper width", () => {

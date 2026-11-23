@@ -8,7 +8,8 @@ import {
   calculateShiftCashVariance,
   isShiftTaxCharge,
   summarizeShiftSales,
-  sumShiftRevenue
+  sumShiftRevenue,
+  sumShiftRevenueExcludingTax
 } from "../domain/shiftReport.js";
 import {
   assignShiftOrderNumber,
@@ -20,6 +21,7 @@ import {
   buildBestSellerQuantities,
   getBestSellerPeriodRange
 } from "../domain/bestSellers.js";
+import { normalizeRecipeChoiceGroups } from "../domain/recipes.js";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
@@ -42,6 +44,7 @@ import logoUrl from "../../../Kopinis Hub trans.webp";
 import receiptLogoUrl from "../../../logo nota.webp";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
+import ShiftReceiptPreview from "./ShiftReceiptPreview.vue";
 
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
@@ -84,8 +87,12 @@ const selectedPaymentMethodId = ref(null);
 const cashReceivedInput = ref("");
 const cart = ref([]);
 const editingCartItem = ref(null);
+const editingCartProduct = ref(null);
+const isAddingCartItem = ref(false);
 const draftCustomizationOptions = ref([]);
 const draftCustomizationNote = ref("");
+const draftRecipeChoiceSelections = ref({});
+const recipeChoiceError = ref("");
 const orders = ref([]);
 const selectedOrder = ref(null);
 const refunding = ref(false);
@@ -137,8 +144,17 @@ const printerPreviewType = computed(() => printerConfigDraft.value.printTo || "c
 const printerPreviewWidth = computed(() =>
   Math.round(getThermalPaperFormat(printerConfigDraft.value.paperWidth).widthDots / 384 * 260)
 );
+const enabledShiftPrinterConfig = computed(() =>
+  Object.values(deviceSettings.value.printerConfigs)
+    .find(config => config.shiftPrintEnabled) || null
+);
+const shiftReceiptPreviewPaperWidth = computed(() =>
+  printerSettingsOpen.value && printerConfigDraft.value.shiftPrintEnabled
+    ? printerConfigDraft.value.shiftPrintPaperWidth
+    : enabledShiftPrinterConfig.value?.shiftPrintPaperWidth || 58
+);
 const shiftReceiptPreviewMaxWidth = computed(() =>
-  Math.round(getThermalPaperFormat(printerConfigDraft.value.shiftPrintPaperWidth).widthDots / 384 * 260)
+  Math.round(getThermalPaperFormat(shiftReceiptPreviewPaperWidth.value).widthDots / 384 * 260)
 );
 const shiftPrintEnabled = computed(() =>
   Object.values(deviceSettings.value.printerConfigs)
@@ -162,6 +178,56 @@ const printerPreviewOrder = {
   paymentMethodTitle: "Tunai",
   cashReceived: 70000,
   changeDue: 5600
+};
+const SHIFT_RECEIPT_PREVIEW_SAMPLE = {
+  status: "closed",
+  employeeName: "Contoh Kasir",
+  startedAt: "2026-11-24T08:00:00+07:00",
+  endedAt: "2026-11-24T16:00:00+07:00",
+  openingCash: 500000,
+  closingCash: 546000,
+  endShiftReport: {
+    expectedClosingCash: 546000,
+    cashVariance: 0,
+    refundTotal: 20700,
+    paymentTotals: [
+      { title: "Tunai", grossAmount: 66700, refundAmount: 20700, amount: 46000 },
+      { title: "QRIS", grossAmount: 69000, refundAmount: 0, amount: 69000 }
+    ],
+    itemSales: [
+      {
+        name: "Americano",
+        quantity: 1,
+        unitPrice: 18000,
+        amount: 18000,
+        refundedQuantity: 1,
+        refundedAmount: 18000,
+        netAmount: 0
+      },
+      {
+        name: "Banana Coffee Frappe",
+        quantity: 2,
+        unitPrice: 30000,
+        amount: 60000,
+        refundedQuantity: 0,
+        refundedAmount: 0,
+        netAmount: 60000
+      },
+      {
+        name: "Kopi Susu Gula Aren",
+        quantity: 2,
+        unitPrice: 20000,
+        amount: 40000,
+        refundedQuantity: 0,
+        refundedAmount: 0,
+        netAmount: 40000
+      }
+    ],
+    chargeTotals: [
+      { title: "PPN", percentage: 10, grossAmount: 11800, refundAmount: 1800, amount: 10000 },
+      { title: "Tax Service", percentage: 5, grossAmount: 5900, refundAmount: 900, amount: 5000 }
+    ]
+  }
 };
 const bluetoothPrinters = ref([]);
 const bluetoothPrintersLoaded = ref(false);
@@ -352,16 +418,29 @@ const endShiftSummary = computed(() =>
   buildShiftReport(endShiftOrders.value, paymentMethods.value, endShiftRefunds.value)
 );
 const shiftReceiptPreview = computed(() => {
-  const shift = currentShift.value || selectedShift.value;
-  const isOpen = shift?.status === "open";
+  const selectedShiftForPreview = currentShift.value || selectedShift.value;
   const reportLoadedForShift =
-    endShiftReportLoaded.value && endShiftReportShiftId.value === shift?.id;
-  const reportAvailable = reportLoadedForShift || Boolean(shift?.endShiftReport);
-  const report = !reportAvailable
-    ? null
+    endShiftReportLoaded.value && endShiftReportShiftId.value === selectedShiftForPreview?.id;
+  const selectedReport = reportLoadedForShift
+    ? endShiftSummary.value
+    : selectedShiftForPreview?.endShiftReport || {};
+  const hasShiftActivity =
+    selectedReport.itemSales?.length > 0 ||
+    selectedReport.chargeTotals?.length > 0 ||
+    selectedReport.paymentTotals?.some(payment =>
+      Math.abs(Number(payment.grossAmount) || 0) > 0 ||
+      Math.abs(Number(payment.refundAmount) || 0) > 0 ||
+      Math.abs(Number(payment.amount) || 0) > 0
+    );
+  const hasShiftReport = Boolean(hasShiftActivity);
+  const isSample = !hasShiftReport;
+  const shift = isSample ? SHIFT_RECEIPT_PREVIEW_SAMPLE : selectedShiftForPreview;
+  const isOpen = !isSample && shift?.status === "open";
+  const report = isSample
+    ? SHIFT_RECEIPT_PREVIEW_SAMPLE.endShiftReport
     : reportLoadedForShift
       ? { ...(shift?.endShiftReport || {}), ...endShiftSummary.value }
-      : shift.endShiftReport;
+      : shift?.endShiftReport || {};
   const paymentTotals = report?.paymentTotals || [];
   const itemSales = report?.itemSales || [];
   const cashPayment = paymentTotals.find(payment =>
@@ -380,27 +459,29 @@ const shiftReceiptPreview = computed(() => {
     (total, tax) => total + (Number(tax.amount) || 0),
     0
   );
-  const expectedCash = !reportAvailable
-    ? null
+  const expectedCash = isSample
+    ? Number(report.expectedClosingCash)
     : isOpen
       ? Number(shift.openingCash || 0) + (Number(report.cashTotal) || 0)
       : Number(report.expectedClosingCash);
-  const actualCash = !shift
-    ? null
+  const actualCash = isSample
+    ? Number(shift.closingCash)
     : isOpen
       ? closingCashValue.value
       : Number(shift.closingCash);
-  const cashVariance = isOpen
+  const cashVariance = isSample
+    ? Number(report.cashVariance)
+    : isOpen
     ? actualCash === null || expectedCash === null
       ? null
       : calculateShiftCashVariance(shift.openingCash, report.cashTotal, actualCash)
-    : reportAvailable ? Number(report.cashVariance) : null;
+    : Number(report.cashVariance);
 
   return {
     shift,
     isOpen,
-    loading: Boolean(endShiftReportLoading.value),
-    reportAvailable,
+    isSample,
+    loading: !isSample && Boolean(endShiftReportLoading.value),
     employeeName: shift?.employeeName || props.employeeName || "Kasir",
     startedAt: shift?.startedAt || "",
     endedAt: shift?.endedAt || "",
@@ -412,6 +493,7 @@ const shiftReceiptPreview = computed(() => {
     actualCash,
     cashVariance,
     transactionTotal,
+    netTransactionTotal: transactionTotal - totalTax,
     totalTax,
     itemSales,
     chargeTotals: report?.chargeTotals || [],
@@ -420,14 +502,20 @@ const shiftReceiptPreview = computed(() => {
     )
   };
 });
+function shiftPaymentSalesTotal(payment) {
+  const grossAmount = Number(payment?.grossAmount);
+  return Number.isFinite(grossAmount)
+    ? grossAmount
+    : (Number(payment?.amount) || 0) + (Number(payment?.refundAmount) || 0);
+}
 const selectedShiftRevenue = computed(() => {
   const shift = selectedShift.value;
   if (!shift) return null;
-  if (Array.isArray(shift.endShiftReport?.paymentTotals)) {
-    return sumShiftRevenue(shift.endShiftReport.paymentTotals);
-  }
   if (shift.id === endShiftReportShiftId.value && endShiftReportLoaded.value) {
     return sumShiftRevenue(endShiftSummary.value.paymentTotals);
+  }
+  if (Array.isArray(shift.endShiftReport?.paymentTotals)) {
+    return sumShiftRevenue(shift.endShiftReport.paymentTotals);
   }
   if (shift.status === "open" && shift.id === currentShift.value?.id) return null;
   return selectedShiftOrders.value.reduce(
@@ -437,6 +525,17 @@ const selectedShiftRevenue = computed(() => {
     ),
     0
   );
+});
+const selectedShiftNetRevenue = computed(() => {
+  const shift = selectedShift.value;
+  if (!shift) return null;
+  const report = shift.id === endShiftReportShiftId.value && endShiftReportLoaded.value
+    ? endShiftSummary.value
+    : shift.endShiftReport;
+  if (!Array.isArray(report?.paymentTotals) || !Array.isArray(report?.chargeTotals)) {
+    return null;
+  }
+  return sumShiftRevenueExcludingTax(report.paymentTotals, report.chargeTotals);
 });
 const expectedClosingCash = computed(() =>
   Number(currentShift.value?.openingCash || 0) + endShiftSummary.value.cashTotal
@@ -1190,7 +1289,11 @@ function parkCurrentOrder() {
     customerName: customerName.value,
     orderType: orderType.value,
     createdAt: new Date().toISOString(),
-    items: cart.value.map(item => ({ ...item, customizationOptions: [...item.customizationOptions] }))
+    items: cart.value.map(item => ({
+      ...item,
+      customizationOptions: [...item.customizationOptions],
+      recipeChoices: (item.recipeChoices || []).map(choice => ({ ...choice }))
+    }))
   };
   const nextOrders = [
     draft,
@@ -1230,7 +1333,10 @@ async function resumeOpenOrder(order, openBill = false) {
   cart.value = order.items.map(item => ({
     ...item,
     name: productsById.get(String(item.id))?.name || item.name,
-    customizationOptions: Array.isArray(item.customizationOptions) ? [...item.customizationOptions] : []
+    customizationOptions: Array.isArray(item.customizationOptions) ? [...item.customizationOptions] : [],
+    recipeChoices: Array.isArray(item.recipeChoices)
+      ? item.recipeChoices.map(choice => ({ ...choice }))
+      : []
   }));
   customerName.value = order.customerName || "";
   orderType.value = order.orderType || "";
@@ -1315,7 +1421,7 @@ async function loadProducts() {
     const [productsResult, categoriesResult] = await Promise.all([
       supabase
         .from("products")
-        .select("id, name, description, price, category_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
+        .select("id, name, description, price, category_id, recipe_area, shared_recipe_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
         .eq("is_active", true)
         .order("id", { ascending: true }),
       supabase
@@ -1328,12 +1434,48 @@ async function loadProducts() {
     const { data: categoryRows, error: categoriesError } = categoriesResult;
     if (categoriesError) throw categoriesError;
 
+    const recipeAreas = [...new Set(productRows
+      .map(product => String(product.recipe_area || "barista").trim().toLowerCase())
+      .filter(area => ["barista", "kitchen"].includes(area)))];
+    let recipeByName = new Map();
+    if (recipeAreas.length) {
+      const productRecipeNames = new Set(productRows.map(product =>
+        `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+      ));
+      const recipeResults = await Promise.all(recipeAreas.map(async recipeArea => {
+        const { data, error } = await supabase.rpc("get_kasir_recipe_choices", {
+          p_recipe_area: recipeArea,
+          p_recipe_names: productRows
+            .filter(product => String(product.recipe_area || "barista").toLowerCase() === recipeArea)
+            .map(product => product.name)
+        });
+        if (error) throw error;
+        return data || [];
+      }));
+      const activeRecipes = recipeResults.flat().filter(recipe =>
+        productRecipeNames.has(
+          `${String(recipe.recipe_area || "").toLowerCase()}|${String(recipe.recipe_name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+        )
+      ).map(recipe => ({
+        ...recipe,
+        ingredients: normalizeRecipeChoiceGroups(recipe.choices, recipe.recipe_name)
+      }));
+      for (const recipe of activeRecipes) {
+        const key = `${recipe.recipe_area}|${recipe.recipe_name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`;
+        recipeByName.set(key, recipeByName.has(key) ? null : recipe);
+      }
+    }
+
     const categoryById = new Map(categoryRows.map(category => [
       String(category.id),
       category
     ]));
     const loadedProducts = productRows.map(product => ({
       ...product,
+      recipe_choices: recipeByName.get(
+        `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+      )
+        ?.ingredients || [],
       category_name: categoryById.get(String(product.category_id))?.name || null,
       menu_group: categoryById.get(String(product.category_id))?.menu_group || "Minuman",
       price: Number(product.price),
@@ -1449,11 +1591,6 @@ async function loadPaymentMethods() {
 }
 
 function addToCart(product) {
-  const existingItem = cart.value.find(item =>
-    item.id === product.id &&
-    item.customizationOptions.length === 0 &&
-    !item.customizationNote
-  );
   const requestedQuantity = cart.value
     .filter(item => item.id === product.id)
     .reduce((total, item) => total + item.quantity, 0) + 1;
@@ -1467,6 +1604,47 @@ function addToCart(product) {
   }
   errorMessage.value = "";
   checkoutRequestId.value = "";
+  if (product.recipe_choices?.length) {
+    editingCartItem.value = {
+      cartItemId: "",
+      id: product.id,
+      name: product.name,
+      price: Number(product.price),
+      quantity: 1,
+      customizationOptions: [],
+      customizationNote: "",
+      recipeChoices: []
+    };
+    editingCartProduct.value = product;
+    isAddingCartItem.value = true;
+    draftCustomizationOptions.value = [];
+    draftCustomizationNote.value = "";
+    draftRecipeChoiceSelections.value = {};
+    recipeChoiceError.value = "";
+    return;
+  }
+  addProductToCart(product);
+}
+
+function addProductToCart(product, recipeChoices = [], customizationOptions = [], customizationNote = "") {
+  const requestedQuantity = cart.value
+    .filter(item => item.id === product.id)
+    .reduce((total, item) => total + item.quantity, 0) + 1;
+  if (product.is_sold_out) {
+    errorMessage.value = `${product.name} sedang Sold Out.`;
+    return false;
+  }
+  if (product.menu_stock_limit > 0 && requestedQuantity > product.menu_stock_remaining) {
+    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersisa ${product.menu_stock_remaining}.`;
+    return false;
+  }
+  errorMessage.value = "";
+  const existingItem = cart.value.find(item =>
+    item.id === product.id &&
+    JSON.stringify(item.recipeChoices || []) === JSON.stringify(recipeChoices) &&
+    JSON.stringify(item.customizationOptions || []) === JSON.stringify(customizationOptions) &&
+    (item.customizationNote || "") === customizationNote
+  );
   if (existingItem) {
     existingItem.quantity += 1;
   } else {
@@ -1476,14 +1654,20 @@ function addToCart(product) {
       name: product.name,
       price: Number(product.price),
       quantity: 1,
-      customizationOptions: [],
-      customizationNote: ""
+      customizationOptions: [...customizationOptions],
+      customizationNote,
+      recipeChoices: [...recipeChoices]
     });
   }
+  return true;
 }
 
 function cartItemNotes(item) {
+  const recipeChoiceNotes = (item.recipeChoices || []).map(choice =>
+    `${choice.choiceName}: ${choice.optionName}`
+  );
   return [
+    ...recipeChoiceNotes,
     ...item.customizationOptions,
     item.customizationNote ? `Catatan: ${item.customizationNote}` : ""
   ].filter(Boolean).join(" · ");
@@ -1491,16 +1675,64 @@ function cartItemNotes(item) {
 
 function openCartItemCustomization(item) {
   editingCartItem.value = item;
+  editingCartProduct.value = products.value.find(product => product.id === item.id) || null;
+  isAddingCartItem.value = false;
   draftCustomizationOptions.value = [...item.customizationOptions];
   draftCustomizationNote.value = item.customizationNote;
+  draftRecipeChoiceSelections.value = Object.fromEntries(
+    (item.recipeChoices || []).map(choice => [choice.choiceId, choice.optionId])
+  );
+  recipeChoiceError.value = "";
+}
+
+function closeCartItemCustomization() {
+  editingCartItem.value = null;
+  editingCartProduct.value = null;
+  isAddingCartItem.value = false;
+  recipeChoiceError.value = "";
 }
 
 function saveCartItemCustomization() {
-  if (!editingCartItem.value) return;
+  if (!editingCartItem.value || (isAddingCartItem.value && !editingCartProduct.value)) return;
+  const recipeChoices = editingCartProduct.value?.recipe_choices || [];
+  const selectedChoices = [];
+  for (const choice of recipeChoices) {
+    const option = choice.options.find(item =>
+      item.id === draftRecipeChoiceSelections.value[choice.id]
+    );
+    if (!option) {
+      recipeChoiceError.value = `Pilih ${choice.name} terlebih dahulu.`;
+      return;
+    }
+    selectedChoices.push({
+      choiceId: choice.id,
+      choiceName: choice.name,
+      optionId: option.id,
+      optionName: option.name
+    });
+  }
+  const choicesToSave = editingCartProduct.value
+    ? selectedChoices
+    : (editingCartItem.value.recipeChoices || []);
+  const customizationOptions = [...draftCustomizationOptions.value];
+  const customizationNote = draftCustomizationNote.value.trim();
+  if (isAddingCartItem.value) {
+    const added = addProductToCart(
+      editingCartProduct.value,
+      selectedChoices,
+      customizationOptions,
+      customizationNote
+    );
+    if (!added) return;
+    closeCartItemCustomization();
+    return;
+  }
   editingCartItem.value.customizationOptions = [...draftCustomizationOptions.value];
   editingCartItem.value.customizationNote = draftCustomizationNote.value.trim();
+  editingCartItem.value.recipeChoices = choicesToSave;
   checkoutRequestId.value = "";
-  editingCartItem.value = null;
+  cart.value = [...cart.value];
+  closeCartItemCustomization();
 }
 
 function changeQuantity(cartItemId, amount) {
@@ -1686,6 +1918,24 @@ async function confirmPayment() {
     !paymentMethods.value.length ||
     !selectedPaymentMethod.value
   ) return;
+  const invalidChoiceItem = cart.value.find(item => {
+    const product = products.value.find(menuItem => menuItem.id === item.id);
+    const groups = product?.recipe_choices || [];
+    const selections = item.recipeChoices || [];
+    const expectedChoiceIds = new Set(groups.map(choice => choice.id));
+    return selections.some(selection => !expectedChoiceIds.has(selection.choiceId)) ||
+      groups.some(choice => {
+      const selected = (item.recipeChoices || [])
+        .find(selection => selection.choiceId === choice.id);
+      return !choice.options.some(option => option.id === selected?.optionId);
+      });
+  });
+  if (invalidChoiceItem) {
+    errorMessage.value = `Pilih semua opsi bahan untuk ${invalidChoiceItem.name} sebelum checkout.`;
+    activeView.value = "menu";
+    openCartItemCustomization(invalidChoiceItem);
+    return;
+  }
   if (isCashSelected.value && cashReceivedAmount.value < grandTotal.value) {
     errorMessage.value = `Nominal tunai kurang ${formatRupiah(grandTotal.value - cashReceivedAmount.value)}.`;
     return;
@@ -1703,7 +1953,11 @@ async function confirmPayment() {
       p_items: cart.value.map(item => ({
         product_id: item.id,
         quantity: item.quantity,
-        notes: cartItemNotes(item)
+        notes: cartItemNotes(item),
+        recipe_choices: (item.recipeChoices || []).map(choice => ({
+          choice_id: choice.choiceId,
+          option_id: choice.optionId
+        }))
       })),
       p_payment_method_id: selectedPaymentMethod.value.id,
       p_cash_received: isCashSelected.value ? cashReceivedAmount.value : null
@@ -1930,10 +2184,9 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
           }))
       };
     });
-    if (
-      requestId !== endShiftReportRequestId ||
-      (currentShift.value || selectedShift.value)?.id !== shift.id
-    ) return false;
+    const reportShiftIsStillSelected =
+      currentShift.value?.id === shift.id || selectedShift.value?.id === shift.id;
+    if (requestId !== endShiftReportRequestId || !reportShiftIsStillSelected) return false;
     endShiftOrders.value = loadedOrders;
     endShiftRefunds.value = refunds;
     endShiftReportLoaded.value = true;
@@ -2054,7 +2307,9 @@ function finishCrewPrint() {
 }
 
 function onSharedDataUpdated(event) {
-  if (["products", "categories"].includes(event.detail?.table)) void loadProducts();
+  if (["products", "categories", "barista_recipes_shared"].includes(event.detail?.table)) {
+    void loadProducts();
+  }
   if (
     event.detail?.table === "orders" &&
     activeView.value === "menu" &&
@@ -2104,11 +2359,17 @@ watch(activeView, view => {
     }
   }
   if (view === "history" || view === "shift") void loadOrders();
-  if (
-    view === "endShift" ||
-    (view === "shift" && selectedShift.value?.status === "open")
-  ) {
+  if (view === "endShift") {
     void loadEndShiftReport();
+  } else if (view === "shift" && selectedShift.value) {
+    const report = selectedShift.value.endShiftReport;
+    if (
+      selectedShift.value.status === "open" ||
+      !Array.isArray(report?.paymentTotals) ||
+      !Array.isArray(report?.chargeTotals)
+    ) {
+      void loadEndShiftReport(selectedShift.value);
+    }
   }
 });
 
@@ -2145,7 +2406,17 @@ watch(bestSellerPeriod, () => {
 watch(selectedShiftId, () => {
   if (activeView.value === "shift") {
     void loadOrders();
-    if (selectedShift.value?.status === "open") void loadEndShiftReport();
+    const report = selectedShift.value?.endShiftReport;
+    if (
+      selectedShift.value &&
+      (
+        selectedShift.value.status === "open" ||
+        !Array.isArray(report?.paymentTotals) ||
+        !Array.isArray(report?.chargeTotals)
+      )
+    ) {
+      void loadEndShiftReport(selectedShift.value);
+    }
   }
 });
 
@@ -2609,12 +2880,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <strong>{{ selectedShiftSales.itemCount }}</strong>
           </div>
           <div>
-            <span>Nominal penjualan bersih</span>
+            <span>Nominal penjualan kotor</span>
             <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
+          </div>
+          <div>
+            <span>Nominal penjualan bersih</span>
+            <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
           </div>
         </div>
         <p v-if="selectedShift && !loadingOrders" class="kasir-shift-stats-note">
-          Nominal mencakup semua metode pembayaran setelah refund; Kas Awal dan Kas Akhir tidak dijumlahkan.
+          Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.
         </p>
         <div v-if="selectedShift && selectedShift.endShiftReport" class="kasir-saved-shift-report">
           <section>
@@ -3035,49 +3310,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   <div class="kasir-shift-preview-heading">
                     <div>
                       <h4>Preview Nota Rekap Shift</h4>
-                      <p>{{ shiftReceiptPreview.shift ? "Contoh menggunakan data shift yang dipilih." : "Contoh format rekap shift." }}</p>
+                      <p>{{ shiftReceiptPreview.isSample ? "Contoh lengkap dengan data simulasi, bukan transaksi sebenarnya." : "Contoh menggunakan data shift yang dipilih." }}</p>
                     </div>
                   </div>
-                  <article
-                    class="kasir-shift-receipt-preview"
-                    :style="{ maxWidth: `${shiftReceiptPreviewMaxWidth}px` }"
-                  >
-                    <header>
-                      <strong>KoPinisi Coffee &amp; Eatery</strong>
-                      <span>{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-                      <b>DETAIL SHIFT</b>
-                    </header>
-                    <section class="kasir-shift-receipt-details">
-                      <div><span>Nama</span><strong>{{ shiftReceiptPreview.employeeName }}</strong></div>
-                      <div><span>Mulai Shift</span><strong>{{ shiftReceiptPreview.startedAt ? formatTimestamp(shiftReceiptPreview.startedAt) : "—" }}</strong></div>
-                      <div><span>Item Terjual</span><strong>{{ shiftReceiptPreview.loading ? "Memuat..." : shiftReceiptPreview.soldQuantity }}</strong></div>
-                      <div><span>Item Refund</span><strong>{{ shiftReceiptPreview.loading ? "Memuat..." : shiftReceiptPreview.refundedQuantity }}</strong></div>
-                      <div><span>Kas Awal</span><strong>{{ shiftReceiptPreview.shift ? formatRupiah(shiftReceiptPreview.shift.openingCash) : "—" }}</strong></div>
-                      <div><span>Kas Akhir Aktual</span><strong>{{ shiftReceiptPreview.actualCash === null ? "—" : formatRupiah(shiftReceiptPreview.actualCash) }}</strong></div>
-                      <div><span>Selisih Kas</span><strong>{{ shiftReceiptPreview.cashVariance === null ? "—" : formatRupiah(shiftReceiptPreview.cashVariance) }}</strong></div>
-                    </section>
-                    <section class="kasir-shift-receipt-list">
-                      <h5>Item Terjual</h5>
-                      <p v-if="shiftReceiptPreview.loading">Memuat transaksi shift...</p>
-                      <p v-else-if="!shiftReceiptPreview.itemSales.length">Kosong</p>
-                      <div v-for="item in shiftReceiptPreview.itemSales" v-else :key="item.name">
-                        <span>{{ item.name }}</span>
-                        <strong>x {{ item.quantity }}</strong>
-                      </div>
-                    </section>
-                    <section class="kasir-shift-receipt-list">
-                      <h5>Detail Pembayaran</h5>
-                      <p v-if="!shiftReceiptPreview.reportAvailable || !shiftReceiptPreview.paymentTotals.length">Kosong</p>
-                      <div v-for="payment in shiftReceiptPreview.paymentTotals" v-else :key="payment.title">
-                        <span>{{ payment.title }}</span>
-                        <strong>{{ formatRupiah(payment.amount) }}</strong>
-                      </div>
-                      <div class="kasir-shift-receipt-total">
-                        <span>Total Transaksi</span>
-                        <strong>{{ shiftReceiptPreview.reportAvailable ? formatRupiah(shiftReceiptPreview.transactionTotal) : "—" }}</strong>
-                      </div>
-                    </section>
-                  </article>
+                  <ShiftReceiptPreview
+                    :receipt="shiftReceiptPreview"
+                    :max-width="shiftReceiptPreviewMaxWidth"
+                    :format-rupiah="formatRupiah"
+                    :format-timestamp="formatTimestamp"
+                    :shift-payment-sales-total="shiftPaymentSalesTotal"
+                  />
                 </div>
               </div>
             </section>
@@ -3222,7 +3464,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <div
           v-if="editingCartItem"
           class="kasir-customization-overlay"
-          @click.self="editingCartItem = null"
+          @click.self="closeCartItemCustomization"
         >
           <section
             class="kasir-customization-dialog"
@@ -3230,8 +3472,31 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             aria-modal="true"
             aria-labelledby="kasir-customization-title"
           >
-            <h2 id="kasir-customization-title">Catatan {{ editingCartItem.name }}</h2>
-            <p>Pilih penyesuaian untuk menu ini.</p>
+            <h2 id="kasir-customization-title">{{ isAddingCartItem ? "Pilih menu" : "Atur menu" }} {{ editingCartItem.name }}</h2>
+            <p>Pilih opsi menu dan penyesuaian yang diperlukan.</p>
+            <label
+              v-for="choice in editingCartProduct?.recipe_choices || []"
+              :key="choice.id"
+              class="kasir-customization-note"
+            >
+              {{ choice.name }}
+              <select
+                v-model="draftRecipeChoiceSelections[choice.id]"
+                @change="recipeChoiceError = ''"
+              >
+                <option value="" disabled>Pilih {{ choice.name }}</option>
+                <option
+                  v-for="option in choice.options"
+                  :key="option.id"
+                  :value="option.id"
+                >
+                  {{ option.name }}
+                </option>
+              </select>
+            </label>
+            <p v-if="recipeChoiceError" class="kasir-choice-error" role="alert">
+              {{ recipeChoiceError }}
+            </p>
             <label class="kasir-customization-option">
               <input v-model="draftCustomizationOptions" type="checkbox" value="Less sweet" />
               <span>Less sweet</span>
@@ -3254,8 +3519,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               ></textarea>
             </label>
             <div class="kasir-customization-actions">
-              <button type="button" @click="editingCartItem = null">Batal</button>
-              <button class="kasir-checkout" type="button" @click="saveCartItemCustomization">Simpan</button>
+              <button type="button" @click="closeCartItemCustomization">Batal</button>
+              <button class="kasir-checkout" type="button" @click="saveCartItemCustomization">
+                {{ isAddingCartItem ? "Tambah ke keranjang" : "Simpan" }}
+              </button>
             </div>
           </section>
         </div>
@@ -3391,7 +3658,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-search { margin-bottom: 15px; }
 .kasir-search input { border-radius: 22px; }
 .kasir-categories { margin-bottom: 20px; }
-.kasir-subcategories { margin-top: -12px; flex-wrap: wrap; overflow: visible; }
+.kasir-subcategories { margin-top: -12px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; }
 .kasir-subcategories button { min-height: 32px; padding: 5px 9px; font-size: 12px; }
 .kasir-best-seller-period { margin-top: -12px; }
 .kasir-menu-title { margin-bottom: 12px; }
@@ -3591,22 +3858,6 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-shift-preview-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; }
 .kasir-shift-preview-heading button { flex: 0 0 auto; }
 .kasir-shift-preview-error { margin: 0; color: #a33 !important; }
-.kasir-shift-receipt-preview { box-sizing: border-box; display: grid; width: min(100%, 330px); justify-self: center; gap: 7px; padding: 16px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font: 12px/1.35 "Courier New", monospace; }
-.kasir-shift-receipt-preview > header { display: grid; justify-items: center; gap: 3px; padding-bottom: 8px; border-bottom: 1px dashed #7b8982; text-align: center; }
-.kasir-shift-receipt-preview > header strong { font-size: 14px; }
-.kasir-shift-receipt-preview > header span { font-size: 10px; }
-.kasir-shift-receipt-preview > header b { margin-top: 5px; font-size: 13px; }
-.kasir-shift-receipt-preview > h4 { width: 100%; margin: 4px 0 0; padding: 5px 0; border-top: 1px dashed #7b8982; border-bottom: 1px dashed #7b8982; text-align: center; }
-.kasir-shift-receipt-details, .kasir-shift-receipt-list { display: grid; gap: 3px; }
-.kasir-shift-receipt-details > div, .kasir-shift-receipt-list > div, .kasir-shift-receipt-total { display: flex; justify-content: space-between; gap: 8px; }
-.kasir-shift-receipt-details span, .kasir-shift-receipt-list span { min-width: 0; overflow-wrap: anywhere; }
-.kasir-shift-receipt-details strong, .kasir-shift-receipt-list strong { flex: 0 0 auto; text-align: right; }
-.kasir-shift-receipt-list h5, .kasir-shift-receipt-list p { margin: 0; }
-.kasir-shift-receipt-list h5 { font-size: 12px; }
-.kasir-shift-receipt-list small { display: block; color: #64746d; font-size: 10px; }
-.kasir-shift-receipt-list p { text-align: center; }
-.kasir-shift-receipt-total { padding-top: 5px; border-top: 1px solid #7b8982; font-weight: 700; }
-.kasir-shift-receipt-note { margin: 4px 0 0; padding-top: 6px; border-top: 1px dashed #7b8982; color: #64746d; font: 10px/1.4 Arial, sans-serif; text-align: center; }
 .kasir-open-orders-dialog { width: min(100%, 560px); max-height: 90vh; overflow-y: auto; }
 .kasir-open-orders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; }
@@ -3641,8 +3892,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-customization-option { display: flex; min-height: 42px; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--kasir-border); border-radius: 9px; }
 .kasir-customization-option input { width: 18px; height: 18px; accent-color: var(--kasir-primary); }
 .kasir-customization-note { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
-.kasir-customization-note input { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; font-weight: 400; }
+.kasir-customization-note input, .kasir-customization-note select { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; font: inherit; font-weight: 400; }
 .kasir-customization-note textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; }
+.kasir-choice-error { color: #b42318 !important; }
 .kasir-customer-order-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .kasir-customer-order-types button { min-height: 42px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; }
 .kasir-customer-order-types button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; }

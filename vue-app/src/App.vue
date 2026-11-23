@@ -803,7 +803,8 @@ function refreshAfterRealtimeReconnect() {
   if (role.value !== "Kasir") {
     tables.push("inventory_sessions", "inventory_daily_movements");
   }
-  if (role.value === "admin" || role.value === "barista" || role.value === "kitchen") {
+  if (role.value === "admin" || role.value === "barista" ||
+      role.value === "kitchen" || role.value === "tester") {
     tables.push("barista_recipes_shared");
   }
   if (role.value === "admin" || role.value === "Kasir" || role.value === "barista") {
@@ -941,7 +942,8 @@ function startRealtime() {
     });
   }
 
-  if (role.value === "admin" || role.value === "barista" || role.value === "kitchen") {
+  if (role.value === "admin" || role.value === "barista" ||
+      role.value === "kitchen" || role.value === "tester") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",

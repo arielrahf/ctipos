@@ -142,3 +142,9 @@ export function sumShiftRevenue(paymentTotals) {
   const rows = Array.isArray(paymentTotals) ? paymentTotals : [];
   return rows.reduce((total, payment) => total + (Number(payment?.amount) || 0), 0);
 }
+
+export function sumShiftRevenueExcludingTax(paymentTotals, chargeTotals) {
+  const taxes = Array.isArray(chargeTotals) ? chargeTotals : [];
+  const taxTotal = taxes.reduce((total, charge) => total + (Number(charge?.amount) || 0), 0);
+  return sumShiftRevenue(paymentTotals) - taxTotal;
+}

@@ -10,14 +10,18 @@ import {
   inventoryColumns,
   normalizeInventoryColumnLayout,
   isSundayDate,
-  orderInventoryColumns
+  orderInventoryColumns,
+  sortInventoryItemsByName
 } from "../src/domain/inventory.js";
 import {
   applyRecipeUsageToRecords,
   applyRecipeOverrides,
   detachRecipeOutWithoutSales,
+  expandRecipeIngredients,
   normalizeCustomRecipes,
   normalizeKasirMenuRows,
+  normalizeRecipeChoiceGroups,
+  normalizeRecipeComposition,
   partitionSharedRecipes,
   normalizeRecipeIngredients,
   normalizeRecipeOverrides,
@@ -110,6 +114,17 @@ test("inventory rows carry forward closing stock but keep token stock manual", (
   assert.equal(rows[0].out, 0);
 });
 
+test("inventory item names are sorted A-Z, including newly added catalog items", () => {
+  const catalog = [{ name: "Susu" }, { name: "Bawang" }, { name: "Air Mineral" }];
+  const rows = createInventoryItems(catalog, [{ name: "Susu", opening: 5 }]);
+  const recipePickerItems = sortInventoryItemsByName(catalog);
+
+  assert.deepEqual(rows.map(item => item.name), ["Air Mineral", "Bawang", "Susu"]);
+  assert.deepEqual(recipePickerItems.map(item => item.name), ["Air Mineral", "Bawang", "Susu"]);
+  assert.equal(rows[2].opening, 5);
+  assert.deepEqual(catalog.map(item => item.name), ["Susu", "Bawang", "Air Mineral"]);
+});
+
 test("Barista physical closing variance and middle columns match inventory rules", () => {
   const item = { opening: 20, in: 2, out: 5, ending: 14 };
   applyInventoryEdit(item, "ending", "14", {
@@ -172,7 +187,7 @@ test("saved inventory layout is exportable with custom columns and item name anc
   assert.equal(headers[3].label, "Catatan Barista");
 });
 
-test("Testing recipe overrides update ingredients without mutating bundled recipes", () => {
+test("Testing recipe overrides update ingredients without mutating source recipes", () => {
   const source = [{
     id: "latte",
     name: "Latte",
@@ -245,6 +260,19 @@ test("shared recipes normalize their area and reject duplicate records", () => {
   );
 });
 
+test("shared recipe source names survive normalization and partitioning", () => {
+  const { recipes } = partitionSharedRecipes([{
+    id: "shared-renamed-menu",
+    name: "Nama Baru",
+    source_name: "Nama Lama",
+    category: "Minuman",
+    ingredients: []
+  }]);
+
+  assert.equal(recipes[0].legacy_name, "Nama Lama");
+  assert.equal(normalizeKasirMenuRows(recipes)[0].legacy_name, "Nama Lama");
+});
+
 test("duplicate shared recipe names can be identified without blocking the recipe list", () => {
   const { recipes, duplicates } = partitionSharedRecipes([
     {
@@ -278,7 +306,98 @@ test("shared menu can have no inventory ingredients", () => {
   assert.deepEqual(recipe.ingredients, []);
 });
 
-test("Kasir menu titles sync even when a bundled recipe has incomplete ingredients", () => {
+test("menu racikan expands batch ingredients proportionally and keeps direct ingredients", () => {
+  const recipes = normalizeSharedRecipes([
+    {
+      id: "shared-rendang-spice",
+      name: "Bumbu Rendang",
+      category: "Bumbu",
+      is_prep_recipe: true,
+      yield_quantity: 7,
+      yield_unit: "porsi",
+      ingredients: [
+        ["Bawang Merah", 70, "g", "kitchen"],
+        ["Kelapa Parut", 200, "g", "kitchen"]
+      ]
+    },
+    {
+      id: "shared-rendang-rice",
+      name: "Nasi Goreng Rendang",
+      category: "Nasi",
+      is_prep_recipe: false,
+      ingredients: [{
+        type: "component",
+        recipe_id: "shared-rendang-spice",
+        name: "Bumbu Rendang",
+        amount: 1,
+        unit: "porsi"
+      }]
+    }
+  ]);
+  const composition = normalizeRecipeComposition([
+    { type: "component", recipe_id: "shared-rendang-spice", amount: "1", unit: "porsi" },
+    { area: "kitchen", name: "Beras", amount: "100", unit: "g" }
+  ], {
+    waiter: [],
+    barista: [],
+    kitchen: [{ name: "Beras", unit: "g" }]
+  }, recipes);
+  const menu = { ...recipes[1], ingredients: composition };
+
+  assert.deepEqual(normalizeKasirMenuRows(recipes).map(item => item.name), ["Nasi Goreng Rendang"]);
+  const usage = expandRecipeIngredients([menu, recipes[0]], menu.id, 2);
+  assert.deepEqual(usage[0], ["Bawang Merah", 20, "g", "kitchen"]);
+  assert.equal(usage[1][0], "Kelapa Parut");
+  assert.ok(Math.abs(usage[1][1] - 400 / 7) < 1e-12);
+  assert.deepEqual(usage[1].slice(2), ["g", "kitchen"]);
+  assert.deepEqual(usage[2], ["Beras", 200, "g", "kitchen"]);
+  assert.throws(() =>
+    expandRecipeIngredients([{
+      ...menu,
+      ingredients: [{
+        type: "component",
+        recipe_id: "missing-prep",
+        name: "Racikan hilang",
+        amount: 1,
+        unit: "porsi"
+      }]
+    }], menu.id), /tidak tersedia/
+  );
+});
+
+test("recipe choice consumes only the selected inventory option", () => {
+  const catalogs = {
+    waiter: [],
+    kitchen: [],
+    barista: [
+      { name: "Beans Gayo", unit: "g" },
+      { name: "Beans Toraja", unit: "g" }
+    ]
+  };
+  const [recipe] = normalizeSharedRecipes([{
+    id: "shared-kopi-beans",
+    name: "Kopi Single Origin",
+    category: "Kopi",
+    recipe_area: "barista",
+    ingredients: normalizeRecipeComposition([{
+      type: "choice",
+      id: "beans-choice",
+      name: "Pilih Beans",
+      options: [
+        { id: "gayo-option", area: "barista", name: "Beans Gayo", amount: "15", unit: "g" },
+        { id: "toraja-option", area: "barista", name: "Beans Toraja", amount: "15", unit: "g" }
+      ]
+    }], catalogs)
+  }]);
+
+  assert.deepEqual(normalizeRecipeChoiceGroups(recipe.ingredients).map(choice => choice.id), ["beans-choice"]);
+  assert.deepEqual(expandRecipeIngredients([recipe], recipe.id, 2, [
+    { choice_id: "beans-choice", option_id: "toraja-option" }
+  ]), [["Beans Toraja", 30, "g", "barista"]]);
+  assert.throws(() => expandRecipeIngredients([recipe], recipe.id), /Pilih Beans/);
+});
+
+test("Kasir menu titles sync even when shared recipe ingredients are incomplete", () => {
   const rows = normalizeKasirMenuRows([
     {
       id: "hot-black-tea",
@@ -306,7 +425,7 @@ test("Kasir menu titles sync even when a bundled recipe has incomplete ingredien
   }]);
 });
 
-test("Kasir menu rows keep recipe identity and bundled title for renames", () => {
+test("Kasir menu rows keep recipe identity and source title for renames", () => {
   assert.deepEqual(
     normalizeKasirMenuRows([{
       id: "shared-latte",

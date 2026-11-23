@@ -109,6 +109,12 @@ function field(order, camelCase, snakeCase) {
   return order?.[camelCase] ?? order?.[snakeCase];
 }
 
+function isCashPayment(order) {
+  return String(field(order, "paymentMethodTitle", "payment_method_title") || "")
+    .trim()
+    .toLocaleLowerCase("id-ID") === "tunai";
+}
+
 function itemName(item) {
   return item?.name || item?.product_name || "Item";
 }
@@ -207,7 +213,7 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
     addAmount(lines, "Sudah direfund", totalRefunded, columns);
     addAmount(lines, "Sisa setelah refund", Math.max(0, Number(order.total) - totalRefunded), columns);
   }
-  if (String(field(order, "paymentMethodTitle", "payment_method_title") || "").trim().toLocaleLowerCase("id-ID") === "tunai") {
+  if (isCashPayment(order)) {
     addAmount(lines, "Uang diterima", field(order, "cashReceived", "cash_received"), columns);
     addAmount(lines, "Kembalian", field(order, "changeDue", "change_due"), columns);
   }
@@ -472,8 +478,10 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
     builder.pair("Sisa setelah refund", formatPreviewCurrency(Math.max(0, Number(order.total) - totalRefunded)));
   }
   builder.pair("Metode", field(order, "paymentMethodTitle", "payment_method_title") || "—");
-  builder.pair("Uang diterima", formatPreviewCurrency(field(order, "cashReceived", "cash_received")));
-  builder.pair("Kembalian", formatPreviewCurrency(field(order, "changeDue", "change_due")));
+  if (isCashPayment(order)) {
+    builder.pair("Uang diterima", formatPreviewCurrency(field(order, "cashReceived", "cash_received")));
+    builder.pair("Kembalian", formatPreviewCurrency(field(order, "changeDue", "change_due")));
+  }
   builder.divider();
   builder.line("", { font: 1 });
   builder.line("Wifi Password: bugis510", { align: 1, font: 1 });
@@ -515,6 +523,9 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
   const paymentTotals = Array.isArray(report.paymentTotals) ? report.paymentTotals : [];
   const chargeTotals = Array.isArray(report.chargeTotals) ? report.chargeTotals : [];
   const refundTotal = Number(report.refundTotal) || 0;
+  const activePayments = paymentTotals.filter(payment =>
+    Number(payment.amount) !== 0 || Number(payment.refundAmount) > 0
+  );
   const totalTax = chargeTotals.reduce(
     (total, charge) => total + (Number(charge.amount) || 0),
     0
@@ -523,7 +534,13 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
     (total, payment) => total + (Number(payment.amount) || 0),
     0
   );
+  const totalBeforeTax = totalAfterTax - totalTax;
   const builder = new EscPosReceiptBuilder(columns);
+  const addSectionHeading = title => {
+    builder.divider();
+    builder.line(title, { align: 1, bold: true });
+    builder.divider();
+  };
 
   builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
   builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
@@ -534,19 +551,20 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
   builder.pair("Mulai Shift", formatTimestamp(shift?.startedAt));
   builder.pair("Selesai Shift", formatTimestamp(shift?.endedAt));
 
-  builder.divider();
-  builder.line("KAS MANAJEMEN", { bold: true });
+  addSectionHeading("KAS MANAJEMEN");
   builder.pair("Kas Awal", formatPreviewCurrency(shift?.openingCash));
   const cashPayment = paymentTotals.find(payment =>
     normalizedText(payment.title) === "tunai"
   );
+  builder.pair("Total Transaksi Bersih", formatPreviewCurrency(totalBeforeTax), {
+    labelBold: true
+  });
   builder.pair("Pembayaran Tunai", formatPreviewCurrency(cashPayment?.amount));
   builder.pair("Kas Akhir Seharusnya", formatPreviewCurrency(report.expectedClosingCash));
   builder.pair("Kas Akhir Aktual", formatPreviewCurrency(shift?.closingCash));
   builder.pair("Selisih Kas", formatPreviewCurrency(report.cashVariance));
 
-  builder.divider();
-  builder.line("DETAIL TRANSAKSI", { bold: true });
+  addSectionHeading("DETAIL TRANSAKSI");
   builder.pair("Item Terjual", String(itemSales.reduce(
     (total, item) => total + (Number(item.quantity) || 0),
     0
@@ -556,63 +574,89 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
     0
   )));
   builder.pair("Nominal Refund", formatPreviewCurrency(refundTotal));
-  builder.pair("Total Transaksi Bersih", formatPreviewCurrency(totalAfterTax));
 
-  builder.divider();
-  builder.line("ITEM TERJUAL PER PRODUK", { bold: true });
+  addSectionHeading("ITEM TERJUAL PER PRODUK");
   if (itemSales.length) {
     for (const item of itemSales) {
-      builder.pair(item.name, `x ${Number(item.quantity) || 0}`);
-      if (item.amount !== undefined) {
-        const unitPrice = item.unitPrice === null
-          ? "—"
-          : formatPreviewCurrency(item.unitPrice);
-        builder.lines(wrapThermalText(
-          `Rata-rata ${unitPrice} / item · total ${formatPreviewCurrency(item.amount)}`,
-          columns
-        ), { font: 1 });
+      const quantity = Number(item.quantity) || 0;
+      const amount = Number(item.amount);
+      const unitPrice = item.unitPrice === null || item.unitPrice === undefined
+        ? quantity > 0 && Number.isFinite(amount) ? amount / quantity : null
+        : Number(item.unitPrice);
+      builder.lines(wrapThermalText(`${item.name} x ${quantity}`, columns), { bold: true });
+      if (unitPrice !== null && Number.isFinite(unitPrice)) {
+        builder.lines(wrapThermalText(`${formatPreviewCurrency(unitPrice)} / item`, columns));
+      }
+      if (quantity > 1 && Number.isFinite(amount)) {
+        builder.lines(wrapThermalText(`Total ${formatPreviewCurrency(amount)}`, columns));
       }
       if (item.refundedQuantity || item.refundedAmount) {
         builder.lines(wrapThermalText(
-          `Refund ${Number(item.refundedQuantity) || 0} item · ${formatPreviewCurrency(item.refundedAmount)} · bersih ${formatPreviewCurrency(item.netAmount)}`,
+          `Refund ${Number(item.refundedQuantity) || 0} item ${formatPreviewCurrency(item.refundedAmount)}`,
           columns
-        ), { font: 1 });
+        ));
+        if (item.netAmount !== undefined) {
+          builder.lines(wrapThermalText(`Bersih ${formatPreviewCurrency(item.netAmount)}`, columns));
+        }
       }
+      builder.line();
     }
   } else {
-    builder.line("Tidak ada item terjual.", { font: 1 });
+    builder.line("Tidak ada item terjual.");
   }
 
-  builder.divider();
-  builder.line("RINCIAN PAJAK", { bold: true });
+  addSectionHeading("RINCIAN PAJAK");
   if (chargeTotals.length) {
     for (const charge of chargeTotals) {
-      const percentage = Number(charge.percentage);
-      const label = Number.isFinite(percentage)
+      const percentage = getShiftChargeDisplayPercentage(charge);
+      const label = percentage !== null
         ? `${charge.title} (${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%)`
         : charge.title;
       builder.pair(label, formatPreviewCurrency(charge.amount));
       if (charge.refundAmount) {
-        builder.line(`Refund pajak ${formatPreviewCurrency(charge.refundAmount)}`, { font: 1 });
+        builder.line(`Refund pajak ${formatPreviewCurrency(charge.refundAmount)}`);
       }
     }
   } else {
-    builder.line("Tidak ada pajak tercatat.", { font: 1 });
+    builder.line("Tidak ada pajak tercatat.");
   }
   builder.pair("Total Pajak", formatPreviewCurrency(totalTax), { labelBold: true });
+
+  addSectionHeading("DETAIL PEMBAYARAN");
+  if (activePayments.length) {
+    for (const payment of activePayments) {
+      const refundAmount = Number(payment.refundAmount) || 0;
+      const totalAmount = Number(payment.amount) || 0;
+      const salesAmount = payment.grossAmount === undefined
+        ? totalAmount + refundAmount
+        : Number(payment.grossAmount) || 0;
+      builder.line(payment.title, { bold: true });
+      builder.pair("Penjualan", formatPreviewCurrency(salesAmount));
+      builder.pair("Refund", formatPreviewCurrency(refundAmount));
+      builder.pair("Total", formatPreviewCurrency(totalAmount), { labelBold: true });
+      builder.line();
+    }
+  } else {
+    builder.line("Tidak ada transaksi pembayaran.");
+  }
+
+  addSectionHeading("TOTAL TRANSAKSI");
   builder.pair("Total Setelah Pajak", formatPreviewCurrency(totalAfterTax), {
     labelBold: true,
     valueBold: true
   });
-
-  builder.divider();
-  builder.line("DETAIL PEMBAYARAN", { bold: true });
-  for (const payment of paymentTotals) {
-    builder.pair(payment.title, formatPreviewCurrency(payment.amount));
-  }
   builder.divider();
   builder.line("Terima kasih", { align: 1, font: 1 });
   return builder.finish();
+}
+
+export function getShiftChargeDisplayPercentage(charge) {
+  if (charge?.percentage === null || charge?.percentage === undefined || charge.percentage === "") {
+    return null;
+  }
+  const percentage = Number(charge.percentage);
+  if (!Number.isFinite(percentage)) return null;
+  return normalizedText(charge.title) === "ppn" ? 10 : percentage;
 }
 
 function normalizedText(value) {

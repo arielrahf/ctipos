@@ -68,6 +68,217 @@ create table if not exists public.inventory_catalog_items (
   constraint inventory_catalog_items_area_name_key unique (area, name)
 );
 
+-- Seed katalog awal; baris dan satuan yang sudah ada tidak ditimpa.
+insert into public.inventory_catalog_items (area, name, sort_order)
+select seed.area, seed.name, seed.sort_order
+from jsonb_to_recordset($inventory_catalog$
+[
+  {"area":"waiter","name":"Gula Pasir Sachet","sort_order":0},
+  {"area":"waiter","name":"Gula Aren Sachet","sort_order":1},
+  {"area":"waiter","name":"Sedotan Hitam","sort_order":2},
+  {"area":"waiter","name":"Sedotan Putih","sort_order":3},
+  {"area":"waiter","name":"Tissue Pop Up","sort_order":4},
+  {"area":"waiter","name":"Tissue Dinner Napkin","sort_order":5},
+  {"area":"waiter","name":"Sedotan Hot","sort_order":6},
+  {"area":"waiter","name":"Tissue toilet","sort_order":7},
+  {"area":"waiter","name":"Kresek Take Away Sedang","sort_order":8},
+  {"area":"waiter","name":"Tusuk Gigi","sort_order":9},
+  {"area":"waiter","name":"Trash Bag","sort_order":10},
+  {"area":"waiter","name":"Plastik OPP Ukuran 7x22","sort_order":11},
+  {"area":"waiter","name":"Lemon Pledge","sort_order":12},
+  {"area":"waiter","name":"Cairan Pembersih Kaca","sort_order":13},
+  {"area":"waiter","name":"Cairan Pembersih Toilet","sort_order":14},
+  {"area":"waiter","name":"Cairan Pembersih Lantai","sort_order":15},
+  {"area":"waiter","name":"Hand Soap","sort_order":16},
+  {"area":"waiter","name":"Detergen","sort_order":17},
+  {"area":"waiter","name":"kresek gelas uk s","sort_order":18},
+  {"area":"waiter","name":"kresek gelas double","sort_order":19},
+  {"area":"waiter","name":"Bayclin","sort_order":20},
+  {"area":"waiter","name":"Sendok Plastik","sort_order":21},
+  {"area":"waiter","name":"Trashbag Kecil","sort_order":22},
+  {"area":"waiter","name":"Token Belakang","sort_order":23},
+  {"area":"kitchen","name":"Kecap Ikan","sort_order":0},
+  {"area":"kitchen","name":"Minyak Wijen","sort_order":1},
+  {"area":"kitchen","name":"Kecap Manis","sort_order":2},
+  {"area":"kitchen","name":"Saos Teriyaki","sort_order":3},
+  {"area":"kitchen","name":"Glaze Coklat","sort_order":4},
+  {"area":"kitchen","name":"Glaze Tiramissu","sort_order":5},
+  {"area":"kitchen","name":"Glaze Strawberry","sort_order":6},
+  {"area":"kitchen","name":"Glaze Greentea","sort_order":7},
+  {"area":"kitchen","name":"Glaze Cappucino","sort_order":8},
+  {"area":"kitchen","name":"Mentega","sort_order":9},
+  {"area":"kitchen","name":"Lada bubuk","sort_order":10},
+  {"area":"kitchen","name":"Garam","sort_order":11},
+  {"area":"kitchen","name":"Gula Pasir","sort_order":12},
+  {"area":"kitchen","name":"Gula Merah","sort_order":13},
+  {"area":"kitchen","name":"Royco","sort_order":14},
+  {"area":"kitchen","name":"Ketumbar Bubuk","sort_order":15},
+  {"area":"kitchen","name":"Kunyit Bubuk","sort_order":16},
+  {"area":"kitchen","name":"Terasi","sort_order":17},
+  {"area":"kitchen","name":"Telur Ayam Negri","sort_order":18},
+  {"area":"kitchen","name":"Telur Ayam Kampung","sort_order":19},
+  {"area":"kitchen","name":"Mayonaise","sort_order":20},
+  {"area":"kitchen","name":"Keju Cheddar","sort_order":21},
+  {"area":"kitchen","name":"Keju Mozarella","sort_order":22},
+  {"area":"kitchen","name":"Keju Slice","sort_order":23},
+  {"area":"kitchen","name":"Asam Jawa","sort_order":24},
+  {"area":"kitchen","name":"Biji Wijen","sort_order":25},
+  {"area":"kitchen","name":"Bawang Goreng","sort_order":26},
+  {"area":"kitchen","name":"Parsley","sort_order":27},
+  {"area":"kitchen","name":"Oregano","sort_order":28},
+  {"area":"kitchen","name":"Dried Basil","sort_order":29},
+  {"area":"kitchen","name":"Mix plater","sort_order":30},
+  {"area":"kitchen","name":"FF 150 GR","sort_order":31},
+  {"area":"kitchen","name":"Singkong Goreng","sort_order":32},
+  {"area":"kitchen","name":"Cireng","sort_order":33},
+  {"area":"kitchen","name":"Sop Ubi","sort_order":34},
+  {"area":"kitchen","name":"Jamur Kancing","sort_order":35},
+  {"area":"kitchen","name":"Jamur Kuping","sort_order":36},
+  {"area":"kitchen","name":"Bandeng","sort_order":37},
+  {"area":"kitchen","name":"Tongkol","sort_order":38},
+  {"area":"kitchen","name":"Ayam Fillet 45 gr","sort_order":39},
+  {"area":"kitchen","name":"Ayam Fillet 65 gr","sort_order":40},
+  {"area":"kitchen","name":"Udang","sort_order":41},
+  {"area":"kitchen","name":"Daging Rendang","sort_order":42},
+  {"area":"kitchen","name":"Smooked Beef","sort_order":43},
+  {"area":"kitchen","name":"Pisang Ijo","sort_order":44},
+  {"area":"kitchen","name":"Sanggara Balanda","sort_order":45},
+  {"area":"kitchen","name":"Pompom Potato","sort_order":46},
+  {"area":"kitchen","name":"Pompom Banana","sort_order":47},
+  {"area":"kitchen","name":"Cheese Roll","sort_order":48},
+  {"area":"kitchen","name":"Sarabba","sort_order":49},
+  {"area":"kitchen","name":"Bakso","sort_order":50},
+  {"area":"kitchen","name":"Jagung Pipil","sort_order":51},
+  {"area":"kitchen","name":"Roti Tawar","sort_order":52},
+  {"area":"kitchen","name":"Kulit Lumpia","sort_order":53},
+  {"area":"kitchen","name":"Tempe Mendoan","sort_order":54},
+  {"area":"kitchen","name":"Tahu","sort_order":55},
+  {"area":"kitchen","name":"Ayam Serundeng","sort_order":56},
+  {"area":"kitchen","name":"Ayam Bakar Madu","sort_order":57},
+  {"area":"kitchen","name":"Kelapa Parut","sort_order":58},
+  {"area":"kitchen","name":"Bumbu Racik Rendang","sort_order":59},
+  {"area":"kitchen","name":"Bumbu Tomyum","sort_order":60},
+  {"area":"kitchen","name":"Minyak Goreng","sort_order":61},
+  {"area":"kitchen","name":"Santan Kara","sort_order":62},
+  {"area":"kitchen","name":"Tepung Roti","sort_order":63},
+  {"area":"kitchen","name":"Tepung Terigu","sort_order":64},
+  {"area":"kitchen","name":"Tepung Beras","sort_order":65},
+  {"area":"kitchen","name":"Tepung Tapioka","sort_order":66},
+  {"area":"kitchen","name":"Tepung Meizena","sort_order":67},
+  {"area":"kitchen","name":"Mie Atom","sort_order":68},
+  {"area":"kitchen","name":"Mie Telur","sort_order":69},
+  {"area":"kitchen","name":"Kwetiau","sort_order":70},
+  {"area":"kitchen","name":"Spaghetti","sort_order":71},
+  {"area":"kitchen","name":"Syrup DHT","sort_order":72},
+  {"area":"kitchen","name":"Saos Tomat","sort_order":73},
+  {"area":"kitchen","name":"Saos Sambal","sort_order":74},
+  {"area":"kitchen","name":"Beras","sort_order":75},
+  {"area":"kitchen","name":"Pisang Kepok","sort_order":76},
+  {"area":"kitchen","name":"Pisang Raja","sort_order":77},
+  {"area":"kitchen","name":"Cabe Rawit","sort_order":78},
+  {"area":"kitchen","name":"Cabe Merah Keriting","sort_order":79},
+  {"area":"kitchen","name":"Bawang Merah","sort_order":80},
+  {"area":"kitchen","name":"Bawang Putih","sort_order":81},
+  {"area":"kitchen","name":"Bawang Bombay","sort_order":82},
+  {"area":"kitchen","name":"Daun Bawang","sort_order":83},
+  {"area":"kitchen","name":"Sawi Hijau","sort_order":84},
+  {"area":"kitchen","name":"Sawi Putih","sort_order":85},
+  {"area":"kitchen","name":"Tomat","sort_order":86},
+  {"area":"kitchen","name":"Wortel","sort_order":87},
+  {"area":"kitchen","name":"Kobis","sort_order":88},
+  {"area":"kitchen","name":"Baby Corn","sort_order":89},
+  {"area":"kitchen","name":"Timun","sort_order":90},
+  {"area":"kitchen","name":"Jahe","sort_order":91},
+  {"area":"kitchen","name":"Lengkuas","sort_order":92},
+  {"area":"kitchen","name":"Bumbu Putih","sort_order":93},
+  {"area":"kitchen","name":"Bumbu Kopinisi","sort_order":94},
+  {"area":"kitchen","name":"Bumbu Rendang","sort_order":95},
+  {"area":"kitchen","name":"Paper Bowl 650 ml","sort_order":96},
+  {"area":"kitchen","name":"Thinwall 650 ml","sort_order":97},
+  {"area":"kitchen","name":"Tempat Saos 25 ml","sort_order":98},
+  {"area":"kitchen","name":"Sabun cuci piring","sort_order":99},
+  {"area":"kitchen","name":"Plastik 2 kg","sort_order":100},
+  {"area":"kitchen","name":"Plastik 1 kg","sort_order":101},
+  {"area":"kitchen","name":"Plastik 1/2 kg","sort_order":102},
+  {"area":"kitchen","name":"Plastik 1/4 kg","sort_order":103},
+  {"area":"kitchen","name":"Spoons","sort_order":104},
+  {"area":"kitchen","name":"Steel Wool","sort_order":105},
+  {"area":"kitchen","name":"Serai","sort_order":106},
+  {"area":"kitchen","name":"Daun Jeruk","sort_order":107},
+  {"area":"barista","name":"CONDENSEND ( SKM )","sort_order":0},
+  {"area":"barista","name":"EVAPORATED","sort_order":1},
+  {"area":"barista","name":"FRESH MILK","sort_order":2},
+  {"area":"barista","name":"UHT","sort_order":3},
+  {"area":"barista","name":"ALMOND BISCOTI HOUSE BLEND","sort_order":4},
+  {"area":"barista","name":"MIDELLO HOUSE BLEND","sort_order":5},
+  {"area":"barista","name":"GAYO SINGLE ORIGIN","sort_order":6},
+  {"area":"barista","name":"TORAJA SINGLE ORIGIN","sort_order":7},
+  {"area":"barista","name":"BALI SINGLE ORIGIN","sort_order":8},
+  {"area":"barista","name":"WAMENA SINGLE ORIGIN","sort_order":9},
+  {"area":"barista","name":"BAJAWA SINGLE ORIGIN","sort_order":10},
+  {"area":"barista","name":"CHOCO CREAM POWDER","sort_order":11},
+  {"area":"barista","name":"MATCHA POWDER","sort_order":12},
+  {"area":"barista","name":"TARO POWDER","sort_order":13},
+  {"area":"barista","name":"REDVELVET POWDER","sort_order":14},
+  {"area":"barista","name":"GINGER SINGABERA","sort_order":15},
+  {"area":"barista","name":"BUTTERSCOTCH SYRUP","sort_order":16},
+  {"area":"barista","name":"TIRAMISSU SYRUP","sort_order":17},
+  {"area":"barista","name":"HAZELNUT SYRUP","sort_order":18},
+  {"area":"barista","name":"VANILLA SYRUP","sort_order":19},
+  {"area":"barista","name":"CARAMEL SYRUP","sort_order":20},
+  {"area":"barista","name":"MOJITO SYRUP","sort_order":21},
+  {"area":"barista","name":"STRAWBERRY SYRUP","sort_order":22},
+  {"area":"barista","name":"APPLE SYRUP","sort_order":23},
+  {"area":"barista","name":"KIWI SYRUP","sort_order":24},
+  {"area":"barista","name":"LYCHEE SYRUP","sort_order":25},
+  {"area":"barista","name":"PALM SUGAR SAUCE","sort_order":26},
+  {"area":"barista","name":"HYDRO COCO","sort_order":27},
+  {"area":"barista","name":"MORIN SAUCE","sort_order":28},
+  {"area":"barista","name":"KOTSAM LEMON","sort_order":29},
+  {"area":"barista","name":"SUNQUICK ORANGE","sort_order":30},
+  {"area":"barista","name":"MONALISA","sort_order":31},
+  {"area":"barista","name":"VANILLA ICE CREAM","sort_order":32},
+  {"area":"barista","name":"CHOCOLATE ICE CREAM","sort_order":33},
+  {"area":"barista","name":"REGAL BISCUIT","sort_order":34},
+  {"area":"barista","name":"OREO","sort_order":35},
+  {"area":"barista","name":"N20 / WHIP CREAM","sort_order":36},
+  {"area":"barista","name":"C02 / SODA","sort_order":37},
+  {"area":"barista","name":"YAKULT","sort_order":38},
+  {"area":"barista","name":"PAPER FILTER","sort_order":39},
+  {"area":"barista","name":"TEA","sort_order":40},
+  {"area":"barista","name":"TUSUK GARNISH","sort_order":41},
+  {"area":"barista","name":"LYCHEE CAN","sort_order":42},
+  {"area":"barista","name":"FRUIT COCKTAIL","sort_order":43},
+  {"area":"barista","name":"BUAH APEL","sort_order":44},
+  {"area":"barista","name":"BUAH KIWI","sort_order":45},
+  {"area":"barista","name":"LEMON IMPORT","sort_order":46},
+  {"area":"barista","name":"SUNKIST","sort_order":47},
+  {"area":"barista","name":"JERUK SIAM","sort_order":48},
+  {"area":"barista","name":"BUAH MELON","sort_order":49},
+  {"area":"barista","name":"BUAH SEMANGKA","sort_order":50},
+  {"area":"barista","name":"FRESH STRAWBERRY","sort_order":51},
+  {"area":"barista","name":"MANGGA","sort_order":52},
+  {"area":"barista","name":"ALPUKAT","sort_order":53},
+  {"area":"barista","name":"NANGKA","sort_order":54},
+  {"area":"barista","name":"NUTRIJEL KELAPA","sort_order":55},
+  {"area":"barista","name":"NUTRIJEL CINCAU","sort_order":56},
+  {"area":"barista","name":"JERUK NIPIS","sort_order":57},
+  {"area":"barista","name":"DAUN MINT","sort_order":58},
+  {"area":"barista","name":"AIR MINERAL","sort_order":59},
+  {"area":"barista","name":"AIR MINERAL 330 ML","sort_order":60},
+  {"area":"barista","name":"NATA DE COCO","sort_order":61},
+  {"area":"barista","name":"TOKEN LISTRIK","sort_order":62},
+  {"area":"barista","name":"BATERAI A3","sort_order":63},
+  {"area":"barista","name":"PISANG","sort_order":64},
+  {"area":"barista","name":"GULA PASIR","sort_order":65},
+  {"area":"barista","name":"THERMAL BESAR 57/47","sort_order":66},
+  {"area":"barista","name":"THERMAL KECIL 57/30","sort_order":67},
+  {"area":"barista","name":"STAPLES NO.10","sort_order":68},
+  {"area":"barista","name":"STAPLES NO.3","sort_order":69}
+]
+$inventory_catalog$::jsonb) as seed(area text, name text, sort_order integer)
+on conflict (area, name) do nothing;
+
 create table if not exists public.inventory_catalog_source_state (
   id text primary key check (id = 'inventory_catalog'),
   source_signature text not null,
@@ -90,6 +301,9 @@ create table if not exists public.barista_recipes_shared (
   name text not null check (length(trim(name)) > 0),
   category text not null check (length(trim(category)) > 0),
   ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
+  is_prep_recipe boolean not null default false,
+  yield_quantity numeric not null default 1 check (yield_quantity > 0),
+  yield_unit text not null default 'porsi' check (length(trim(yield_unit)) between 1 and 20),
   is_active boolean not null default true,
   updated_by uuid references auth.users(id) on delete set null,
   updated_at timestamptz not null default now()
@@ -100,6 +314,12 @@ alter table public.barista_recipes_shared
   add column if not exists recipe_area text not null default 'barista';
 alter table public.barista_recipes_shared
   add column if not exists menu_group text not null default 'Minuman';
+alter table public.barista_recipes_shared
+  add column if not exists is_prep_recipe boolean not null default false;
+alter table public.barista_recipes_shared
+  add column if not exists yield_quantity numeric not null default 1;
+alter table public.barista_recipes_shared
+  add column if not exists yield_unit text not null default 'porsi';
 
 update public.barista_recipes_shared
 set menu_group = 'Makanan'
@@ -126,8 +346,107 @@ begin
       add constraint barista_recipes_shared_menu_group_check
       check (menu_group in ('Makanan', 'Minuman'));
   end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.barista_recipes_shared'::regclass
+      and conname = 'barista_recipes_shared_yield_quantity_check'
+  ) then
+    alter table public.barista_recipes_shared
+      add constraint barista_recipes_shared_yield_quantity_check
+      check (yield_quantity > 0);
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.barista_recipes_shared'::regclass
+      and conname = 'barista_recipes_shared_yield_unit_check'
+  ) then
+    alter table public.barista_recipes_shared
+      add constraint barista_recipes_shared_yield_unit_check
+      check (length(trim(yield_unit)) between 1 and 20);
+  end if;
 end;
 $$;
+
+alter table public.barista_recipes_shared
+  add column if not exists source_name text;
+
+-- Seed resep Barista; edit, arsip, dan nama menu yang sudah ada tetap dipertahankan.
+insert into public.barista_recipes_shared as existing (
+  id, recipe_area, menu_group, name, category, ingredients,
+  is_prep_recipe, yield_quantity, yield_unit, source_name
+)
+select seed.id, 'barista',
+  case when lower(trim(seed.category)) = 'dessert' then 'Makanan' else 'Minuman' end,
+  seed.name, seed.category, seed.ingredients, false, 1, 'porsi', seed.source_name
+from jsonb_to_recordset($barista_recipes$
+[
+  {"id":"coffee-mocha","name":"Coffee Mocha","category":"Hot Coffee","source_name":"Coffee Mocha","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["CHOCO CREAM POWDER",5,"gr"],["Fresh Milk",200,"ml"],["Sugar Sachet",1,"pcs"]]},
+  {"id":"caramel-macchiato","name":"Caramel Macchiato","category":"Hot Coffee","source_name":"Caramel Macchiato","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"],["Caramel Syrup",15,"ml"],["MORIN SAUCE",5,"ml"]]},
+  {"id":"v60","name":"V60","category":"Hot Coffee","source_name":"V60","ingredients":[["Single Origin",12,"gr"],["Paper Filter",1,"pcs"],["Hot Water",180,"ml"]]},
+  {"id":"vietnam-drip","name":"Vietnam Drip","category":"Hot Coffee","source_name":"Vietnam Drip","ingredients":[["MIDELLO HOUSE BLEND",20,"gr"],["SKM",45,"ml"],["Hot Water",220,"ml"]]},
+  {"id":"hot-butterscotch-latte","name":"Hot Butterscotch Latte","category":"Hot Coffee","source_name":"Hot Butterscotch Latte","ingredients":[["BUTTERSCOTCH SYRUP",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"]]},
+  {"id":"hot-caramel-latte","name":"Hot Caramel Latte","category":"Hot Coffee","source_name":"Hot Caramel Latte","ingredients":[["Caramel Syrup",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"]]},
+  {"id":"hot-ginger-latte","name":"Hot Ginger Latte","category":"Hot Coffee","source_name":"Hot Ginger Latte","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"],["Intra Jahe Wangi",1,"pcs"]]},
+  {"id":"americano","name":"Americano","category":"Hot Coffee","source_name":"Americano","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Air Mineral",150,"ml"],["Gula Sachet",1,"pcs"]]},
+  {"id":"hot-hazelnut-latte","name":"Hot Hazelnut Latte","category":"Hot Coffee","source_name":"Hot Hazelnut Latte","ingredients":[["Hazelnut Syrup",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"]]},
+  {"id":"ice-americano","name":"Ice Americano","category":"Ice Coffee","source_name":"Ice Americano","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",10,"ml"],["Mineral Water",100,"ml"],["Ice Crush",200,"ml"]]},
+  {"id":"ice-caffe-latte","name":"Ice Caffe Latte","category":"Ice Coffee","source_name":"Ice Caffe Latte","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",10,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["EVAPORATED",30,"ml"]]},
+  {"id":"ice-flavoured-latte","name":"Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte","category":"Ice Coffee","source_name":"Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Flavour Syrup",20,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["SKM",5,"ml"],["EVAPORATED",30,"ml"]]},
+  {"id":"ice-palm-sugar-latte","name":"Ice Palm Sugar Latte","category":"Ice Coffee","source_name":"Ice Palm Sugar Latte","ingredients":[["PALM SUGAR SAUCE",20,"ml"],["SKM",10,"ml"],["Ice Crush",200,"ml"],["EVAPORATED",30,"ml"],["UHT",70,"ml"],["MIDELLO HOUSE BLEND",18,"gr"]]},
+  {"id":"affogato","name":"Affogato","category":"Ice Coffee","source_name":"Affogato","ingredients":[["Vanilla Ice Cream",110,"gr"],["MIDELLO HOUSE BLEND",18,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"ice-coconut-coffee","name":"Ice Coconut Coffee","category":"Ice Coffee","source_name":"Ice Coconut Coffee","ingredients":[["Hydro Coco",110,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Ice Crush",200,"gr"],["Nata De Coco",50,"gr"]]},
+  {"id":"orange-americano","name":"Orange Americano","category":"Ice Coffee","source_name":"Orange Americano","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Jeruk Siam",2,"pcs"],["Simple Syrup",20,"ml"],["Mineral Water",50,"ml"],["Ice Crush",200,"ml"],["Sunkist",20,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"matcha-espresso","name":"Matcha Espresso","category":"Ice Coffee","source_name":"Matcha Espresso","ingredients":[["MATCHA POWDER",10,"gr"],["Hazelnut Syrup",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["EVAPORATED",30,"ml"],["UHT",50,"ml"]]},
+  {"id":"ice-cappuccino","name":"Ice Cappuccino","category":"Ice Coffee","source_name":"Ice Cappuccino","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",10,"ml"],["UHT",80,"ml"],["Ice Crush",200,"ml"],["EVAPORATED",30,"ml"]]},
+  {"id":"kopinisi-ice-coffee","name":"Kopinisi Ice Coffee","category":"Ice Coffee","source_name":"Kopinisi Ice Coffee","ingredients":[["SKM",20,"ml"],["Simple Syrup",10,"ml"],["EVAPORATED",30,"ml"],["Ice Crush",200,"ml"],["UHT",70,"ml"],["MIDELLO HOUSE BLEND",18,"gr"]]},
+  {"id":"japanese-ice-drip","name":"Japanese Ice Drip","category":"Ice Coffee","source_name":"Japanese Ice Drip","ingredients":[["Single Origin",12,"gr"],["Paper Filter",1,"pcs"],["Hot Water",90,"ml"],["Ice Crush",90,"gr"]]},
+  {"id":"kopinisi-frappe","name":"Kopinisi Frappe","category":"Coffee Blended","source_name":"Kopinisi Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["REGAL BISCUIT",3,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"cookies-coffee-frappe","name":"Cookies Coffee Frappe","category":"Coffee Blended","source_name":"Cookies Coffee Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["OREO",3,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"mocha-dome","name":"Mocha Dome","category":"Coffee Blended","source_name":"Mocha Dome","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["CHOCO CREAM POWDER",5,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["CHOCOLATE ICE CREAM",30,"gr"],["Choco Sauce",2,"ml"]]},
+  {"id":"vanilla-frappe","name":"Vanilla Frappe","category":"Coffee Blended","source_name":"Vanilla Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"banana-coffee-frappe","name":"Banana Coffee Frappe","category":"Coffee Blended","source_name":"Banana Coffee Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["Pisang",1,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"mocha-float","name":"Mocha Float","category":"Coffee Blended","source_name":"Mocha Float","ingredients":[["CHOCO CREAM POWDER",5,"gr"],["MIDELLO HOUSE BLEND",18,"gr"],["UHT",50,"ml"],["Simple Syrup",15,"ml"],["SKM",25,"ml"],["EVAPORATED",30,"ml"],["Ice Crush",200,"ml"],["CHOCOLATE ICE CREAM",50,"gr"],["Choco Sauce",2,"ml"]]},
+  {"id":"hot-black-tea","name":"Hot Black Tea","category":"Non Coffee","source_name":"Hot Black Tea","ingredients":[["Tea",150,"ml"],["Hot Water",null,"","Full"],["Sugar Sachet",1,"pcs"]]},
+  {"id":"hot-lemon-tea","name":"Hot Lemon Tea","category":"Non Coffee","source_name":"Hot Lemon Tea","ingredients":[["KOTSAM LEMON",15,"ml"],["Tea",80,"ml"],["Lime Juice",5,"ml"],["Hot Water",null,"","Full"],["Sugar Sachet",1,"pcs"]]},
+  {"id":"hot-chocolate","name":"Hot Chocolate","category":"Non Coffee","source_name":"Hot Chocolate","ingredients":[["CHOCO CREAM POWDER",10,"gr"],["Simple Syrup",15,"ml"],["SKM",20,"ml"],["UHT",160,"ml"]]},
+  {"id":"hot-ginger","name":"Hot Ginger","category":"Non Coffee","source_name":"Hot Ginger","ingredients":[["Ginger Singabera",1,"pcs"],["Hot Water",220,"ml"]]},
+  {"id":"ice-chocolate","name":"Ice Chocolate","category":"Non Coffee","source_name":"Ice Chocolate","ingredients":[["CHOCO CREAM POWDER",8,"gr"],["UHT",70,"ml"],["Simple Syrup",15,"ml"],["SKM",20,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"chocolate-float","name":"Chocolate Float","category":"Non Coffee","source_name":"Chocolate Float","ingredients":[["CHOCO CREAM POWDER",8,"gr"],["UHT",50,"ml"],["Simple Syrup",15,"ml"],["SKM",20,"ml"],["Ice Crush",200,"ml"],["CHOCOLATE ICE CREAM",50,"gr"],["Chocolate Sauce",2,"ml"]]},
+  {"id":"ice-black-tea","name":"Ice Black Tea","category":"Non Coffee","source_name":"Ice Black Tea","ingredients":[["Tea",200,"ml"],["Simple Syrup",30,"ml"],["Ice Crush",200,"ml"]]},
+  {"id":"ice-lychee-tea","name":"Ice Lychee Tea","category":"Non Coffee","source_name":"Ice Lychee Tea","ingredients":[["LYCHEE SYRUP",40,"ml"],["Tea",50,"ml"],["Mineral Water",100,"ml"],["Ice Crush",200,"ml"],["Buah Leci",2,"pcs"],["Daun Mint",2,"gr"]]},
+  {"id":"ice-lemon-tea","name":"Ice Lemon Tea","category":"Non Coffee","source_name":"Ice Lemon Tea","ingredients":[["KOTSAM LEMON",20,"ml"],["Lime Juice",7,"ml"],["Simple Syrup",40,"ml"],["Tea",50,"ml"],["Air Mineral",100,"ml"],["LEMON IMPORT",20,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"ice-apple-tea","name":"Ice Apple Tea","category":"Non Coffee","source_name":"Ice Apple Tea","ingredients":[["Apple Syrup",40,"ml"],["Tea",50,"ml"],["Mineral Water",100,"ml"],["Ice Crush",200,"ml"],["Buah Apel",15,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"matcha-latte","name":"Matcha Latte","category":"Non Coffee","source_name":"Matcha Latte","ingredients":[["MATCHA POWDER",20,"gr"],["UHT",100,"ml"],["Simple Syrup",10,"ml"],["Ice Crush",200,"ml"]]},
+  {"id":"green-tea-float","name":"Green Tea Float","category":"Non Coffee","source_name":"Green Tea Float","ingredients":[["MATCHA POWDER",20,"gr"],["UHT",50,"ml"],["Simple Syrup",10,"ml"],["Ice Crush",200,"ml"],["Vanilla Ice Cream",50,"gr"]]},
+  {"id":"milky-orange","name":"Milky Orange","category":"Non Coffee Blended","source_name":"Milky Orange","ingredients":[["Sunquick Orange",30,"ml"],["UHT",30,"ml"],["SKM",20,"ml"],["Simple Syrup",15,"ml"],["Ice Crush",200,"ml"],["Orange Slice",20,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"chocolate-frappe","name":"Chocolate Frappe","category":"Non Coffee Blended","source_name":"Chocolate Frappe","ingredients":[["CHOCO CREAM POWDER",20,"gr"],["Vanilla Ice Cream",50,"gr"],["UHT",40,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"gr"],["OREO",2,"gr"]]},
+  {"id":"vanilla-greentea","name":"Vanilla Greentea","category":"Non Coffee Blended","source_name":"Vanilla Greentea","ingredients":[["MATCHA POWDER",20,"gr"],["Vanilla Ice Cream",50,"gr"],["UHT",40,"ml"],["Ice Crush",200,"ml"],["Vanilla Ice Cream",30,"gr"]]},
+  {"id":"red-velvet-milkshake","name":"Red Velvet Milkshake","category":"Non Coffee Blended","source_name":"Red Velvet Milkshake","ingredients":[["REDVELVET POWDER",20,"gr"],["SKM",20,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"green-tea-frappe","name":"Green Tea Frappe","category":"Non Coffee Blended","source_name":"Green Tea Frappe","ingredients":[["MATCHA POWDER",20,"gr"],["Simple Syrup",10,"ml"],["UHT",30,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"]]},
+  {"id":"cookies-chocolate-frappe","name":"Cookies Chocolate Frappe","category":"Non Coffee Blended","source_name":"Cookies Chocolate Frappe","ingredients":[["CHOCO CREAM POWDER",8,"gr"],["SKM",25,"ml"],["Simple Syrup",15,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["OREO",3,"gr"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"cookies-and-cream","name":"Cookies and Cream","category":"Non Coffee Blended","source_name":"Cookies and Cream","ingredients":[["SKM",20,"ml"],["Vanilla Ice Cream",50,"gr"],["Monalisa",10,"ml"],["Oreo",3,"gr"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Choco Sauce",2,"ml"],["Oreo",2,"gr"],["Morin Sauce",10,"ml"]]},
+  {"id":"chocolate-milkshake","name":"Chocolate Milkshake","category":"Non Coffee Blended","source_name":"Chocolate Milkshake","ingredients":[["Ice Cream Chocolate",125,"gr"],["Simple Syrup",10,"ml"],["UHT",70,"ml"],["Ice Crush",100,"ml"],["MONALISA",15,"gr"],["Choco Sauce",2,"ml"],["Oreo",2,"gr"]]},
+  {"id":"taro-milkshake","name":"Taro Milkshake","category":"Non Coffee Blended","source_name":"Taro Milkshake","ingredients":[["Taro Powder",20,"gr"],["SKM",20,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"vanilla-milkshake","name":"Vanilla Milkshake","category":"Non Coffee Blended","source_name":"Vanilla Milkshake","ingredients":[["Vanilla Ice Cream",125,"gr"],["Simple Syrup",10,"ml"],["UHT",70,"ml"],["Ice Crush",100,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
+  {"id":"kiwi-mojito","name":"Kiwi Mojito","category":"Mocktail","source_name":"Kiwi Mojito","ingredients":[["Daun Mint",2,"gr"],["Mojito Syrup",10,"ml"],["Lime Juice",5,"ml"],["Kiwi Syrup",40,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["LEMON IMPORT",20,"gr"]]},
+  {"id":"lychee-yakult","name":"Lychee Yakult","category":"Mocktail","source_name":"Lychee Yakult","ingredients":[["Lychee Syrup",40,"ml"],["Soda Water",70,"ml"],["Ice Crush",200,"ml"],["Yakult",1,"pcs"],["Buah Leci",2,"pcs"],["Daun Mint",2,"gr"]]},
+  {"id":"lychee-mojito","name":"Lychee Mojito","category":"Mocktail","source_name":"Lychee Mojito","ingredients":[["Daun Mint",2,"gr"],["Mojito Syrup",10,"ml"],["Lime Juice",5,"ml"],["Lychee Syrup",20,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["Buah Leci",2,"pcs"]]},
+  {"id":"strawberry-mojito","name":"Strawberry Mojito","category":"Mocktail","source_name":"Strawberry Mojito","ingredients":[["Daun Mint",2,"gr"],["Mojito Syrup",10,"ml"],["Lime Juice",6,"ml"],["Strawberry Syrup",20,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["Fresh Strawberry",25,"gr"]]},
+  {"id":"black-lemonade","name":"Black Lemonade","category":"Mocktail","source_name":"Black Lemonade","ingredients":[["Lime Juice",5,"gr"],["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",30,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["LEMON IMPORT",20,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"kiwi-yakult","name":"Kiwi Yakult","category":"Mocktail","source_name":"Kiwi Yakult","ingredients":[["Kiwi Syrup",40,"ml"],["Soda Water",70,"ml"],["Ice Crush",200,"ml"],["Yakult",1,"pcs"],["Sunkist Slice",13,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"watermelon-frost","name":"Watermelon Frost","category":"Fresh Fruit","source_name":"Watermelon Frost","ingredients":[["BUAH SEMANGKA",300,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
+  {"id":"strawberry-frost","name":"Strawberry Frost","category":"Fresh Fruit","source_name":"Strawberry Frost","ingredients":[["FRESH STRAWBERRY",100,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
+  {"id":"honeydew-frost","name":"Honeydew Frost","category":"Fresh Fruit","source_name":"Honeydew Frost","ingredients":[["BUAH MELON",200,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
+  {"id":"orange-frost","name":"Orange Frost","category":"Fresh Fruit","source_name":"Orange Frost","ingredients":[["Jeruk Siam",3,"pcs"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Sunkist Slce",20,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"avocado-juice","name":"Avocado Juice","category":"Fresh Fruit","source_name":"Avocado Juice","ingredients":[["ALPUKAT",100,"gr"],["Simple Syrup",50,"gr"],["SKM",30,"ml"],["UHT",30,"ml"],["Ice Crush",200,"ml"],["Choco Sauce",2,"ml"],["Daun Mint",2,"gr"]]},
+  {"id":"manggo-juice","name":"Manggo Juice","category":"Fresh Fruit","source_name":"Manggo Juice","ingredients":[["MANGGA",100,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
+  {"id":"fresh-orange-juice","name":"Fresh Orange Juice","category":"Fresh Fruit","source_name":"Fresh Orange Juice","ingredients":[["Jeruk Siam",3,"pcs"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Sunkist",20,"gr"],["Daun Mint",2,"gr"]]},
+  {"id":"fruit-salad-sundae","name":"Fruit Salad Sundae","category":"Dessert","source_name":"Fruit Salad Sundae","ingredients":[["VANILLA ICE CREAM",150,"gr"],["FRUIT COCKTAIL",80,"gr"],["MONALISA",8,"gr"],["Daun Mint",2,"gr"]]}
+]
+$barista_recipes$::jsonb)
+  as seed(id text, name text, category text, source_name text, ingredients jsonb)
+on conflict (id) do update
+set source_name = coalesce(existing.source_name, excluded.source_name);
 
 -- Migrasi tabel dari versi waiter satu-area.
 alter table public.inventory_sessions
@@ -643,6 +962,10 @@ on public.barista_recipes_shared for select
 to authenticated using (
   coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
   or (
+    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'tester'
+    and recipe_area = 'barista'
+  )
+  or (
     coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'barista'
     and recipe_area = 'barista'
   )
@@ -651,6 +974,65 @@ to authenticated using (
     and recipe_area = 'kitchen'
   )
 );
+
+create or replace function public.get_kasir_recipe_choices(
+  p_recipe_area text,
+  p_recipe_names text[]
+)
+returns table (
+  recipe_id text,
+  recipe_name text,
+  recipe_area text,
+  choices jsonb
+)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+begin
+  if actor_role not in ('Kasir', 'admin') then
+    raise exception 'Hanya Kasir atau admin yang dapat memuat pilihan menu.';
+  end if;
+  if p_recipe_area is null or p_recipe_area not in ('barista', 'kitchen') then
+    raise exception 'Area resep untuk pilihan Kasir tidak valid.';
+  end if;
+  if p_recipe_names is null or cardinality(p_recipe_names) > 500 then
+    raise exception 'Daftar menu untuk memuat pilihan bahan tidak valid.';
+  end if;
+
+  return query
+  select
+    recipe.id,
+    recipe.name,
+    recipe.recipe_area,
+    coalesce(
+      jsonb_agg(ingredient.value order by ingredient.position)
+        filter (
+          where jsonb_typeof(ingredient.value) = 'object'
+            and ingredient.value ->> 'type' = 'choice'
+        ),
+      '[]'::jsonb
+    )
+  from public.barista_recipes_shared as recipe
+  left join lateral jsonb_array_elements(recipe.ingredients)
+    with ordinality as ingredient(value, position) on true
+  where recipe.is_active
+    and not recipe.is_prep_recipe
+    and recipe.recipe_area = p_recipe_area
+    and exists (
+      select 1
+      from unnest(p_recipe_names) as menu_name(value)
+      where lower(regexp_replace(trim(menu_name.value), '[[:space:]]+', ' ', 'g'))
+        = lower(regexp_replace(trim(recipe.name), '[[:space:]]+', ' ', 'g'))
+    )
+  group by recipe.id, recipe.name, recipe.recipe_area;
+end;
+$$;
+alter function public.get_kasir_recipe_choices(text, text[]) owner to postgres;
+revoke all on function public.get_kasir_recipe_choices(text, text[]) from public, anon;
+grant execute on function public.get_kasir_recipe_choices(text, text[]) to authenticated;
 
 drop policy if exists "barista users can insert shared recipes" on public.barista_recipes_shared;
 drop policy if exists "admin users can insert shared recipes" on public.barista_recipes_shared;
@@ -1088,6 +1470,8 @@ create table if not exists public.order_items (
   price numeric(12, 2) not null check (price >= 0),
   subtotal numeric(14, 2) not null check (subtotal >= 0),
   notes text not null default '',
+  recipe_choices jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(recipe_choices) = 'array'),
   stock_reserved boolean not null default false,
   created_at timestamptz not null default now()
 );
@@ -1095,6 +1479,9 @@ alter table public.order_items
   add column if not exists notes text not null default '';
 alter table public.order_items
   add column if not exists stock_reserved boolean not null default false;
+alter table public.order_items
+  add column if not exists recipe_choices jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(recipe_choices) = 'array');
 
 create table if not exists public.order_item_refunds (
   id bigint generated by default as identity primary key,
@@ -1398,7 +1785,7 @@ alter function public.get_admin_sales_summary(date, date) owner to postgres;
 revoke all on function public.get_admin_sales_summary(date, date) from public, anon;
 grant execute on function public.get_admin_sales_summary(date, date) to authenticated;
 
--- Seed judul menu dari barista_recipes.js; harga harus diatur sebelum dijual.
+-- Seed judul menu Kasir; harga harus diatur sebelum dijual.
 do $$
 declare
   recipe_menus jsonb := $menus$
@@ -2139,6 +2526,26 @@ begin
             = public.normalize_kasir_recipe_name(product.name)
       )
     );
+
+  update public.products as product
+  set is_active = false,
+      updated_at = now()
+  where product.recipe_area = p_recipe_area
+    and exists (
+      select 1
+      from public.barista_recipes_shared as recipe
+      where recipe.recipe_area = p_recipe_area
+            and recipe.is_active
+            and recipe.is_prep_recipe
+            and (
+              product.shared_recipe_id = recipe.id
+              or (
+                product.shared_recipe_id is null
+                and public.normalize_kasir_recipe_name(recipe.name)
+                  = public.normalize_kasir_recipe_name(product.name)
+              )
+            )
+    );
   return inserted_products;
 end;
 $$;
@@ -2359,6 +2766,172 @@ begin
 end;
 $$;
 
+drop function if exists public.expand_kasir_recipe_ingredients(text, numeric, text[], integer);
+
+create or replace function public.expand_kasir_recipe_ingredients(
+  p_recipe_id text,
+  p_multiplier numeric default 1,
+  p_choices jsonb default '[]'::jsonb,
+  p_path text[] default array[]::text[],
+  p_depth integer default 0
+)
+returns table (
+  result_name text,
+  result_amount numeric,
+  result_unit text,
+  result_area text
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  recipe_row public.barista_recipes_shared%rowtype;
+  component_row public.barista_recipes_shared%rowtype;
+  ingredient_entry jsonb;
+  component_id text;
+  choice_id text;
+  component_amount numeric;
+  component_unit text;
+  selected_option_id text;
+  selected_choice_option jsonb;
+  choice_selection_count integer;
+  recipe_choice_count integer;
+  ingredient_name text;
+  ingredient_amount numeric;
+  ingredient_unit text;
+  ingredient_area text;
+begin
+  if p_recipe_id is null or p_multiplier is null or p_multiplier <= 0
+    or jsonb_typeof(p_choices) is distinct from 'array'
+    or p_depth > 8 or p_recipe_id = any(p_path) then
+    raise exception 'Struktur racikan resep tidak valid atau melingkar.';
+  end if;
+
+  select * into recipe_row
+  from public.barista_recipes_shared
+  where id = p_recipe_id and is_active;
+  if not found or jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+    raise exception 'Resep atau racikan "%" tidak ditemukan atau tidak valid.', p_recipe_id;
+  end if;
+
+  if p_depth = 0 then
+    select count(*) into recipe_choice_count
+    from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+    where jsonb_typeof(ingredient.value) = 'object'
+      and ingredient.value ->> 'type' = 'choice';
+    if jsonb_array_length(p_choices) <> recipe_choice_count then
+      raise exception 'Pilih semua opsi bahan untuk menu "%".', recipe_row.name;
+    end if;
+  end if;
+
+  for ingredient_entry in
+    select ingredient.value
+    from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+  loop
+    if jsonb_typeof(ingredient_entry) = 'object'
+      and ingredient_entry ->> 'type' = 'component' then
+      component_id := trim(coalesce(ingredient_entry ->> 'recipe_id', ''));
+      component_amount := nullif(trim(ingredient_entry ->> 'amount'), '')::numeric;
+      component_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 'unit');
+      if component_id = '' or component_amount is null or component_amount <= 0
+        or component_unit = '' then
+        raise exception 'Takaran racikan pada resep "%" tidak valid.', recipe_row.name;
+      end if;
+
+      select * into component_row
+      from public.barista_recipes_shared
+      where id = component_id and is_active and is_prep_recipe;
+      if not found or component_row.recipe_area <> recipe_row.recipe_area then
+        raise exception 'Racikan "%" tidak tersedia pada area resep ini.', component_id;
+      end if;
+      if component_unit <> public.normalize_kasir_recipe_unit(component_row.yield_unit) then
+        raise exception 'Satuan racikan "%" tidak cocok dengan hasil batch.', component_row.name;
+      end if;
+
+      return query
+      select expanded.result_name, expanded.result_amount, expanded.result_unit, expanded.result_area
+      from public.expand_kasir_recipe_ingredients(
+        component_row.id,
+        p_multiplier * component_amount / component_row.yield_quantity,
+        '[]'::jsonb,
+        array_append(p_path, p_recipe_id),
+        p_depth + 1
+      ) as expanded;
+      continue;
+    end if;
+
+    if jsonb_typeof(ingredient_entry) = 'object'
+      and ingredient_entry ->> 'type' = 'choice' then
+      if recipe_row.is_prep_recipe then
+        raise exception 'Racikan batch tidak boleh memiliki pilihan bahan Kasir.';
+      end if;
+      choice_id := trim(coalesce(ingredient_entry ->> 'id', ''));
+      if choice_id = '' or jsonb_typeof(ingredient_entry -> 'options') is distinct from 'array' then
+        raise exception 'Pilihan bahan pada resep "%" tidak valid.', recipe_row.name;
+      end if;
+      if jsonb_array_length(ingredient_entry -> 'options') < 2 then
+        raise exception 'Pilihan bahan pada resep "%" tidak valid.', recipe_row.name;
+      end if;
+      select count(*) into choice_selection_count
+      from jsonb_array_elements(p_choices) as selection(value)
+      where selection.value ->> 'choice_id' = choice_id;
+      if choice_selection_count <> 1 then
+        raise exception 'Pilih satu opsi untuk % pada menu "%".',
+          coalesce(nullif(trim(ingredient_entry ->> 'name'), ''), 'bahan'),
+          recipe_row.name;
+      end if;
+      select selection.value ->> 'option_id' into selected_option_id
+      from jsonb_array_elements(p_choices) as selection(value)
+      where selection.value ->> 'choice_id' = choice_id;
+      select option.value into selected_choice_option
+      from jsonb_array_elements(ingredient_entry -> 'options') as option(value)
+      where option.value ->> 'id' = selected_option_id;
+      if not found then
+        raise exception 'Opsi yang dipilih untuk % pada menu "%" tidak tersedia.',
+          coalesce(nullif(trim(ingredient_entry ->> 'name'), ''), 'bahan'),
+          recipe_row.name;
+      end if;
+      ingredient_entry := selected_choice_option;
+    end if;
+
+    if jsonb_typeof(ingredient_entry) = 'array' then
+      if jsonb_array_length(ingredient_entry) < 3 then
+        raise exception 'Format bahan pada resep "%" tidak lengkap.', recipe_row.name;
+      end if;
+      ingredient_name := trim(coalesce(ingredient_entry ->> 0, ''));
+      ingredient_amount := nullif(trim(ingredient_entry ->> 1), '')::numeric;
+      ingredient_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 2);
+      ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 3), ''), 'barista');
+    elsif jsonb_typeof(ingredient_entry) = 'object' then
+      ingredient_name := trim(coalesce(ingredient_entry ->> 'name', ''));
+      ingredient_amount := nullif(trim(ingredient_entry ->> 'amount'), '')::numeric;
+      ingredient_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 'unit');
+      ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 'area'), ''), 'barista');
+    else
+      raise exception 'Format bahan pada resep "%" tidak valid.', recipe_row.name;
+    end if;
+
+    if ingredient_name = '' or ingredient_amount is null or ingredient_amount <= 0
+      or ingredient_unit = ''
+      or ingredient_area not in ('waiter', 'barista', 'kitchen') then
+      raise exception 'Bahan pada resep "%" tidak valid.', recipe_row.name;
+    end if;
+
+    result_name := ingredient_name;
+    result_amount := ingredient_amount * p_multiplier;
+    result_unit := ingredient_unit;
+    result_area := ingredient_area;
+    return next;
+  end loop;
+end;
+$$;
+
+alter function public.expand_kasir_recipe_ingredients(text, numeric, jsonb, text[], integer) owner to postgres;
+revoke all on function public.expand_kasir_recipe_ingredients(text, numeric, jsonb, text[], integer)
+  from public, anon, authenticated;
+
 create or replace function public.apply_kasir_recipe_out(
   p_operational_date date,
   p_area text,
@@ -2536,6 +3109,7 @@ declare
   product_row public.products%rowtype;
   recipe_row public.barista_recipes_shared%rowtype;
   requested_item record;
+  expanded_ingredient record;
   charge_row record;
   order_item_id bigint;
   recipe_match_count integer;
@@ -2594,6 +3168,10 @@ begin
           or char_length(entry.value ->> 'notes') > 500
         )
       )
+      or (
+        entry.value ? 'recipe_choices'
+        and jsonb_typeof(entry.value -> 'recipe_choices') is distinct from 'array'
+      )
       or case
         when coalesce(entry.value ->> 'product_id', '') ~ '^[1-9][0-9]*$'
           then (entry.value ->> 'product_id')::numeric > 9223372036854775807
@@ -2606,6 +3184,25 @@ begin
       end
   ) then
     raise exception 'Detail produk atau jumlah pesanan tidak valid.';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_items) as entry(value)
+    cross join lateral jsonb_array_elements(
+      case
+        when jsonb_typeof(entry.value -> 'recipe_choices') = 'array'
+          then entry.value -> 'recipe_choices'
+        else '[]'::jsonb
+      end
+    ) as selection(value)
+    where jsonb_typeof(selection.value) is distinct from 'object'
+      or coalesce(selection.value ->> 'choice_id', '') = ''
+      or length(selection.value ->> 'choice_id') > 200
+      or coalesce(selection.value ->> 'option_id', '') = ''
+      or length(selection.value ->> 'option_id') > 200
+  ) then
+    raise exception 'Pilihan bahan pada detail pesanan tidak valid.';
   end if;
 
   if exists (
@@ -2685,12 +3282,15 @@ begin
   for requested_item in
     select (entry.value ->> 'product_id')::bigint as product_id,
            trim(coalesce(entry.value ->> 'notes', '')) as notes,
+           coalesce(entry.value -> 'recipe_choices', '[]'::jsonb) as recipe_choices,
            sum((entry.value ->> 'quantity')::numeric)::integer as quantity
     from jsonb_array_elements(p_items) as entry(value)
     group by (entry.value ->> 'product_id')::bigint,
-             trim(coalesce(entry.value ->> 'notes', ''))
+             trim(coalesce(entry.value ->> 'notes', '')),
+             coalesce(entry.value -> 'recipe_choices', '[]'::jsonb)
     order by (entry.value ->> 'product_id')::bigint,
-             trim(coalesce(entry.value ->> 'notes', ''))
+             trim(coalesce(entry.value ->> 'notes', '')),
+             coalesce(entry.value -> 'recipe_choices', '[]'::jsonb)
   loop
     select * into product_row
     from public.products
@@ -2720,6 +3320,7 @@ begin
     select count(*) into recipe_match_count
     from public.barista_recipes_shared
     where is_active
+      and not is_prep_recipe
       and recipe_area = product_row.recipe_area
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(product_row.name);
@@ -2730,6 +3331,7 @@ begin
       select * into recipe_row
       from public.barista_recipes_shared
       where is_active
+        and not is_prep_recipe
         and recipe_area = product_row.recipe_area
         and public.normalize_kasir_recipe_name(name)
         = public.normalize_kasir_recipe_name(product_row.name)
@@ -2744,10 +3346,12 @@ begin
     order_subtotal := order_subtotal + item_subtotal;
 
     insert into public.order_items (
-      order_id, product_id, product_name, quantity, price, subtotal, notes, stock_reserved
+      order_id, product_id, product_name, quantity, price, subtotal, notes,
+      recipe_choices, stock_reserved
     ) values (
       order_row_id, product_row.id, product_row.name, requested_item.quantity,
-      product_row.price, item_subtotal, requested_item.notes, product_row.menu_stock_limit > 0
+      product_row.price, item_subtotal, requested_item.notes,
+      requested_item.recipe_choices, product_row.menu_stock_limit > 0
     )
     returning id into order_item_id;
 
@@ -2759,52 +3363,24 @@ begin
     end if;
 
     if not recipe_is_usable then
+      if jsonb_array_length(requested_item.recipe_choices) > 0 then
+        raise exception 'Opsi bahan tidak cocok dengan resep menu "%".', product_row.name;
+      end if;
       continue;
     end if;
 
-    for ingredient_entry in
-      select ingredient.value
-      from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+    for expanded_ingredient in
+      select *
+      from public.expand_kasir_recipe_ingredients(
+        recipe_row.id,
+        requested_item.quantity,
+        requested_item.recipe_choices
+      )
     loop
-      if jsonb_typeof(ingredient_entry) = 'array' then
-        if jsonb_array_length(ingredient_entry) < 3 then
-          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-          continue;
-        end if;
-        ingredient_name := trim(coalesce(ingredient_entry ->> 0, ''));
-        ingredient_amount_text := nullif(trim(ingredient_entry ->> 1), '');
-        source_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 2);
-        ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 3), ''), 'barista');
-      elsif jsonb_typeof(ingredient_entry) = 'object' then
-        ingredient_name := trim(coalesce(ingredient_entry ->> 'name', ''));
-        ingredient_amount_text := nullif(trim(ingredient_entry ->> 'amount'), '');
-        source_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 'unit');
-        ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 'area'), ''), 'barista');
-      else
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-        continue;
-      end if;
-
-      if coalesce(ingredient_amount_text, '') !~
-        '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$' then
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-        continue;
-      end if;
-
-      begin
-        ingredient_amount := ingredient_amount_text::numeric;
-      exception
-        when invalid_text_representation or numeric_value_out_of_range then
-          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-          continue;
-      end;
-
-      if ingredient_name = '' or ingredient_amount <= 0
-        or coalesce(source_unit, '') = ''
-        or ingredient_area not in ('waiter', 'barista', 'kitchen') then
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-        continue;
-      end if;
+      ingredient_name := expanded_ingredient.result_name;
+      ingredient_amount := expanded_ingredient.result_amount;
+      source_unit := expanded_ingredient.result_unit;
+      ingredient_area := expanded_ingredient.result_area;
 
       inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
       select id, name, unit
@@ -2830,7 +3406,7 @@ begin
         end;
       end if;
       consumption_amount := public.convert_kasir_recipe_quantity(
-        ingredient_amount * requested_item.quantity,
+        ingredient_amount,
         source_unit,
         target_unit
       );
@@ -3061,8 +3637,8 @@ as $$
 declare
   order_item record;
   recipe_row public.barista_recipes_shared%rowtype;
+  expanded_ingredient record;
   recipe_match_count integer;
-  ingredient_entry jsonb;
   ingredient_name text;
   ingredient_area text;
   source_unit text;
@@ -3073,7 +3649,7 @@ declare
   inventory_name text;
 begin
   for order_item in
-    select item.id, item.product_name, item.quantity,
+    select item.id, item.product_name, item.quantity, item.recipe_choices,
       coalesce(product.recipe_area, 'barista') as recipe_area
     from public.order_items as item
     left join public.products as product on product.id = item.product_id
@@ -3083,6 +3659,7 @@ begin
     select count(*) into recipe_match_count
     from public.barista_recipes_shared
     where is_active
+      and not is_prep_recipe
       and recipe_area = order_item.recipe_area
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(order_item.product_name);
@@ -3090,6 +3667,7 @@ begin
       select count(*) into recipe_match_count
       from public.barista_recipes_shared
       where recipe_area = order_item.recipe_area
+        and not is_prep_recipe
         and public.normalize_kasir_recipe_name(name)
         = public.normalize_kasir_recipe_name(order_item.product_name);
     end if;
@@ -3101,6 +3679,7 @@ begin
     select * into recipe_row
     from public.barista_recipes_shared
     where recipe_area = order_item.recipe_area
+      and not is_prep_recipe
       and public.normalize_kasir_recipe_name(name)
       = public.normalize_kasir_recipe_name(order_item.product_name)
     order by is_active desc, updated_at desc, id
@@ -3110,35 +3689,18 @@ begin
         order_item.product_name;
     end if;
 
-    for ingredient_entry in
-      select ingredient.value
-      from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+    for expanded_ingredient in
+      select *
+      from public.expand_kasir_recipe_ingredients(
+        recipe_row.id,
+        order_item.quantity,
+        order_item.recipe_choices
+      )
     loop
-      if jsonb_typeof(ingredient_entry) = 'array' then
-        if jsonb_array_length(ingredient_entry) < 3 then
-          raise exception 'Format bahan pada resep "%" tidak lengkap.', recipe_row.name;
-        end if;
-        ingredient_name := trim(coalesce(ingredient_entry ->> 0, ''));
-        ingredient_amount := nullif(trim(ingredient_entry ->> 1), '')::numeric;
-        source_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 2);
-        ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 3), ''), 'barista');
-      elsif jsonb_typeof(ingredient_entry) = 'object' then
-        ingredient_name := trim(coalesce(ingredient_entry ->> 'name', ''));
-        ingredient_amount := nullif(trim(ingredient_entry ->> 'amount'), '')::numeric;
-        source_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 'unit');
-        ingredient_area := coalesce(nullif(trim(ingredient_entry ->> 'area'), ''), 'barista');
-      else
-        raise exception 'Format bahan pada resep "%" tidak valid.', recipe_row.name;
-      end if;
-
-      if ingredient_name = '' or ingredient_amount is null or ingredient_amount <= 0
-        or source_unit = '' then
-        raise exception 'Takaran bahan pada resep "%" tidak valid.', recipe_row.name;
-      end if;
-      if ingredient_area not in ('waiter', 'barista', 'kitchen') then
-        raise exception 'Area bahan "%" pada resep "%" tidak valid.',
-          ingredient_name, recipe_row.name;
-      end if;
+      ingredient_name := expanded_ingredient.result_name;
+      ingredient_amount := expanded_ingredient.result_amount;
+      source_unit := expanded_ingredient.result_unit;
+      ingredient_area := expanded_ingredient.result_area;
 
       select id, name, unit
       into inventory_item_id, inventory_name, target_unit
@@ -3163,7 +3725,7 @@ begin
         end;
       end if;
       consumption_amount := public.convert_kasir_recipe_quantity(
-        ingredient_amount * order_item.quantity,
+        ingredient_amount,
         source_unit,
         target_unit
       );
@@ -3335,16 +3897,20 @@ begin
         from public.kasir_order_recipe_consumptions as consumption_row
         where consumption_row.order_item_id = order_item.id
       )
-      and not exists (
+      and exists (
         select 1
         from public.barista_recipes_shared as recipe
         left join public.products as product on product.id = order_item.product_id
+        cross join lateral public.expand_kasir_recipe_ingredients(
+          recipe.id,
+          order_item.quantity,
+          order_item.recipe_choices
+        ) as expected
         where recipe.is_active
+          and not recipe.is_prep_recipe
           and recipe.recipe_area = coalesce(product.recipe_area, 'barista')
           and public.normalize_kasir_recipe_name(recipe.name)
             = public.normalize_kasir_recipe_name(order_item.product_name)
-          and jsonb_typeof(recipe.ingredients) = 'array'
-          and jsonb_array_length(recipe.ingredients) = 0
       )
   ) then
     raise exception 'Sebagian rincian resep transaksi ini tidak tersedia, sehingga pembatalan penuh tidak dapat dipastikan.';

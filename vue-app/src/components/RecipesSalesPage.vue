@@ -1,16 +1,23 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import InventoryItemPicker from "./InventoryItemPicker.vue";
 import { showToast, watchForToast } from "../domain/toast.js";
 import { requestConfirmation } from "../domain/confirmation.js";
-import { getInventoryShiftAccess, todayJakarta } from "../domain/inventory.js";
+import {
+  getInventoryShiftAccess,
+  sortInventoryItemsByName,
+  todayJakarta
+} from "../domain/inventory.js";
 import {
   applyRecipeUsageToRecords,
   applyRecipeOverrides,
   detachRecipeOutWithoutSales,
+  expandRecipeIngredients,
   inferMenuGroup,
   normalizeCustomRecipes,
   normalizeKasirMenuRows,
+  normalizeRecipeComposition,
   normalizeRecipeIngredients,
   normalizeRecipeOverrides,
   partitionSharedRecipes,
@@ -90,6 +97,9 @@ const recipeDraft = ref({
   name: "",
   category: "",
   menu_group: "Minuman",
+  is_prep_recipe: false,
+  yield_quantity: "1",
+  yield_unit: "porsi",
   ingredients: []
 });
 const recipeEditError = ref("");
@@ -105,11 +115,6 @@ watch([statusMessage, statusType], ([message, type]) => {
   if (message && type === "error") showToast(message);
 });
 
-const bundledRecipes = computed(() =>
-  typeof window !== "undefined" && Array.isArray(window.baristaRecipes)
-    ? window.baristaRecipes
-    : []
-);
 const sharedRecipeArea = computed(() =>
   isAdmin()
     ? selectedRecipeArea.value
@@ -118,22 +123,13 @@ const sharedRecipeArea = computed(() =>
       : "barista"
 );
 const sharedRecipes = computed(() => {
-  const sharedById = new Map(sharedRecipeRows.value.map(recipe => [recipe.id, recipe]));
-  const bundledIds = new Set(bundledRecipes.value.map(recipe => recipe.id));
-  const baristaRecipes = sharedRecipeArea.value === "barista"
-    ? bundledRecipes.value
-        .filter(recipe => !archivedSharedRecipeIds.value.has(recipe.id))
-        .map(recipe => sharedById.get(recipe.id) || recipe)
-    : [];
-  return [
-    ...baristaRecipes,
-    ...sharedRecipeRows.value.filter(recipe =>
-      recipe.recipe_area === sharedRecipeArea.value && !bundledIds.has(recipe.id)
-    )
-  ];
+  return sharedRecipeRows.value.filter(recipe =>
+    recipe.recipe_area === sharedRecipeArea.value &&
+    !archivedSharedRecipeIds.value.has(recipe.id)
+  );
 });
 const recipeSourceRecipes = computed(() => [
-  ...bundledRecipes.value,
+  ...sharedRecipeRows.value,
   ...customRecipes.value
 ]);
 const recipes = computed(() =>
@@ -145,6 +141,9 @@ const editingRecipe = computed(() =>
   recipes.value.find(recipe => recipe.id === editingRecipeId.value) || null
 );
 const categories = computed(() => [...new Set(recipes.value.map(recipe => recipe.category))]);
+const prepRecipes = computed(() =>
+  recipes.value.filter(recipe => recipe.is_prep_recipe)
+);
 const subcategoriesForDraft = computed(() =>
   menuCategories.value
     .filter(item => item.menu_group === recipeDraft.value.menu_group)
@@ -331,14 +330,14 @@ function saveRecipeSales(salesByDate) {
 
 function normalizeCatalog(items) {
   if (!Array.isArray(items)) return [];
-  return items
+  return sortInventoryItemsByName(items
     .filter(item => item && typeof item.name === "string" && item.name.trim())
     .map((item, index) => ({
       id: item.id ?? null,
       name: item.name.trim(),
       unit: String(item.unit || "").trim(),
       sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : index
-    }));
+    })));
 }
 
 async function loadCatalogs() {
@@ -360,16 +359,10 @@ async function loadCatalogs() {
 }
 
 async function syncKasirMenuProducts(recipes, recipeArea = sharedRecipeArea.value) {
-  const bundledNames = new Map(
-    recipeArea === "barista"
-      ? bundledRecipes.value.map(recipe => [recipe.id, recipe.name])
-      : []
+  const menus = normalizeKasirMenuRows(
+    recipes.filter(recipe => !recipe.is_prep_recipe),
+    recipeArea
   );
-  const recipesWithLegacyNames = recipes.map(recipe => {
-    const legacyName = bundledNames.get(recipe.id);
-    return legacyName ? { ...recipe, legacy_name: legacyName } : recipe;
-  });
-  const menus = normalizeKasirMenuRows(recipesWithLegacyNames, recipeArea);
   const { error } = await supabase.rpc(
     "sync_kasir_products_from_barista_recipes",
     { p_menus: menus, p_recipe_area: recipeArea }
@@ -434,61 +427,49 @@ async function loadSharedRecipes() {
   const recipeArea = sharedRecipeArea.value;
   const { data, error } = await supabase
     .from("barista_recipes_shared")
-    .select("id, recipe_area, menu_group, name, category, ingredients, is_active, updated_at")
+    .select("id, recipe_area, menu_group, name, category, ingredients, is_prep_recipe, yield_quantity, yield_unit, source_name, is_active, updated_at")
     .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
   if (recipeArea !== sharedRecipeArea.value) return;
 
-  let sharedRows = data || [];
-  const sharedIds = new Set(sharedRows.map(recipe => recipe.id));
-  const missingBundledRecipes = recipeArea === "barista"
-    ? bundledRecipes.value.filter(item => !sharedIds.has(item.id))
-    : [];
-  if (missingBundledRecipes.length && isAdmin()) {
-    const { error: seedError } = await supabase
-      .from("barista_recipes_shared")
-      .upsert(
-        missingBundledRecipes.map(recipe => ({
-          ...recipe,
-          recipe_area: "barista",
-          menu_group: inferMenuGroup(recipe.category),
-          updated_by: props.user.id,
-          is_active: true
-        })),
-        { onConflict: "id", ignoreDuplicates: true }
-      );
-    if (seedError) throw seedError;
-
-    const { data: refreshedRows, error: refreshError } = await supabase
-      .from("barista_recipes_shared")
-      .select("id, recipe_area, menu_group, name, category, ingredients, is_active, updated_at")
-      .eq("recipe_area", recipeArea)
-      .order("name", { ascending: true });
-    if (refreshError) throw refreshError;
-    sharedRows = refreshedRows || [];
-    if (recipeArea !== sharedRecipeArea.value) return;
-  }
+  const sharedRows = data || [];
   archivedSharedRecipeIds.value = new Set(
     sharedRows.filter(recipe => recipe.is_active === false).map(recipe => recipe.id)
   );
   const validSharedRows = [];
-  const incompleteBundledRecipes = [];
-  for (const recipe of sharedRows.filter(item => item.is_active !== false)) {
+  const incompleteSharedRecipes = [];
+  for (const recipe of sharedRows.filter(item => isTester() || item.is_active !== false)) {
     try {
       validSharedRows.push(...normalizeSharedRecipes([recipe]));
     } catch (error) {
-      const bundledRecipe = recipeArea === "barista"
-        ? bundledRecipes.value.find(item => item.id === recipe.id)
-        : null;
-      if (!bundledRecipe) throw error;
-      console.error(`Resep bawaan "${recipe.name}" belum lengkap:`, error);
-      incompleteBundledRecipes.push(recipe.name);
+      if (!(error instanceof Error) || !/^Bahan \d+ pada resep /.test(error.message) ||
+          recipe.is_prep_recipe === true) {
+        throw error;
+      }
+      const [incompleteRecipe] = normalizeSharedRecipes([{
+        ...recipe,
+        ingredients: []
+      }]);
+      incompleteRecipe.ingredients = recipe.ingredients;
+      incompleteSharedRecipes.push(incompleteRecipe);
+      console.error(`Resep "${recipe.name}" memiliki takaran yang belum lengkap:`, error);
     }
   }
   const { recipes: validRecipes, duplicates } = partitionSharedRecipes(
     validSharedRows
   );
+  const recipeNames = new Set(validRecipes.map(recipe =>
+    recipe.name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")
+  ));
+  for (const recipe of incompleteSharedRecipes) {
+    const key = recipe.name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+    if (recipeNames.has(key)) duplicates.push(recipe);
+    else {
+      recipeNames.add(key);
+      validRecipes.push(recipe);
+    }
+  }
   if (recipeArea !== sharedRecipeArea.value) return;
   sharedRecipeRows.value = validRecipes;
   duplicateSharedRecipes.value = duplicates;
@@ -514,9 +495,9 @@ async function loadSharedRecipes() {
     );
     return;
   }
-  if (incompleteBundledRecipes.length) {
+  if (incompleteSharedRecipes.length) {
     setStatus(
-      `${incompleteBundledRecipes.length} resep bawaan belum lengkap takarannya. Judul tetap disinkronkan sebagai menu, tetapi checkout menu tersebut akan ditolak sampai resep diperbaiki.`,
+      `${incompleteSharedRecipes.length} resep memiliki takaran yang belum lengkap. Perbaiki resep sebelum menghitung pemakaian bahannya.`,
       "warn"
     );
   }
@@ -593,7 +574,26 @@ function calculateRecipeUsage(sales) {
   for (const recipe of recipes.value) {
     const quantitySold = Number(sales[recipe.id]) || 0;
     if (quantitySold <= 0) continue;
-    for (const [ingredient, amount, unit, sourceArea, sourceNote] of recipe.ingredients) {
+    let expandedIngredients;
+    try {
+      expandedIngredients = expandRecipeIngredients(
+        recipes.value,
+        recipe.id,
+        quantitySold,
+        [],
+        true
+      );
+    } catch (error) {
+      incomplete.push({
+        recipe: recipe.name,
+        area: recipe.recipe_area,
+        quantitySold,
+        ingredient: "Racikan",
+        note: error instanceof Error ? error.message : "Komposisi racikan tidak valid."
+      });
+      continue;
+    }
+    for (const [ingredient, amount, unit, sourceArea, sourceNote] of expandedIngredients) {
       const requestedArea = RECIPE_INVENTORY_AREAS.includes(sourceArea) ? sourceArea : undefined;
       const note = sourceNote || (sourceArea && !requestedArea ? sourceArea : "");
       const inventoryMatch = findCatalogItem(ingredient, requestedArea);
@@ -610,7 +610,7 @@ function calculateRecipeUsage(sales) {
         continue;
       }
 
-      const totalAmount = amount * quantitySold;
+      const totalAmount = amount;
       if (!inventoryMatch) {
         const key = `${area}|${recipeKey(ingredient)}|${normalizeUnit(unit)}`;
         const entry = unmatched.get(key) || {
@@ -681,9 +681,36 @@ function startEditingRecipe(recipe) {
     name: recipe.name,
     category: recipe.category,
     menu_group: recipe.menu_group || inferMenuGroup(recipe.category),
-    ingredients: recipe.ingredients.map(([name, amount, unit, sourceArea]) => {
+    is_prep_recipe: recipe.is_prep_recipe,
+    yield_quantity: String(recipe.yield_quantity || 1),
+    yield_unit: recipe.yield_unit || "porsi",
+    ingredients: recipe.ingredients.map(entry => {
+      if (entry?.type === "choice") {
+        return {
+          type: "choice",
+          id: entry.id,
+          name: entry.name,
+          options: entry.options.map(option => ({
+            id: option.id,
+            area: option.area,
+            name: option.name,
+            amount: String(option.amount),
+            unit: option.unit
+          }))
+        };
+      }
+      if (entry?.type === "component") {
+        return {
+          type: "component",
+          recipe_id: entry.recipe_id,
+          amount: String(entry.amount),
+          unit: entry.unit
+        };
+      }
+      const [name, amount, unit, sourceArea] = entry;
       const resolved = findCatalogItem(name, sourceArea);
       return {
+        type: "inventory",
         area: resolved?.area || (RECIPE_INVENTORY_AREAS.includes(sourceArea) ? sourceArea : "barista"),
         name: resolved?.item.name || "",
         amount: Number.isFinite(amount) ? String(amount) : "",
@@ -705,7 +732,11 @@ function startCreatingRecipe() {
     name: "",
     category: "",
     menu_group: sharedRecipeArea.value === "kitchen" ? "Makanan" : "Minuman",
+    is_prep_recipe: false,
+    yield_quantity: "1",
+    yield_unit: "porsi",
     ingredients: [{
+      type: "inventory",
       area: sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista",
       name: "",
       amount: "",
@@ -748,11 +779,70 @@ function useNewSubcategory() {
 
 function addRecipeIngredient() {
   recipeDraft.value.ingredients.push({
+    type: "inventory",
     area: sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista",
     name: "",
     amount: "",
     unit: "g"
   });
+}
+
+function addRecipeComponent() {
+  if (recipeDraft.value.is_prep_recipe || !prepRecipes.value.length) return;
+  recipeDraft.value.ingredients.push({
+    type: "component",
+    recipe_id: "",
+    amount: "1",
+    unit: "porsi"
+  });
+}
+
+function addRecipeChoice() {
+  if (recipeDraft.value.is_prep_recipe) return;
+  const defaultArea = sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista";
+  recipeDraft.value.ingredients.push({
+    type: "choice",
+    id: crypto.randomUUID(),
+    name: "Beans",
+    options: [0, 1].map(() => ({
+      id: crypto.randomUUID(),
+      area: defaultArea,
+      name: "",
+      amount: "",
+      unit: "g"
+    }))
+  });
+}
+
+function addRecipeChoiceOption(choice) {
+  const defaultArea = sharedRecipeArea.value === "kitchen" ? "kitchen" : "barista";
+  choice.options.push({
+    id: crypto.randomUUID(),
+    area: defaultArea,
+    name: "",
+    amount: "",
+    unit: "g"
+  });
+}
+
+function removeRecipeChoiceOption(choice, index) {
+  if (choice.options.length <= 2) return;
+  choice.options.splice(index, 1);
+}
+
+function changeRecipeChoiceArea(option) {
+  option.name = "";
+  option.unit = "g";
+}
+
+function selectRecipeChoiceOption(option, inventoryItem) {
+  option.name = inventoryItem.name;
+  if (inventoryItem?.unit) option.unit = inventoryItem.unit;
+}
+
+function selectRecipeComponent(ingredient) {
+  const component = prepRecipes.value.find(recipe => recipe.id === ingredient.recipe_id);
+  ingredient.unit = component?.yield_unit || "";
 }
 
 function removeRecipeIngredient(index) {
@@ -773,9 +863,8 @@ function recipeUnitOptions(ingredient) {
   ].filter(Boolean))];
 }
 
-function selectRecipeIngredient(ingredient) {
-  const inventoryItem = catalogs.value[ingredient.area]
-    ?.find(item => item.name === ingredient.name);
+function selectRecipeIngredient(ingredient, inventoryItem) {
+  ingredient.name = inventoryItem.name;
   if (inventoryItem?.unit) ingredient.unit = inventoryItem.unit;
 }
 
@@ -792,6 +881,9 @@ function closeRecipeEditor(force = false) {
     name: "",
     category: "",
     menu_group: "Minuman",
+    is_prep_recipe: false,
+    yield_quantity: "1",
+    yield_unit: "porsi",
     ingredients: []
   };
   isAddingSubcategory.value = false;
@@ -816,25 +908,30 @@ async function saveRecipeEdit() {
       ? String(recipeDraft.value.category || "").trim()
       : editingRecipe.value.category;
     const menuGroup = shared ? String(recipeDraft.value.menu_group || "") : "";
+    const isPrepRecipe = shared && recipeDraft.value.is_prep_recipe;
     if (!recipeName || recipeName.length > 80) {
       throw new Error("Judul menu wajib diisi dan maksimal 80 karakter.");
     }
     if (!recipeCategory || recipeCategory.length > 40) {
-      throw new Error("Subkategori wajib diisi dan maksimal 40 karakter.");
+      throw new Error(isPrepRecipe
+        ? "Jenis racikan wajib diisi dan maksimal 40 karakter."
+        : "Subkategori wajib diisi dan maksimal 40 karakter.");
     }
     if (shared) {
       if (!["Makanan", "Minuman"].includes(menuGroup)) {
         throw new Error("Pilih kelompok menu Makanan atau Minuman.");
       }
-      const existingCategory = menuCategories.value.find(item =>
-        recipeKey(item.name) === recipeKey(recipeCategory)
-      );
-      if (existingCategory && existingCategory.menu_group !== menuGroup) {
-        throw new Error(
-          `Subkategori "${existingCategory.name}" sudah digunakan untuk kelompok ${existingCategory.menu_group}.`
+      if (!isPrepRecipe) {
+        const existingCategory = menuCategories.value.find(item =>
+          recipeKey(item.name) === recipeKey(recipeCategory)
         );
+        if (existingCategory && existingCategory.menu_group !== menuGroup) {
+          throw new Error(
+            `Subkategori "${existingCategory.name}" sudah digunakan untuk kelompok ${existingCategory.menu_group}.`
+          );
+        }
+        if (existingCategory) recipeCategory = existingCategory.name;
       }
-      if (existingCategory) recipeCategory = existingCategory.name;
       if (recipes.value.some(recipe =>
         recipe.id !== editingRecipe.value?.id &&
         recipeKey(recipe.name) === recipeKey(recipeName)
@@ -842,17 +939,47 @@ async function saveRecipeEdit() {
         throw new Error(`Menu "${recipeName}" sudah ada.`);
       }
     }
-    const ingredients = normalizeRecipeIngredients(
-      recipeDraft.value.ingredients,
-      catalogs.value,
-      shared
-    );
-    for (const [name, , unit, area] of ingredients) {
+    const ingredients = shared
+      ? normalizeRecipeComposition(
+          recipeDraft.value.ingredients,
+          catalogs.value,
+          prepRecipes.value
+        )
+      : normalizeRecipeIngredients(recipeDraft.value.ingredients, catalogs.value);
+    const inventoryIngredients = ingredients.flatMap(ingredient => {
+      if (ingredient?.type === "component") return [];
+      if (ingredient?.type === "choice") {
+        return ingredient.options.map(option => [
+          option.name,
+          option.amount,
+          option.unit,
+          option.area
+        ]);
+      }
+      return [ingredient];
+    });
+    for (const ingredient of inventoryIngredients) {
+      const [name, , unit, area] = ingredient;
       const inventoryItem = catalogs.value[area].find(item => item.name === name);
       const inventoryUnit = String(inventoryItem?.unit || unit).trim();
       if (convertQuantity(1, unit, inventoryUnit) === null) {
         throw new Error(`Satuan ${unit} tidak cocok dengan satuan ${inventoryUnit} pada ${name} (${area}).`);
       }
+    }
+    const yieldQuantity = isPrepRecipe
+        ? Number(String(recipeDraft.value.yield_quantity || "").trim().replace(",", "."))
+        : 1;
+    const yieldUnit = String(recipeDraft.value.yield_unit || "").trim();
+    if (isPrepRecipe && (!Number.isFinite(yieldQuantity) || yieldQuantity <= 0 || !yieldUnit || yieldUnit.length > 20)) {
+        throw new Error("Hasil racikan harus memiliki jumlah dan satuan yang valid.");
+    }
+    if (isPrepRecipe && ingredients.length === 0) {
+        throw new Error("Tambahkan minimal satu bahan inventory langsung ke racikan.");
+    }
+    if (isPrepRecipe && ingredients.some(entry =>
+      entry?.type === "component" || entry?.type === "choice"
+    )) {
+        throw new Error("Racikan batch hanya boleh berisi bahan inventory langsung.");
     }
 
     if (isCreatingRecipe.value) {
@@ -860,6 +987,7 @@ async function saveRecipeEdit() {
         id: `${shared ? "shared" : "custom"}-${crypto.randomUUID()}`,
         ...(shared ? { recipe_area: sharedRecipeArea.value } : {}),
         ...(shared ? { menu_group: menuGroup } : {}),
+        ...(shared ? { is_prep_recipe: isPrepRecipe, yield_quantity: yieldQuantity, yield_unit: yieldUnit || "porsi" } : {}),
         name: recipeName,
         category: recipeCategory,
         ingredients
@@ -891,6 +1019,9 @@ async function saveRecipeEdit() {
         id: editingRecipe.value.id,
         recipe_area: sharedRecipeArea.value,
         menu_group: menuGroup,
+        is_prep_recipe: isPrepRecipe,
+        yield_quantity: isPrepRecipe ? yieldQuantity : 1,
+        yield_unit: isPrepRecipe ? yieldUnit : "porsi",
         name: recipeName,
         category: recipeCategory,
         ingredients
@@ -1090,6 +1221,14 @@ function canArchiveRecipe(recipe) {
 
 async function archiveSharedRecipe(recipe) {
   if (!canArchiveRecipe(recipe) || applying.value || !supabase || !props.user?.id) return;
+  const dependentRecipe = sharedRecipeRows.value.find(item =>
+    item.is_active !== false &&
+    item.ingredients.some(entry => entry?.type === "component" && entry.recipe_id === recipe.id)
+  );
+  if (recipe.is_prep_recipe && dependentRecipe) {
+    reportError(`Racikan ${recipe.name} masih digunakan oleh ${dependentRecipe.name}. Hapus atau ganti racikan dari menu tersebut terlebih dahulu.`);
+    return;
+  }
   const confirmed = await requestConfirmation(
     `Hapus menu "${recipe.name}" dari daftar Resep dan Kasir? Riwayat transaksi dan rincian resep lama tetap disimpan.`,
     { confirmLabel: "Hapus menu", tone: "danger" }
@@ -1676,14 +1815,13 @@ onMounted(async () => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   if ((props.mode === "salesUpload" && !isTester()) ||
       (props.mode === "recipes" && !isTester() && !isSharedRecipeUser())) {
-    reportError("Upload Penjualan hanya tersedia untuk Testing; resep bersama tersedia untuk Admin, Barista, dan Kitchen.");
+    reportError("Upload Penjualan hanya tersedia untuk Testing; resep bersama tersedia untuk Admin, Barista, Kitchen, dan Testing.");
     return;
   }
   try {
     if (isTester()) {
       recipeSalesByDate.value = readRecipeSales();
       customRecipes.value = readCustomRecipes();
-      recipeOverrides.value = readRecipeOverrides();
       const database = readLocalInventory();
       const detachedRecords = detachRecipeOutWithoutSales(
         database.records,
@@ -1697,10 +1835,11 @@ onMounted(async () => {
     }
     await Promise.all([
       loadCatalogs(),
-      isSharedRecipeUser() ? loadSharedRecipes() : Promise.resolve()
+      isSharedRecipeUser() || isTester() ? loadSharedRecipes() : Promise.resolve()
     ]);
+    if (isTester()) recipeOverrides.value = readRecipeOverrides();
     if (!recipes.value.length && sharedRecipeArea.value !== "kitchen") {
-      setStatus("Data resep tidak tersedia. Pastikan barista_recipes.js dimuat oleh aplikasi Vue.", "warn");
+      setStatus("Data resep tidak tersedia. Pastikan resep awal sudah dimasukkan ke Supabase.", "warn");
     } else if (isTester()) {
       const activeSales = currentSales.value;
       if (Object.values(activeSales).some(quantity => Number(quantity) > 0)) {
@@ -1725,7 +1864,8 @@ function onSharedDataUpdated(event) {
       reportError(error, "Gagal memuat ulang kategori Kasir: ")
     );
   }
-  if (event.detail?.table === "barista_recipes_shared" && isSharedRecipeUser()) {
+  if (event.detail?.table === "barista_recipes_shared" &&
+      (isSharedRecipeUser() || isTester())) {
     void loadSharedRecipes().catch(error => reportError(error, "Gagal memuat ulang resep bersama: "));
   }
   if (event.detail?.table === "products" && (isAdmin() || isBarista())) {
@@ -1770,7 +1910,7 @@ onBeforeUnmount(() => {
           :disabled="applying"
           @click="startCreatingRecipe"
         >
-          Tambah Menu
+          Tambah Menu / Racikan
         </button>
         <button
           v-if="isAdmin()"
@@ -1816,7 +1956,11 @@ onBeforeUnmount(() => {
           <li v-for="recipe in duplicateSharedRecipes" :key="recipe.id">
             <div>
               <strong>{{ recipe.name }}</strong>
-              <small>{{ recipe.category }} · {{ recipe.ingredients.map(([name, amount, unit]) => `${name} ${amount ?? ""} ${unit || ""}`.trim()).join(", ") }}</small>
+              <small>{{ recipe.category }} · {{ recipe.ingredients.map(entry => entry?.type === "component"
+                ? `${entry.name} ${entry.amount} ${entry.unit}`
+                : entry?.type === "choice"
+                  ? `${entry.name}: ${entry.options.map(option => option.name).join(" / ")}`
+                  : `${entry[0]} ${entry[1] ?? ""} ${entry[2] || ""}`.trim()).join(", ") }}</small>
             </div>
             <button
               class="archive-recipe-button"
@@ -1871,15 +2015,33 @@ onBeforeUnmount(() => {
             </thead>
             <tbody>
               <tr v-for="recipe in visibleRecipes" :key="recipe.id">
-                <td><strong>{{ recipe.name }}</strong></td>
-                <td>{{ recipe.category }}</td>
+                <td>
+                  <strong>{{ recipe.name }}</strong>
+                  <small v-if="recipe.is_prep_recipe" class="recipe-type-label">
+                    Racikan · hasil {{ recipe.yield_quantity }} {{ recipe.yield_unit }}
+                  </small>
+                </td>
+                <td>{{ recipe.is_prep_recipe ? "Racikan" : recipe.category }}</td>
                 <td class="ingredients">
-                  <span v-if="!recipe.ingredients.length" class="muted">Tidak menggunakan bahan inventory</span>
-                  <span v-for="([name, amount, unit, sourceArea, note], index) in recipe.ingredients" :key="`${name}-${sourceArea}-${index}`">
-                    {{ name }}:
-                    <span v-if="Number.isFinite(amount) && unit">{{ amount }} {{ unit }}</span>
-                    <span v-else class="pill">{{ Number.isFinite(amount) ? `${amount} ` : "" }}{{ ingredientNote(sourceArea, note) }}</span>
-                    <small class="ingredient-area">· {{ ingredientAreaLabel(name, sourceArea) }}</small>
+                  <span v-if="recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">Belum ada bahan racikan</span>
+                  <span v-else-if="!recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">Tidak menggunakan bahan inventory</span>
+                  <span v-for="(entry, index) in recipe.ingredients" :key="`${recipe.id}-${index}`">
+                    <template v-if="entry?.type === 'choice'">
+                      {{ entry.name }}:
+                      <span v-for="(option, optionIndex) in entry.options" :key="option.id">
+                        {{ optionIndex ? " / " : "" }}{{ option.name }} {{ option.amount }} {{ option.unit }}
+                      </span>
+                      <small class="ingredient-area">· pilihan Kasir</small>
+                    </template>
+                    <template v-if="entry?.type === 'component'">
+                      {{ entry.name }}: {{ entry.amount }} {{ entry.unit }} · racikan
+                    </template>
+                    <template v-else-if="entry?.type !== 'choice'">
+                      {{ entry[0] }}:
+                      <span v-if="Number.isFinite(entry[1]) && entry[2]">{{ entry[1] }} {{ entry[2] }}</span>
+                      <span v-else class="pill">{{ Number.isFinite(entry[1]) ? `${entry[1]} ` : "" }}{{ ingredientNote(entry[3], entry[4]) }}</span>
+                      <small class="ingredient-area">· {{ ingredientAreaLabel(entry[0], entry[3]) }}</small>
+                    </template>
                   </span>
                 </td>
                 <td v-if="isTester()">
@@ -1900,7 +2062,8 @@ onBeforeUnmount(() => {
                   </div>
                 </td>
                 <td v-if="isAdmin()">
-                  <div v-if="kasirProductForRecipe(recipe)" class="recipe-price-editor">
+                  <span v-if="recipe.is_prep_recipe" class="muted">Racikan internal</span>
+                  <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-price-editor">
                     <span>Rp</span>
                     <input
                       v-model="kasirPriceDrafts[String(kasirProductForRecipe(recipe).id)]"
@@ -1921,7 +2084,8 @@ onBeforeUnmount(() => {
                   <span v-else class="muted">Produk belum tersinkron</span>
                 </td>
                 <td v-if="canManageBaristaAvailability()">
-                  <div v-if="kasirProductForRecipe(recipe)" class="recipe-availability-editor">
+                  <span v-if="recipe.is_prep_recipe" class="muted">Racikan internal</span>
+                  <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-availability-editor">
                     <small class="recipe-availability-status">
                       {{ kasirProductForRecipe(recipe).is_sold_out
                         ? "Sold Out"
@@ -2025,9 +2189,13 @@ onBeforeUnmount(() => {
           <header class="recipe-editor-heading">
             <div>
               <h2 id="recipe-edit-title">
-                {{ isCreatingRecipe ? "Tambah Menu" : `Edit resep ${editingRecipe.name}` }}
+                {{ isCreatingRecipe ? (recipeDraft.is_prep_recipe ? "Tambah Racikan" : "Tambah Menu") : `Edit resep ${editingRecipe.name}` }}
               </h2>
-              <p class="muted">Bahan resep opsional. Menu seperti Air Mineral tidak perlu bahan; bahan yang ditambahkan tetap tercatat ke pemakaian inventory.</p>
+              <p class="muted">
+                {{ recipeDraft.is_prep_recipe
+                  ? "Catat bahan mentah dan jumlah hasil batch racikan."
+                  : "Bahan racikan dihitung proporsional ke hasil batch, lalu setiap bahan mentah masuk ke Out inventory saat menu terjual." }}
+              </p>
             </div>
             <button
               class="secondary-button"
@@ -2041,17 +2209,24 @@ onBeforeUnmount(() => {
           </header>
           <form @submit.prevent="saveRecipeEdit">
             <div v-if="isAdmin() || isCreatingRecipe" class="recipe-details-fields">
+              <label v-if="isAdmin()">
+                <span>Jenis</span>
+                <select v-model="recipeDraft.is_prep_recipe" :disabled="applying">
+                  <option :value="false">Menu siap saji</option>
+                  <option :value="true">Racikan bahan (batch)</option>
+                </select>
+              </label>
               <label>
-                <span>Judul menu</span>
+                <span>{{ recipeDraft.is_prep_recipe ? "Nama racikan" : "Judul menu" }}</span>
                 <input
                   v-model="recipeDraft.name"
-                  aria-label="Judul menu"
+                  :aria-label="recipeDraft.is_prep_recipe ? 'Nama racikan' : 'Judul menu'"
                   maxlength="80"
                   :disabled="applying"
                   required
                 />
               </label>
-              <template v-if="isAdmin()">
+              <template v-if="isAdmin() && !recipeDraft.is_prep_recipe">
                 <label>
                   <span>Kelompok menu</span>
                   <select
@@ -2116,6 +2291,17 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </template>
+              <label v-else-if="isAdmin()">
+                <span>Jenis racikan</span>
+                <input
+                  v-model="recipeDraft.category"
+                  aria-label="Jenis racikan"
+                  maxlength="40"
+                  placeholder="Contoh: Bumbu"
+                  :disabled="applying"
+                  required
+                />
+              </label>
               <label v-else>
                 <span>Kategori</span>
                 <input
@@ -2130,6 +2316,28 @@ onBeforeUnmount(() => {
                   <option v-for="name in categories" :key="name" :value="name" />
                 </datalist>
               </label>
+              <label v-if="recipeDraft.is_prep_recipe">
+                <span>Hasil racikan</span>
+                <input
+                  v-model="recipeDraft.yield_quantity"
+                  aria-label="Jumlah hasil racikan"
+                  type="number"
+                  min="0.000001"
+                  step="any"
+                  :disabled="applying"
+                  required
+                />
+              </label>
+              <label v-if="recipeDraft.is_prep_recipe">
+                <span>Satuan hasil</span>
+                <input
+                  v-model="recipeDraft.yield_unit"
+                  aria-label="Satuan hasil racikan"
+                  maxlength="20"
+                  :disabled="applying"
+                  required
+                />
+              </label>
             </div>
             <div class="recipe-ingredient-list">
               <div
@@ -2137,6 +2345,127 @@ onBeforeUnmount(() => {
                 :key="index"
                 class="recipe-ingredient-row"
               >
+                <template v-if="ingredient.type === 'choice'">
+                  <label>
+                    <span>Nama pilihan di Kasir</span>
+                    <input
+                      v-model="ingredient.name"
+                      :aria-label="`Nama pilihan bahan baris ${index + 1}`"
+                      maxlength="80"
+                      :disabled="applying"
+                      required
+                    />
+                  </label>
+                  <div class="recipe-choice-options">
+                    <strong>Opsi bahan (Kasir memilih satu)</strong>
+                    <div
+                      v-for="(option, optionIndex) in ingredient.options"
+                      :key="option.id"
+                      class="recipe-choice-option"
+                    >
+                      <label>
+                        <span>Opsi {{ optionIndex + 1 }} · area</span>
+                        <select
+                          v-model="option.area"
+                          :aria-label="`Area opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          :disabled="applying"
+                          required
+                          @change="changeRecipeChoiceArea(option)"
+                        >
+                          <option v-for="area in RECIPE_INVENTORY_AREAS" :key="area" :value="area">
+                            {{ RECIPE_AREA_LABELS[area] }}
+                          </option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Bahan inventory</span>
+                        <InventoryItemPicker
+                          v-model="option.name"
+                          :items="catalogs[option.area]"
+                          :aria-label="`Bahan opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          placeholder="Pilih bahan"
+                          :disabled="applying"
+                          @select="selectRecipeChoiceOption(option, $event)"
+                        />
+                      </label>
+                      <label>
+                        <span>Takaran per menu</span>
+                        <input
+                          v-model="option.amount"
+                          :aria-label="`Takaran opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          type="number"
+                          min="0"
+                          step="any"
+                          :disabled="applying"
+                          required
+                        />
+                      </label>
+                      <label>
+                        <span>Satuan</span>
+                        <select
+                          v-model="option.unit"
+                          :aria-label="`Satuan opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          :disabled="applying"
+                          required
+                        >
+                          <option v-for="unit in recipeUnitOptions(option)" :key="unit" :value="unit">
+                            {{ unit }}
+                          </option>
+                        </select>
+                      </label>
+                      <button
+                        class="remove-ingredient-button"
+                        type="button"
+                        :aria-label="`Hapus opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                        :disabled="applying || ingredient.options.length <= 2"
+                        @click="removeRecipeChoiceOption(ingredient, optionIndex)"
+                      >Hapus opsi</button>
+                    </div>
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="applying"
+                      @click="addRecipeChoiceOption(ingredient)"
+                    >
+                      Tambah opsi
+                    </button>
+                  </div>
+                </template>
+                <template v-else-if="ingredient.type === 'component'">
+                  <label>
+                    <span>Racikan</span>
+                    <select
+                      v-model="ingredient.recipe_id"
+                      :aria-label="`Racikan bahan baris ${index + 1}`"
+                      :disabled="applying"
+                      required
+                      @change="selectRecipeComponent(ingredient)"
+                    >
+                      <option value="" disabled>Pilih racikan</option>
+                      <option
+                        v-for="component in prepRecipes.filter(item => item.recipe_area === sharedRecipeArea)"
+                        :key="component.id"
+                        :value="component.id"
+                      >
+                        {{ component.name }} (hasil {{ component.yield_quantity }} {{ component.yield_unit }})
+                      </option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Jumlah per menu</span>
+                    <input
+                      v-model="ingredient.amount"
+                      :aria-label="`Jumlah racikan baris ${index + 1}`"
+                      type="number"
+                      min="0"
+                      step="any"
+                      :disabled="applying"
+                      required
+                    />
+                  </label>
+                  <span class="recipe-component-unit">{{ ingredient.unit || "Satuan hasil racikan" }}</span>
+                </template>
+                <template v-else>
                 <label>
                   <span>Ambil dari</span>
                   <select
@@ -2153,22 +2482,14 @@ onBeforeUnmount(() => {
                 </label>
                 <label>
                   <span>Bahan {{ index + 1 }}</span>
-                  <select
+                  <InventoryItemPicker
                     v-model="ingredient.name"
+                    :items="catalogs[ingredient.area]"
                     :aria-label="`Bahan resep baris ${index + 1}`"
+                    placeholder="Pilih bahan Daily Inventory"
                     :disabled="applying"
-                    required
-                    @change="selectRecipeIngredient(ingredient)"
-                  >
-                    <option value="" disabled>Pilih bahan Daily Inventory</option>
-                    <option
-                      v-for="item in catalogs[ingredient.area]"
-                      :key="item.id || item.name"
-                      :value="item.name"
-                    >
-                      {{ item.name }}{{ item.unit ? ` (${item.unit})` : "" }}
-                    </option>
-                  </select>
+                    @select="selectRecipeIngredient(ingredient, $event)"
+                  />
                 </label>
                 <label>
                   <span>Takaran per menu</span>
@@ -2195,6 +2516,7 @@ onBeforeUnmount(() => {
                     </option>
                   </select>
                 </label>
+                </template>
                 <button
                   class="remove-ingredient-button"
                   type="button"
@@ -2204,9 +2526,29 @@ onBeforeUnmount(() => {
                 >Hapus</button>
               </div>
             </div>
-            <button class="secondary-button" type="button" :disabled="applying" @click="addRecipeIngredient">
-              Tambah bahan
-            </button>
+            <div class="recipe-editor-add-actions">
+              <button class="secondary-button" type="button" :disabled="applying" @click="addRecipeIngredient">
+                Tambah bahan inventory
+              </button>
+              <button
+                v-if="isAdmin() && !recipeDraft.is_prep_recipe"
+                class="secondary-button"
+                type="button"
+                :disabled="applying"
+                @click="addRecipeChoice"
+              >
+                Tambah pilihan bahan Kasir
+              </button>
+              <button
+                v-if="isAdmin() && !recipeDraft.is_prep_recipe && prepRecipes.some(item => item.recipe_area === sharedRecipeArea)"
+                class="secondary-button"
+                type="button"
+                :disabled="applying"
+                @click="addRecipeComponent"
+              >
+                Tambah racikan
+              </button>
+            </div>
             <div class="recipe-editor-actions">
               <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeEditor()">Batal</button>
               <button class="primary-button" type="submit" :disabled="applying">
@@ -2374,6 +2716,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-ingredient-list { display: grid; gap: 10px; }
 .recipe-ingredient-row { display: grid; grid-template-columns: minmax(110px, .4fr) minmax(200px, 1fr) minmax(130px, .55fr) minmax(100px, .4fr) auto; align-items: end; gap: 10px; padding: 12px; border: 1px solid #e2e8f0; border-radius: 9px; }
 .recipe-ingredient-row label { min-width: 0; }
+.recipe-choice-options { grid-column: 1 / -1; display: grid; gap: 10px; }
+.recipe-choice-option { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.recipe-component-unit, .recipe-type-label { color: #64748b; font-size: .82rem; }
+.recipe-type-label { display: block; margin-top: 3px; }
+.recipe-editor-add-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .remove-ingredient-button { min-height: 42px; padding: 8px 10px; border: 1px solid #fecaca; border-radius: 8px; background: #fff; color: #b91c1c; font: inherit; cursor: pointer; }
 .recipe-editor-actions { justify-content: flex-end; padding-top: 12px; border-top: 1px solid #e8eef1; }
 .quantity-control { display: inline-flex; align-items: center; gap: 8px; }
@@ -2408,6 +2755,7 @@ tbody tr:last-child td { border-bottom: 0; }
   .search-field { grid-column: 1 / -1; }
   .upload-toolbar { grid-template-columns: 1fr; }
   .recipe-details-fields { grid-template-columns: 1fr; }
+  .recipe-choice-option { grid-template-columns: 1fr; }
   .subcategory-create { grid-template-columns: 1fr; }
   .recipe-ingredient-row { grid-template-columns: 1fr; }
   .page-heading, .preview-heading, .action-row { align-items: stretch; flex-direction: column; }

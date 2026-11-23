@@ -16,6 +16,70 @@ function normalizeIngredient(entry, recipeId, index) {
   return [name, amount, unit, area];
 }
 
+function normalizeComponent(entry, recipeId, index) {
+  const componentId = String(entry?.recipe_id || "").trim();
+  const name = String(entry?.name || "").trim();
+  const amount = Number(String(entry?.amount ?? "").trim().replace(",", "."));
+  const unit = String(entry?.unit || "").trim();
+  if (!componentId || !name || !Number.isFinite(amount) || amount <= 0 || !unit) {
+    throw new Error(`Racikan ${index + 1} pada resep ${recipeId} tidak valid.`);
+  }
+  return { type: "component", recipe_id: componentId, name, amount, unit };
+}
+
+function normalizeChoice(entry, recipeId, index, catalogs = null) {
+  const choiceId = String(entry?.id || "").trim();
+  const name = String(entry?.name || "").trim();
+  if (!choiceId || choiceId.length > 200 || !name || name.length > 80 ||
+      !Array.isArray(entry.options) || entry.options.length < 2) {
+    throw new Error(`Pilihan bahan ${index + 1} pada resep ${recipeId} tidak valid.`);
+  }
+  const optionIds = new Set();
+  const options = entry.options.map((option, optionIndex) => {
+    const optionId = String(option?.id || "").trim();
+    if (!optionId || optionId.length > 200 || optionIds.has(optionId)) {
+      throw new Error(`Opsi ${optionIndex + 1} pada pilihan ${name} tidak valid.`);
+    }
+    optionIds.add(optionId);
+    const [optionName, amount, unit, area] = normalizeIngredient(option, recipeId, optionIndex);
+    const inventoryItem = catalogs?.[area]?.find(item =>
+      item.name.toLocaleLowerCase("id-ID") === optionName.toLocaleLowerCase("id-ID")
+    );
+    if (catalogs && !inventoryItem) {
+      throw new Error(`Pilih bahan inventory untuk opsi ${optionIndex + 1} pada pilihan ${name}.`);
+    }
+    return {
+      id: optionId,
+      name: inventoryItem?.name || optionName,
+      amount,
+      unit,
+      area
+    };
+  });
+  const inventoryOptions = new Set(options.map(option =>
+    `${option.area}|${option.name.toLocaleLowerCase("id-ID")}`
+  ));
+  if (inventoryOptions.size !== options.length) {
+    throw new Error(`Setiap opsi pada pilihan ${name} harus menggunakan bahan inventory yang berbeda.`);
+  }
+  return { type: "choice", id: choiceId, name, options };
+}
+
+export function normalizeRecipeChoiceGroups(entries, recipeId = "menu") {
+  if (!Array.isArray(entries)) {
+    throw new Error(`Pilihan bahan pada resep ${recipeId} tidak valid.`);
+  }
+  const choices = entries
+    .map((entry, index) => entry?.type === "choice"
+      ? normalizeChoice(entry, recipeId, index)
+      : null)
+    .filter(Boolean);
+  if (new Set(choices.map(choice => choice.id)).size !== choices.length) {
+    throw new Error(`ID pilihan bahan pada resep ${recipeId} duplikat.`);
+  }
+  return choices;
+}
+
 export function normalizeRecipeOverrides(sourceRecipes, value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Format perubahan resep Testing tidak valid.");
@@ -74,7 +138,11 @@ function normalizeRecipeRecords(value, customOnly, allowEmptyIngredients = false
       name,
       category,
       ingredients: recipe.ingredients.map((entry, ingredientIndex) =>
-        normalizeIngredient(entry, id, ingredientIndex)
+        !customOnly && entry?.type === "component"
+          ? normalizeComponent(entry, id, ingredientIndex)
+          : !customOnly && entry?.type === "choice"
+            ? normalizeChoice(entry, id, ingredientIndex)
+          : normalizeIngredient(entry, id, ingredientIndex)
       )
     };
   });
@@ -92,9 +160,26 @@ export function inferMenuGroup(category) {
 
 export function normalizeSharedRecipes(value) {
   return normalizeRecipeRecords(value, false, true).map((recipe, index) => {
+    const source = value[index];
     const recipeArea = String(value[index]?.recipe_area || "barista").trim().toLowerCase();
     if (!["barista", "kitchen"].includes(recipeArea)) {
       throw new Error(`Area resep bersama pada baris ${index + 1} tidak valid.`);
+    }
+    const isPrepRecipe = source?.is_prep_recipe === true;
+    const yieldQuantity = Number(source?.yield_quantity ?? 1);
+    const yieldUnit = String(source?.yield_unit || "porsi").trim();
+    if (!Number.isFinite(yieldQuantity) || yieldQuantity <= 0 || !yieldUnit) {
+      throw new Error(`Hasil racikan pada baris ${index + 1} tidak valid.`);
+    }
+    if (isPrepRecipe && !recipe.ingredients.length) {
+      throw new Error(`Racikan "${recipe.name}" harus memiliki bahan inventory.`);
+    }
+    for (const component of recipe.ingredients.filter(entry =>
+      entry?.type === "component" || entry?.type === "choice"
+    )) {
+      if (isPrepRecipe) {
+        throw new Error(`Racikan "${recipe.name}" tidak boleh memakai racikan atau pilihan Kasir.`);
+      }
     }
     const rawMenuGroup = String(value[index]?.menu_group || "").trim().toLocaleLowerCase("id-ID");
     const menuGroup = rawMenuGroup
@@ -107,7 +192,16 @@ export function normalizeSharedRecipes(value) {
     if (!menuGroup) {
       throw new Error(`Kelompok menu resep bersama pada baris ${index + 1} tidak valid.`);
     }
-    return { ...recipe, recipe_area: recipeArea, menu_group: menuGroup };
+    const legacyName = String(source?.source_name || source?.legacy_name || "").trim();
+    return {
+      ...recipe,
+      ...(legacyName ? { legacy_name: legacyName } : {}),
+      recipe_area: recipeArea,
+      menu_group: menuGroup,
+      is_prep_recipe: isPrepRecipe,
+      yield_quantity: yieldQuantity,
+      yield_unit: yieldUnit
+    };
   });
 }
 
@@ -142,6 +236,7 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
 
   const rows = new Map();
   for (const recipe of recipes) {
+    if (recipe?.is_prep_recipe) continue;
     const recipeId = String(recipe?.id || "").trim();
     const name = String(recipe?.name || "").trim();
     const category = String(recipe?.category || "").trim();
@@ -209,6 +304,112 @@ export function normalizeRecipeIngredients(entries, catalogs, allowEmpty = false
     }
     return [inventoryItem.name, amount, unit, area];
   });
+}
+
+export function normalizeRecipeComposition(entries, catalogs, prepRecipes = []) {
+  if (!Array.isArray(entries)) {
+    throw new Error("Format bahan dan racikan tidak valid.");
+  }
+  const rawRows = entries.filter(entry =>
+    entry?.type !== "component" && entry?.type !== "choice"
+  );
+  const normalizedRaw = normalizeRecipeIngredients(rawRows, catalogs, true);
+  let rawIndex = 0;
+  return entries.map((entry, index) => {
+    if (entry?.type === "choice") {
+      return normalizeChoice(entry, "menu", index, catalogs);
+    }
+    if (entry?.type !== "component") return normalizedRaw[rawIndex++];
+    const componentId = String(entry.recipe_id || "");
+    const component = prepRecipes.find(recipe => recipe.id === componentId);
+    if (!component) {
+      throw new Error(`Pilih resep racikan yang tersedia pada baris ${index + 1}.`);
+    }
+    const unit = String(entry.unit || component.yield_unit || "").trim();
+    if (unit.toLocaleLowerCase("id-ID") !== component.yield_unit.toLocaleLowerCase("id-ID")) {
+      throw new Error(`Satuan racikan ${component.name} harus ${component.yield_unit}.`);
+    }
+    const amount = Number(String(entry.amount ?? "").trim().replace(",", "."));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error(`Jumlah racikan ${component.name} harus lebih besar dari 0.`);
+    }
+    return {
+      type: "component",
+      recipe_id: component.id,
+      name: component.name,
+      amount,
+      unit: component.yield_unit
+    };
+  });
+}
+
+export function expandRecipeIngredients(
+  recipes,
+  recipeId,
+  quantity = 1,
+  selections = [],
+  allowUnselectedChoices = false
+) {
+  const expanded = [];
+  const expand = (id, multiplier, path, depth) => {
+    if (depth > 8 || path.includes(id)) {
+      throw new Error(`Racikan resep "${id}" memiliki hubungan melingkar atau terlalu dalam.`);
+    }
+    const recipe = recipes.find(item => item.id === id);
+    if (!recipe) throw new Error(`Resep "${id}" tidak ditemukan.`);
+    const nextPath = [...path, id];
+    for (const ingredient of recipe.ingredients) {
+      if (ingredient?.type !== "component") {
+        if (ingredient?.type === "choice") {
+          const selection = selections.find(item => item.choice_id === ingredient.id);
+          const option = ingredient.options.find(item => item.id === selection?.option_id);
+          if (!selection && allowUnselectedChoices) {
+            expanded.push([
+              ingredient.name,
+              Number.NaN,
+              "",
+              ingredient.options[0]?.area || recipe.recipe_area || "barista",
+              "Opsi bahan tidak tercatat pada data penjualan."
+            ]);
+            continue;
+          }
+          if (!selection || !option) {
+            throw new Error(`Pilih ${ingredient.name} untuk resep "${recipe.name}".`);
+          }
+          expanded.push([
+            option.name,
+            option.amount * multiplier,
+            option.unit,
+            option.area
+          ]);
+          continue;
+        }
+        expanded.push([
+          ingredient[0],
+          ingredient[1] * multiplier,
+          ingredient[2],
+          ingredient[3]
+        ]);
+        continue;
+      }
+      const component = recipes.find(item => item.id === ingredient.recipe_id);
+      if (!component?.is_prep_recipe || component.recipe_area !== recipe.recipe_area) {
+        throw new Error(`Racikan "${ingredient.name}" tidak tersedia pada area resep ini.`);
+      }
+      if (ingredient.unit.toLocaleLowerCase("id-ID") !==
+          component.yield_unit.toLocaleLowerCase("id-ID")) {
+        throw new Error(`Satuan racikan "${ingredient.name}" tidak cocok dengan hasil batch.`);
+      }
+      expand(
+        component.id,
+        multiplier * ingredient.amount / component.yield_quantity,
+        nextPath,
+        depth + 1
+      );
+    }
+  };
+  expand(recipeId, quantity, [], 0);
+  return expanded;
 }
 
 export function resolveRecipeInventoryItem(name, preferredArea, catalogs, aliases = {}) {

@@ -45,6 +45,16 @@ export function isSundayDate(date) {
   return Boolean(date) && new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
 }
 
+export function sortInventoryItemsByName(items) {
+  if (!Array.isArray(items)) return [];
+  return [...items].sort((left, right) =>
+    String(left?.name || "").localeCompare(String(right?.name || ""), "id", {
+      sensitivity: "base",
+      numeric: true
+    })
+  );
+}
+
 export function getInventoryShiftAccess({
   role,
   date,
@@ -256,7 +266,7 @@ export function inventoryExportColumnDescriptors(area, areaLabel, layout) {
 export function createInventoryItems(catalog, existingItems = [], previousItems = []) {
   const existingByName = new Map(existingItems.map(item => [item.name, item]));
   const previousByName = new Map(previousItems.map(item => [item.name, item]));
-  return catalog.map(({ name }) => {
+  return sortInventoryItemsByName(catalog).map(({ name }) => {
     const existing = existingByName.get(name);
     if (existing) return { ...existing };
     const previous = previousByName.get(name);
