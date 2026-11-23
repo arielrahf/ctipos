@@ -37,6 +37,9 @@ const selectedRecord = ref(null);
 const detailPhotos = ref([]);
 const detailLoading = ref(false);
 const detailError = ref("");
+const deletingRecord = ref(null);
+const deletePending = ref(false);
+const deleteError = ref("");
 let cameraStream = null;
 
 const canClockIn = computed(() =>
@@ -400,6 +403,79 @@ function closeDetails() {
   detailError.value = "";
 }
 
+function startDeleteRecord(record) {
+  if (!isAdmin.value || deletePending.value || loadingRecords.value) return;
+  deleteError.value = "";
+  deletingRecord.value = record;
+}
+
+function cancelDeleteRecord() {
+  if (deletePending.value) return;
+  deletingRecord.value = null;
+  deleteError.value = "";
+}
+
+async function confirmDeleteRecord() {
+  const record = deletingRecord.value;
+  if (!record || !isAdmin.value || deletePending.value) return;
+
+  deletePending.value = true;
+  deleteError.value = "";
+  errorMessage.value = "";
+  statusMessage.value = "";
+  let attendanceDeleted = false;
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const { data, error } = await supabase
+      .from("attendance_records")
+      .delete()
+      .eq("id", record.id)
+      .select("id");
+    if (error) throw error;
+    if (!data?.some(item => item.id === record.id)) {
+      throw new Error("Riwayat tidak ditemukan atau akun ini tidak memiliki izin menghapus.");
+    }
+
+    attendanceDeleted = true;
+    records.value = records.value.filter(item => item.id !== record.id);
+    if (selectedRecord.value?.id === record.id) closeDetails();
+    deletingRecord.value = null;
+    await loadCurrentAttendance();
+    emit("attendance-updated");
+
+    const photoPaths = [...new Set([
+      record.clock_in_photo_path,
+      record.clock_out_photo_path
+    ].filter(Boolean))];
+    if (photoPaths.length) {
+      const { error: photoError } = await supabase.storage
+        .from(ATTENDANCE_PHOTO_BUCKET)
+        .remove(photoPaths);
+      if (photoError) {
+        console.error("Absensi terhapus, tetapi foto gagal dihapus:", photoError);
+        errorMessage.value = `Riwayat absensi terhapus, tetapi foto gagal dihapus: ${photoError.message}`;
+        return;
+      }
+    }
+
+    statusMessage.value =
+      `Riwayat absensi ${record.employee_name} tanggal ${formatDate(record.attendance_date)} berhasil dihapus.`;
+  } catch (error) {
+    console.error("Gagal menghapus riwayat absensi:", error);
+    const message = attendanceDeleted
+      ? `Riwayat absensi terhapus, tetapi proses pembersihan belum selesai: ${error.message}`
+      : `Riwayat absensi gagal dihapus: ${error.message || "Kesalahan tidak diketahui."}`;
+    if (attendanceDeleted) {
+      deletingRecord.value = null;
+      errorMessage.value = message;
+    } else {
+      deleteError.value = message;
+    }
+  } finally {
+    deletePending.value = false;
+  }
+}
+
 onMounted(() => {
   void reloadAttendance();
 });
@@ -496,6 +572,7 @@ onUnmounted(closeCamera);
               <th>Clock In</th>
               <th>Clock Out</th>
               <th>Detail</th>
+              <th v-if="isAdmin">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -509,9 +586,19 @@ onUnmounted(closeCamera);
                   Lihat foto
                 </button>
               </td>
+              <td v-if="isAdmin">
+                <button
+                  class="attendance-delete-button"
+                  type="button"
+                  :disabled="deletePending || loadingRecords"
+                  @click="startDeleteRecord(record)"
+                >
+                  {{ deletePending && deletingRecord?.id === record.id ? "Menghapus..." : "Hapus" }}
+                </button>
+              </td>
             </tr>
             <tr v-if="!records.length">
-              <td :colspan="isAdmin ? 5 : 4" class="attendance-empty">
+              <td :colspan="isAdmin ? 6 : 4" class="attendance-empty">
                 Tidak ada data absensi pada rentang tanggal ini.
               </td>
             </tr>
@@ -587,6 +674,43 @@ onUnmounted(closeCamera);
           </div>
         </section>
       </div>
+      <div v-if="deletingRecord" class="attendance-modal-backdrop" @click.self="cancelDeleteRecord">
+        <section
+          class="attendance-modal attendance-delete-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="attendance-delete-title"
+        >
+          <header class="attendance-modal-heading">
+            <div>
+              <h2 id="attendance-delete-title">Hapus riwayat absensi?</h2>
+              <p>{{ deletingRecord.employee_name }} · {{ formatDate(deletingRecord.attendance_date) }}</p>
+            </div>
+          </header>
+          <p>
+            Data Clock In/Clock Out dan foto terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.
+          </p>
+          <p v-if="deleteError" class="attendance-error" role="alert">{{ deleteError }}</p>
+          <div class="attendance-camera-actions">
+            <button
+              type="button"
+              class="attendance-refresh"
+              :disabled="deletePending"
+              @click="cancelDeleteRecord"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              class="attendance-delete-button"
+              :disabled="deletePending"
+              @click="confirmDeleteRecord"
+            >
+              {{ deletePending ? "Menghapus..." : "Hapus permanen" }}
+            </button>
+          </div>
+        </section>
+      </div>
     </Teleport>
   </section>
 </template>
@@ -623,6 +747,10 @@ onUnmounted(closeCamera);
 .attendance-table tbody tr:last-child td { border-bottom: 0; }
 .attendance-detail-button { min-height: 34px; padding: 6px 10px; color: #155a4b; }
 .attendance-detail-button:hover, .attendance-refresh:hover:not(:disabled) { background: #e8f4f0; color: #145d4d; }
+.attendance-delete-button { min-height: 34px; padding: 6px 10px; border: 1px solid #e6c6c3; border-radius: 9px; background: #fff; color: #a3312c; font: inherit; font-weight: 700; cursor: pointer; }
+.attendance-delete-button:hover:not(:disabled) { background: #fff1ef; }
+.attendance-delete-button:disabled { cursor: wait; opacity: .6; }
+.attendance-delete-modal > p { margin: 0 0 14px; color: #53656c; font-size: 13px; line-height: 1.5; }
 .attendance-empty { color: #6b7b82 !important; text-align: center !important; }
 .attendance-modal-backdrop { position: fixed; z-index: 1100; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: rgb(18 38 41 / 52%); }
 .attendance-modal { width: min(100%, 760px); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 18px; border-radius: 14px; background: #fff; box-shadow: 0 18px 54px rgb(0 0 0 / 22%); }

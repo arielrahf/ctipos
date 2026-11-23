@@ -1,0 +1,462 @@
+<script setup>
+import { computed, onMounted, ref } from "vue";
+import { supabase } from "../supabase";
+import {
+  buildBookkeepingReport,
+  getBookkeepingDateRange,
+  getJakartaDate
+} from "../domain/bookkeeping.js";
+import { downloadBookkeepingWorkbook, formatCurrency } from "../domain/bookkeepingExcel.js";
+import { watchForToast } from "../domain/toast.js";
+
+const today = getJakartaDate();
+const fromDate = ref(today);
+const toDate = ref(today);
+const report = ref(buildBookkeepingReport([], [], today, today));
+const loading = ref(false);
+const exporting = ref(false);
+const errorMessage = ref("");
+const statusMessage = ref("");
+let requestVersion = 0;
+
+watchForToast(errorMessage);
+
+const chart = computed(() => {
+  const width = 760;
+  const height = 280;
+  const left = 84;
+  const right = 22;
+  const top = 18;
+  const bottom = 38;
+  const values = report.value.days.map(day => day.netSales);
+  const minimum = Math.min(0, ...values);
+  const maximum = Math.max(0, ...values);
+  const span = maximum - minimum || 1;
+  const points = report.value.days.map((day, index) => {
+    const x = report.value.days.length <= 1
+      ? (left + width - right) / 2
+      : left + index / (report.value.days.length - 1) * (width - left - right);
+    const y = top + (maximum - day.netSales) / span * (height - top - bottom);
+    return { x, y, date: day.date, value: day.netSales };
+  });
+  const grid = [0, 1, 2, 3].map(index => {
+    const value = maximum - index / 3 * span;
+    return {
+      y: top + index / 3 * (height - top - bottom),
+      label: new Intl.NumberFormat("id-ID", {
+        notation: "compact",
+        maximumFractionDigits: 1
+      }).format(value)
+    };
+  });
+  const totalItemSalesAmount = computed(() =>
+    report.value.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0)
+  );
+  const labelIndexes = new Set([
+    0,
+    Math.floor((points.length - 1) / 2),
+    points.length - 1
+  ]);
+  return {
+    points,
+    pointString: points.map(point => `${point.x},${point.y}`).join(" "),
+    grid,
+    labels: points.filter((point, index) => labelIndexes.has(index)),
+    width,
+    height,
+    left,
+    right,
+    top,
+    bottom
+  };
+});
+
+function formatDate(value) {
+  if (!value) return "—";
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC"
+  });
+}
+
+function formatCount(value) {
+  return new Intl.NumberFormat("id-ID").format(Number(value) || 0);
+}
+
+async function fetchAllPages(buildQuery) {
+  const pageSize = 500;
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await buildQuery()
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
+async function loadReport() {
+  const request = ++requestVersion;
+  loading.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const range = getBookkeepingDateRange(fromDate.value, toDate.value);
+    const [orders, refunds] = await Promise.all([
+      fetchAllPages(() => supabase
+        .from("orders")
+        .select("id, created_at, customer_name, order_type, total, subtotal, tax, additional_fee, payment_method_title, order_items(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)))")
+        .gte("created_at", range.start)
+        .lt("created_at", range.end)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })),
+      fetchAllPages(() => supabase
+        .from("order_item_refunds")
+        .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title))")
+        .gte("created_at", range.start)
+        .lt("created_at", range.end)
+        .order("created_at", { ascending: true }))
+    ]);
+    if (request !== requestVersion) return;
+    report.value = buildBookkeepingReport(orders, refunds, fromDate.value, toDate.value);
+    statusMessage.value = `${formatCount(orders.length)} transaksi dan ${formatCount(refunds.length)} refund dimuat.`;
+  } catch (error) {
+    if (request !== requestVersion) return;
+    console.error("Gagal memuat pembukuan penjualan:", error);
+    errorMessage.value = `Pembukuan gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    if (request === requestVersion) loading.value = false;
+  }
+}
+
+async function exportReport() {
+  exporting.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    await downloadBookkeepingWorkbook(report.value);
+    statusMessage.value = "File Excel berhasil diekspor dengan rekap, rincian transaksi, dan line chart.";
+  } catch (error) {
+    console.error("Ekspor pembukuan Excel gagal:", error);
+    errorMessage.value = `Ekspor Excel gagal: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    exporting.value = false;
+  }
+}
+
+onMounted(loadReport);
+</script>
+
+<template>
+  <section class="page-section bookkeeping-page">
+    <div class="section-heading bookkeeping-heading">
+      <div>
+        <p class="eyebrow">LAPORAN ADMIN</p>
+        <h1>Pembukuan</h1>
+        <p class="muted">Rekap penjualan, refund, dan jumlah item berdasarkan tanggal transaksi.</p>
+      </div>
+      <button
+        type="button"
+        class="primary-button bookkeeping-export"
+        :disabled="loading || exporting"
+        @click="exportReport"
+      >
+        {{ exporting ? "Membuat Excel..." : "Export Excel" }}
+      </button>
+    </div>
+
+    <form class="card bookkeeping-filter" @submit.prevent="loadReport">
+      <label>
+        <span>Dari tanggal</span>
+        <input v-model="fromDate" type="date" required />
+      </label>
+      <label>
+        <span>Sampai tanggal</span>
+        <input v-model="toDate" type="date" required />
+      </label>
+      <button type="submit" class="primary-button" :disabled="loading">
+        {{ loading ? "Memuat..." : "Tampilkan" }}
+      </button>
+    </form>
+
+    <p v-if="errorMessage" class="bookkeeping-message bookkeeping-error" role="alert">
+      {{ errorMessage }}
+    </p>
+    <p v-else-if="statusMessage" class="bookkeeping-message" role="status">
+      {{ statusMessage }}
+    </p>
+
+    <div class="bookkeeping-stats">
+      <article class="card bookkeeping-stat">
+        <small>Transaksi</small>
+        <strong>{{ formatCount(report.totals.orderCount) }}</strong>
+      </article>
+      <article class="card bookkeeping-stat">
+        <small>Item terjual</small>
+        <strong>{{ formatCount(report.totals.quantitySold) }}</strong>
+      </article>
+      <article class="card bookkeeping-stat">
+        <small>Item refund</small>
+        <strong>{{ formatCount(report.totals.quantityRefunded) }}</strong>
+      </article>
+      <article class="card bookkeeping-stat">
+        <small>Penjualan kotor</small>
+        <strong>{{ formatCurrency(report.totals.grossSales) }}</strong>
+      </article>
+      <article class="card bookkeeping-stat">
+        <small>Nominal refund</small>
+        <strong>{{ formatCurrency(report.totals.refundAmount) }}</strong>
+      </article>
+      <article class="card bookkeeping-stat">
+        <small>Penjualan bersih</small>
+        <strong>{{ formatCurrency(report.totals.netSales) }}</strong>
+      </article>
+    </div>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Tren penjualan bersih</h2>
+          <p>Line chart harian untuk rentang {{ formatDate(report.startDate) }} – {{ formatDate(report.endDate) }}.</p>
+        </div>
+      </div>
+      <div class="bookkeeping-chart-wrap">
+        <svg
+          class="bookkeeping-chart"
+          :viewBox="`0 0 ${chart.width} ${chart.height}`"
+          role="img"
+          aria-label="Line chart penjualan bersih per hari"
+        >
+          <g v-for="line in chart.grid" :key="line.y">
+            <line
+              :x1="chart.left"
+              :x2="chart.width - chart.right"
+              :y1="line.y"
+              :y2="line.y"
+              class="bookkeeping-chart-grid"
+            />
+            <text x="0" :y="line.y + 4" class="bookkeeping-chart-axis">
+              Rp {{ line.label }}
+            </text>
+          </g>
+          <polyline
+            :points="chart.pointString"
+            fill="none"
+            class="bookkeeping-chart-line"
+          />
+          <circle
+            v-for="point in chart.points"
+            :key="point.date"
+            :cx="point.x"
+            :cy="point.y"
+            r="3.5"
+            class="bookkeeping-chart-point"
+          >
+            <title>{{ formatDate(point.date) }}: {{ formatCurrency(point.value) }}</title>
+          </circle>
+          <text
+            v-for="point in chart.labels"
+            :key="`label-${point.date}`"
+            :x="point.x"
+            :y="chart.height - 8"
+            text-anchor="middle"
+            class="bookkeeping-chart-axis"
+          >
+            {{ formatDate(point.date) }}
+          </text>
+        </svg>
+      </div>
+    </section>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Rekap item</h2>
+          <p>SKU belum disimpan di katalog POS, sehingga ditampilkan sebagai “—”. Penjualan juga belum dipisahkan antara a la carte dan bundle.</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table">
+          <thead>
+            <tr>
+              <th>Item Name</th><th>SKU</th><th>Category</th>
+              <th>Qty Sold</th><th>Qty Refunded</th><th>Net Qty</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in report.itemRows" :key="item.id || item.name">
+              <td>{{ item.name }}</td>
+              <td>{{ item.sku || "—" }}</td>
+              <td>{{ item.category }}</td>
+              <td>{{ formatCount(item.quantitySold) }}</td>
+              <td>{{ formatCount(item.quantityRefunded) }}</td>
+              <td>{{ formatCount(item.netQuantity) }}</td>
+            </tr>
+            <tr v-if="!report.itemRows.length">
+              <td colspan="6" class="bookkeeping-empty">Tidak ada item pada rentang tanggal ini.</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th colspan="3">Totals:</th>
+              <th>{{ formatCount(report.totals.quantitySold) }}</th>
+              <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
+              <th>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Rekap nominal per item</h2>
+          <p>Nilai penjualan item adalah subtotal produk; nominal refund mengikuti refund aktual, termasuk alokasi pajak/biaya pesanan.</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table bookkeeping-nominal-table">
+          <thead>
+            <tr><th>Item Name</th><th>Category</th><th>Qty Sold</th><th>Nilai Penjualan Item</th><th>Nominal Refund</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in report.itemRows" :key="item.id || item.name">
+              <td>{{ item.name }}</td>
+              <td>{{ item.category }}</td>
+              <td>{{ formatCount(item.quantitySold) }}</td>
+              <td>{{ formatCurrency(item.itemSalesAmount) }}</td>
+              <td>{{ formatCurrency(item.refundAmount) }}</td>
+            </tr>
+            <tr v-if="!report.itemRows.length">
+              <td colspan="5" class="bookkeeping-empty">Tidak ada nominal pada rentang tanggal ini.</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th colspan="2">Totals:</th>
+              <th>{{ formatCount(report.totals.quantitySold) }}</th>
+              <th>{{ formatCurrency(totalItemSalesAmount) }}</th>
+              <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Rekap harian</h2>
+          <p>Refund dihitung pada tanggal refund diproses.</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table bookkeeping-daily-table">
+          <thead>
+            <tr>
+              <th>Tanggal</th><th>Transaksi</th><th>Qty Terjual</th><th>Qty Refund</th>
+              <th>Penjualan Kotor</th><th>Refund</th><th>Penjualan Bersih</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="day in report.days" :key="day.date">
+              <td>{{ formatDate(day.date) }}</td>
+              <td>{{ formatCount(day.orderCount) }}</td>
+              <td>{{ formatCount(day.quantitySold) }}</td>
+              <td>{{ formatCount(day.quantityRefunded) }}</td>
+              <td>{{ formatCurrency(day.grossSales) }}</td>
+              <td>{{ formatCurrency(day.refundAmount) }}</td>
+              <td>{{ formatCurrency(day.netSales) }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>Totals:</th>
+              <th>{{ formatCount(report.totals.orderCount) }}</th>
+              <th>{{ formatCount(report.totals.quantitySold) }}</th>
+              <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
+              <th>{{ formatCurrency(report.totals.grossSales) }}</th>
+              <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
+              <th>{{ formatCurrency(report.totals.netSales) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Rekap pembayaran</h2>
+          <p>Nilai bersih dihitung dari penjualan kotor dikurangi refund terkait.</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table">
+          <thead><tr><th>Metode Pembayaran</th><th>Penjualan Kotor</th><th>Refund</th><th>Bersih</th></tr></thead>
+          <tbody>
+            <tr v-for="payment in report.paymentRows" :key="payment.title">
+              <td>{{ payment.title }}</td>
+              <td>{{ formatCurrency(payment.grossAmount) }}</td>
+              <td>{{ formatCurrency(payment.refundAmount) }}</td>
+              <td>{{ formatCurrency(payment.netAmount) }}</td>
+            </tr>
+            <tr v-if="!report.paymentRows.length">
+              <td colspan="4" class="bookkeeping-empty">Tidak ada transaksi pada rentang tanggal ini.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.bookkeeping-page { display: grid; gap: 16px; }
+.bookkeeping-heading { margin-bottom: 0; }
+.bookkeeping-heading .bookkeeping-export { flex: 0 0 auto; }
+.bookkeeping-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.bookkeeping-filter label { display: grid; min-width: 180px; gap: 6px; color: #53665e; font-size: 12px; font-weight: 700; }
+.bookkeeping-filter input { min-height: 40px; padding: 8px 10px; border: 1px solid #d5dfda; border-radius: 9px; color: #20352d; font: inherit; }
+.bookkeeping-filter button, .bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: white; cursor: pointer; font: inherit; font-weight: 700; }
+.bookkeeping-filter button:disabled, .bookkeeping-export:disabled { cursor: wait; opacity: .6; }
+.bookkeeping-message { margin: 0; color: #176b58; font-size: 13px; }
+.bookkeeping-error { color: #a33; }
+.bookkeeping-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.bookkeeping-stat { display: grid; min-width: 0; gap: 8px; }
+.bookkeeping-stat small { color: #64746d; }
+.bookkeeping-stat strong { overflow-wrap: anywhere; font-size: clamp(17px, 2vw, 22px); }
+.bookkeeping-card { display: grid; gap: 14px; }
+.bookkeeping-card-heading h2 { margin: 0; font-size: 17px; }
+.bookkeeping-card-heading p { margin: 5px 0 0; color: #64746d; font-size: 12px; }
+.bookkeeping-chart-wrap { overflow-x: auto; }
+.bookkeeping-chart { display: block; width: 100%; min-width: 540px; height: auto; }
+.bookkeeping-chart-grid { stroke: #e3ebe7; stroke-width: 1; }
+.bookkeeping-chart-axis { fill: #64746d; font-size: 11px; }
+.bookkeeping-chart-line { stroke: #16735f; stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
+.bookkeeping-chart-point { fill: #fff; stroke: #16735f; stroke-width: 2; }
+.bookkeeping-table-wrap { overflow-x: auto; }
+.bookkeeping-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.bookkeeping-table th, .bookkeeping-table td { padding: 10px 12px; border-bottom: 1px solid #e8eeeb; text-align: left; white-space: nowrap; }
+.bookkeeping-table thead th { background: #f0f6f3; color: #36544a; font-size: 11px; }
+.bookkeeping-table td:nth-child(n+4), .bookkeeping-table th:nth-child(n+4) { text-align: right; }
+.bookkeeping-table tfoot th { background: #f7faf8; border-top: 1px solid #cbd9d2; font-weight: 750; }
+.bookkeeping-empty { padding: 18px !important; color: #64746d; text-align: center !important; }
+@media (max-width: 760px) {
+  .bookkeeping-heading { align-items: stretch; }
+  .bookkeeping-heading .bookkeeping-export { width: 100%; }
+  .bookkeeping-filter { align-items: stretch; flex-direction: column; }
+  .bookkeeping-filter label { width: 100%; }
+  .bookkeeping-filter button { width: 100%; }
+}
+@media (max-width: 560px) {
+  .bookkeeping-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bookkeeping-stat { padding: 13px; }
+}
+</style>

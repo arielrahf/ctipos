@@ -14,6 +14,7 @@ import {
   previousISODate,
   todayJakarta
 } from "../domain/inventory.js";
+import { findScheduleEmployee } from "../domain/scheduleIdentity.js";
 import { recipeOutIsLocked } from "../domain/recipes.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
@@ -158,20 +159,6 @@ function cleanRemovedCustomFields(rows) {
   });
 }
 
-function normalizeScheduleName(value) {
-  return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
-}
-
-function scheduleIdentity(value) {
-  const normalized = normalizeScheduleName(value);
-  return new Map([
-    ["risky", "riki"],
-    ["candra", "chandra"],
-    ["rizky b", "rizki"],
-    ["hazriel", "ariel"]
-  ]).get(normalized) || normalized;
-}
-
 function localDatabase() {
   const raw = localStorage.getItem(localKey.value);
   if (!raw) return { records: [] };
@@ -278,10 +265,11 @@ function findCurrentUserShift(scheduleRow, date) {
   const expectedDivision = divisions[props.role] || "";
   const displayName = props.user.user_metadata?.full_name ||
     props.user.user_metadata?.name || "";
-  const employee = scheduleRow.schedule?.employees?.find(person =>
-    scheduleIdentity(person.name) === scheduleIdentity(displayName) &&
-    (!expectedDivision || normalizeScheduleName(person.division) === expectedDivision)
-  );
+  const employee = findScheduleEmployee(scheduleRow.schedule?.employees, {
+    userId: props.user.id,
+    name: displayName,
+    division: expectedDivision
+  });
   return employee?.shifts?.[date] || null;
 }
 

@@ -1,0 +1,54 @@
+function localDateInput(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isValidDateInput(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day;
+}
+
+function shiftDate(value, days) {
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  date.setDate(date.getDate() + days);
+  return localDateInput(date);
+}
+
+function getHistoryDateRange(filter, selectedDate, now) {
+  const today = localDateInput(now);
+  if (filter === "today") return { start: today, end: today };
+  if (filter === "yesterday") {
+    const yesterday = shiftDate(today, -1);
+    return { start: yesterday, end: yesterday };
+  }
+  if (filter === "last7days") return { start: shiftDate(today, -6), end: today };
+  if (filter === "date" && isValidDateInput(selectedDate)) {
+    return { start: selectedDate, end: selectedDate };
+  }
+  return null;
+}
+
+export function filterCompletedShiftSessions(
+  shifts,
+  filter,
+  selectedDate,
+  now = new Date()
+) {
+  const range = getHistoryDateRange(filter, selectedDate, now);
+  if (!range) return [];
+
+  return shifts.filter(shift => {
+    if (shift.status !== "closed") return false;
+    const endedDate = localDateInput(shift.endedAt);
+    return endedDate >= range.start && endedDate <= range.end;
+  });
+}

@@ -657,7 +657,7 @@ watch(area, () => {
           <span>Sampai tanggal</span>
           <input v-model="to" type="date" :disabled="exporting">
         </label>
-        <button type="button" :disabled="!canExport" @click="exportExcel">
+        <button class="primary-button" type="button" :disabled="!canExport" @click="exportExcel">
           {{ exporting ? "Menyiapkan..." : "Download Excel" }}
         </button>
       </div>

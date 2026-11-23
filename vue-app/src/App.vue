@@ -1,11 +1,13 @@
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import { getAttendanceCompletion } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
 import { getLoginSessionTimeRemaining } from "./domain/loginSession.js";
-import { watchForToast } from "./domain/toast.js";
+import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
+import { showToast, watchForToast } from "./domain/toast.js";
+import { setCashierLandscapeLock } from "./screenOrientation.js";
 import ConfirmationHost from "./components/ConfirmationHost.vue";
 import ToastHost from "./components/ToastHost.vue";
 
@@ -21,6 +23,7 @@ const SchedulePage = defineAsyncComponent(() => import("./components/SchedulePag
 const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"));
 const AttendancePage = defineAsyncComponent(() => import("./components/AttendancePage.vue"));
 const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"));
+const BookkeepingPage = defineAsyncComponent(() => import("./components/BookkeepingPage.vue"));
 
 const managementPageIds = new Set(["categories", "catalog", "users"]);
 const operationalPageIds = new Set(["inventory", "requestOrder", "history"]);
@@ -55,6 +58,7 @@ const pages = [
   { id: "paymentMethods", label: "Payment Methods", roles: ["admin"] },
   { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
   { id: "history", label: "History" },
+  { id: "bookkeeping", label: "Pembukuan", roles: ["admin"] },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
   { id: "users", label: "Kelola akun", roles: ["admin"] },
   { id: "schedule", label: "Jadwal Shift" },
@@ -114,6 +118,7 @@ watchForToast(dashboardSalesError);
 watchForToast(dashboardShiftError);
 watchForToast(bootstrapError);
 
+let orientationRequest = 0;
 let authSubscription;
 let realtimeChannel;
 let realtimeRetryTimer;
@@ -126,6 +131,15 @@ let loginExpiryTimer;
 const LOGIN_STARTED_AT_KEY = "kopinisihub.loginStartedAt";
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
+watch(role, (nextRole, previousRole) => {
+  if (nextRole !== "Kasir" && previousRole !== "Kasir") return;
+  const request = ++orientationRequest;
+  void setCashierLandscapeLock(nextRole === "Kasir").catch(error => {
+    if (request !== orientationRequest) return;
+    console.error("Gagal mengatur orientasi Kasir:", error);
+    showToast(`Orientasi landscape gagal diterapkan: ${error.message}`);
+  });
+});
 const displayName = computed(() =>
   user.value?.user_metadata?.full_name ||
   user.value?.user_metadata?.name ||
@@ -485,20 +499,6 @@ async function loadDashboard() {
   }
 }
 
-function normalizeScheduleName(value) {
-  return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
-}
-
-function normalizedScheduleIdentity(value) {
-  const normalized = normalizeScheduleName(value);
-  return new Map([
-    ["risky", "riki"],
-    ["candra", "chandra"],
-    ["rizky b", "rizki"],
-    ["hazriel", "ariel"]
-  ]).get(normalized) || normalized;
-}
-
 async function loadDashboardShift(date) {
   if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) {
     dashboardShift.value = "OFF";
@@ -524,10 +524,11 @@ async function loadDashboardShift(date) {
       user.value?.user_metadata?.name || "";
     const divisionByRole = { waiter: "server", barista: "barista", kitchen: "kitchen" };
     const expectedDivision = divisionByRole[role.value] || "";
-    const employee = schedule.schedule?.employees?.find(person =>
-      normalizedScheduleIdentity(person.name) === normalizedScheduleIdentity(name) &&
-      (!expectedDivision || normalizeScheduleName(person.division) === expectedDivision)
-    );
+    const employee = findScheduleEmployee(schedule.schedule?.employees, {
+      userId: user.value?.id,
+      name,
+      division: expectedDivision
+    });
     dashboardShift.value = employee?.shifts?.[date] || "";
     if (!dashboardShift.value) dashboardShiftError.value = "Jadwal shift kamu hari ini belum tersedia.";
   } catch (error) {
@@ -667,7 +668,10 @@ async function login() {
     if (user.value && activePage.value !== "kasir") void loadActivePage();
   } catch (error) {
     console.error("Login Supabase gagal:", error);
-    loginError.value = `Gagal masuk: ${error.message}`;
+    const message = error.message === "Invalid login credentials"
+      ? "Akun tidak ditemukan"
+      : error.message;
+    loginError.value = `Gagal masuk: ${message}`;
   } finally {
     loginPending.value = false;
   }
@@ -1187,6 +1191,9 @@ onUnmounted(() => {
   window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
   authSubscription?.unsubscribe();
   stopRealtime();
+  void setCashierLandscapeLock(false).catch(error => {
+    console.error("Gagal memulihkan orientasi layar:", error);
+  });
   if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
   if (loginExpiryTimer) window.clearTimeout(loginExpiryTimer);
 });
@@ -1620,6 +1627,10 @@ onUnmounted(() => {
           :can-select-area="canSelectArea"
           :is-tester="isTester"
           @area-change="changeInventoryArea"
+        />
+
+        <BookkeepingPage
+          v-else-if="activePage === 'bookkeeping'"
         />
 
         <UsersPage

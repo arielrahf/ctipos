@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  buildBookkeepingReport,
+  getBookkeepingDateRange,
+  getJakartaDate
+} from "../src/domain/bookkeeping.js";
+
+test("bookkeeping date ranges use inclusive Jakarta dates and exclusive UTC end bounds", () => {
+  assert.deepEqual(getBookkeepingDateRange("2026-11-11", "2026-11-13"), {
+    start: "2026-11-10T17:00:00.000Z",
+    end: "2026-11-13T17:00:00.000Z",
+    dates: ["2026-11-11", "2026-11-12", "2026-11-13"]
+  });
+  assert.equal(getJakartaDate(new Date("2026-11-10T17:30:00.000Z")), "2026-11-11");
+  assert.throws(() => getBookkeepingDateRange("2026-02-30", "2026-03-01"));
+  assert.throws(() => getBookkeepingDateRange("2026-11-12", "2026-11-11"));
+});
+
+test("bookkeeping aggregates sales by order date and refunds by refund date", () => {
+  const report = buildBookkeepingReport([
+    {
+      created_at: "2026-11-10T18:00:00.000Z",
+      total: 33000,
+      payment_method_title: "Tunai",
+      order_items: [{
+        product_id: 7,
+        product_name: "Kopi Susu",
+        quantity: 2,
+        subtotal: 30000,
+        product: { sku: "KP7", category: { name: "Kopi" } }
+      }]
+    },
+    {
+      created_at: "2026-11-12T02:00:00.000Z",
+      total: 11000,
+      payment_method_title: "QRIS",
+      order_items: [{
+        product_id: 7,
+        product_name: "Kopi Susu",
+        quantity: 1,
+        price: 11000,
+        product: { sku: "KP7", category: { name: "Kopi" } }
+      }]
+    }
+  ], [{
+    created_at: "2026-11-11T03:00:00.000Z",
+    quantity: 1,
+    amount: 16500,
+    order_item: {
+      product_id: 7,
+      product_name: "Kopi Susu",
+      product: { sku: "KP7", category: { name: "Kopi" } },
+      order: { payment_method_title: "Tunai" }
+    }
+  }], "2026-11-11", "2026-11-12");
+
+  assert.deepEqual(report.days, [
+    {
+      date: "2026-11-11",
+      orderCount: 1,
+      quantitySold: 2,
+      quantityRefunded: 1,
+      grossSales: 33000,
+      refundAmount: 16500,
+      netSales: 16500
+    },
+    {
+      date: "2026-11-12",
+      orderCount: 1,
+      quantitySold: 1,
+      quantityRefunded: 0,
+      grossSales: 11000,
+      refundAmount: 0,
+      netSales: 11000
+    }
+  ]);
+  assert.deepEqual(report.itemRows, [{
+    id: 7,
+    name: "Kopi Susu",
+    sku: "KP7",
+    category: "Kopi",
+    quantitySold: 3,
+    quantityRefunded: 1,
+    itemSalesAmount: 41000,
+    refundAmount: 16500,
+    netQuantity: 2
+  }]);
+  assert.deepEqual(report.totals, {
+    orderCount: 2,
+    quantitySold: 3,
+    quantityRefunded: 1,
+    grossSales: 44000,
+    refundAmount: 16500,
+    netSales: 27500
+  });
+  assert.deepEqual(report.paymentRows.map(row => [row.title, row.grossAmount, row.refundAmount, row.netAmount]), [
+    ["QRIS", 11000, 0, 11000],
+    ["Tunai", 33000, 16500, 16500]
+  ]);
+});
+
+test("bookkeeping keeps empty dates and refund-only products in the selected range", () => {
+  const report = buildBookkeepingReport([], [{
+    created_at: "2026-11-12T05:00:00.000Z",
+    quantity: 1,
+    amount: 7000,
+    order_item: { product_name: "Menu lama", order: { payment_method_title: "Tunai" } }
+  }], "2026-11-11", "2026-11-13");
+
+  assert.equal(report.days.length, 3);
+  assert.equal(report.days[0].netSales, 0);
+  assert.equal(report.days[1].quantityRefunded, 1);
+  assert.equal(report.days[2].netSales, 0);
+  assert.equal(report.itemRows[0].name, "Menu lama");
+  assert.equal(report.itemRows[0].sku, "");
+  assert.equal(report.itemRows[0].netQuantity, -1);
+});
+
+test("bookkeeping builds export detail rows with allocated charges and older-order refunds", () => {
+  const report = buildBookkeepingReport([{
+    id: 11,
+    created_at: "2026-11-11T03:00:00.000Z",
+    customer_name: "Pelanggan",
+    order_type: "Dine In",
+    payment_method_title: "QRIS",
+    subtotal: 30000,
+    tax: 3150,
+    additional_fee: 1500,
+    total: 34650,
+    order_items: [
+      {
+        id: 101,
+        product_id: 7,
+        product_name: "Kopi Susu",
+        quantity: 1,
+        price: 10000,
+        subtotal: 10000,
+        product: { category: { name: "Kopi" } }
+      },
+      {
+        id: 102,
+        product_id: 8,
+        product_name: "Roti",
+        quantity: 2,
+        price: 10000,
+        subtotal: 20000,
+        product: { category: { name: "Makanan" } }
+      }
+    ]
+  }], [
+    {
+      created_at: "2026-11-11T04:00:00.000Z",
+      quantity: 1,
+      amount: 11000,
+      order_item: {
+        id: 102,
+        product_name: "Roti",
+        price: 10000,
+        order: { id: 11, payment_method_title: "QRIS" }
+      }
+    },
+    {
+      created_at: "2026-11-12T04:00:00.000Z",
+      quantity: 1,
+      amount: 5000,
+      order_item: {
+        id: 202,
+        product_name: "Menu lama",
+        order: {
+          id: 20,
+          created_at: "2026-11-10T03:00:00.000Z",
+          customer_name: "Pelanggan lama",
+          order_type: "Take Away",
+          payment_method_title: "Tunai"
+        }
+      }
+    }
+  ], "2026-11-11", "2026-11-12");
+
+  assert.deepEqual(report.transactionRows.map(row => [
+    row.date,
+    row.itemName,
+    row.grossSales,
+    row.refundAmount,
+    row.netSales,
+    row.additionalFee,
+    row.tax,
+    row.totalAmount
+  ]), [
+    ["2026-11-11", "Kopi Susu", 10000, 0, 10000, 500, 1050, 11550],
+    ["2026-11-11", "Roti", 20000, 11000, 10000, 677.42, 1422.58, 12100],
+    ["2026-11-12", "Menu lama", 0, 5000, 0, 0, 0, -5000]
+  ]);
+});
