@@ -644,6 +644,31 @@ test("recipe ingredient selection can resolve the same material from its chosen 
   );
 });
 
+test("recipe inventory lookup prefers exact catalog names over legacy aliases", () => {
+  const catalogs = {
+    waiter: [],
+    barista: [
+      { name: "MONALISA", unit: "ml" },
+      { name: "MONALISA WHIP CREAM", unit: "ml" }
+    ],
+    kitchen: []
+  };
+  const aliases = { monalisa: "MONALISA WHIP CREAM" };
+
+  assert.equal(
+    resolveRecipeInventoryItem("MONALISA", "barista", catalogs, aliases).item.name,
+    "MONALISA"
+  );
+  assert.equal(
+    resolveRecipeInventoryItem("Monalisa", "barista", {
+      waiter: [],
+      barista: [{ name: "MONALISA WHIP CREAM", unit: "ml" }],
+      kitchen: []
+    }, aliases).item.name,
+    "MONALISA WHIP CREAM"
+  );
+});
+
 test("recipe usage updates selected inventory areas without duplicating previous amounts", () => {
   const date = "2026-11-19";
   const catalogs = {

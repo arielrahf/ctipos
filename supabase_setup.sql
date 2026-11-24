@@ -3635,16 +3635,23 @@ begin
       source_unit := expanded_ingredient.result_unit;
       ingredient_area := expanded_ingredient.result_area;
 
-      inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
       select id, name, unit
       into inventory_item_id, inventory_name, target_unit
       from public.inventory_catalog_items
       where area = ingredient_area
         and public.normalize_kasir_recipe_name(name)
-          = public.normalize_kasir_recipe_name(
-            public.kasir_recipe_inventory_name(ingredient_name)
-          )
+          = public.normalize_kasir_recipe_name(ingredient_name)
       limit 1;
+      if not found then
+        inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
+        select id, name, unit
+        into inventory_item_id, inventory_name, target_unit
+        from public.inventory_catalog_items
+        where area = ingredient_area
+          and public.normalize_kasir_recipe_name(name)
+            = public.normalize_kasir_recipe_name(inventory_name)
+        limit 1;
+      end if;
       if not found then
         v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
         continue;
@@ -4084,10 +4091,18 @@ begin
       from public.inventory_catalog_items
       where area = ingredient_area
         and public.normalize_kasir_recipe_name(name)
-          = public.normalize_kasir_recipe_name(
-            public.kasir_recipe_inventory_name(ingredient_name)
-          )
+          = public.normalize_kasir_recipe_name(ingredient_name)
       limit 1;
+      if not found then
+        inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
+        select id, name, unit
+        into inventory_item_id, inventory_name, target_unit
+        from public.inventory_catalog_items
+        where area = ingredient_area
+          and public.normalize_kasir_recipe_name(name)
+            = public.normalize_kasir_recipe_name(inventory_name)
+        limit 1;
+      end if;
       if not found then
         raise exception 'Bahan "%" tidak ditemukan di katalog area %.',
           ingredient_name, ingredient_area;

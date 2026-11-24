@@ -491,15 +491,18 @@ export function resolveRecipeInventoryItem(name, preferredArea, catalogs, aliase
   const normalizedName = String(name || "").trim().toLocaleLowerCase("id-ID");
   if (!normalizedName) return null;
   const alias = aliases[normalizedName];
-  const targetName = String(alias || name).trim().toLocaleLowerCase("id-ID");
+  const aliasName = String(alias || "").trim().toLocaleLowerCase("id-ID");
   const areas = RECIPE_INVENTORY_AREAS.includes(preferredArea)
     ? [preferredArea]
     : ["barista", "waiter", "kitchen"];
 
   for (const area of areas) {
-    const item = (catalogs[area] || []).find(catalogItem =>
-      String(catalogItem.name).trim().toLocaleLowerCase("id-ID") === targetName
-    );
+    const areaItems = catalogs[area] || [];
+    const item = areaItems.find(catalogItem =>
+      String(catalogItem.name).trim().toLocaleLowerCase("id-ID") === normalizedName
+    ) || (aliasName && areaItems.find(catalogItem =>
+      String(catalogItem.name).trim().toLocaleLowerCase("id-ID") === aliasName
+    ));
     if (item) return { area, item };
   }
   return null;
