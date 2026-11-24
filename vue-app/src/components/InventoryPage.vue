@@ -364,6 +364,19 @@ async function loadInventory() {
       movement,
       local
     });
+    if (
+      selectedShift.value === "Closing" &&
+      !day.closingSubmittedAt &&
+      ["waiter", "kitchen"].includes(props.selectedArea)
+    ) {
+      for (const item of day.items) {
+        applyInventoryEdit(item, "ending", item.ending, {
+          area: props.selectedArea,
+          shift: "Closing",
+          isToken: isToken(item)
+        });
+      }
+    }
     items.value = day.items;
     closingSubmitted.value = Boolean(day.closingSubmittedAt);
     submittedAt.value = selectedShift.value === "Opening"
@@ -457,6 +470,11 @@ function autoFill() {
     } else {
       item.ending = calcStockEnding(item);
     }
+    applyInventoryEdit(item, "ending", item.ending, {
+      area: props.selectedArea,
+      shift: selectedShift.value,
+      isToken: isToken(item)
+    });
   }
   items.value = [...items.value];
   persistDraft();
@@ -850,7 +868,7 @@ onUnmounted(() => {
                     {{ catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit }}
                   </small>
                 </span>
-                <span v-else-if="selectedArea === 'barista' && selectedShift === 'Closing' && column.key === 'spoiled'">
+                <span v-else-if="selectedShift === 'Closing' && column.key === 'spoiled'">
                   {{ formatSignedVariance(item.spoiled) || "—" }}
                 </span>
                 <input
@@ -867,7 +885,7 @@ onUnmounted(() => {
                   min="0"
                   step="any"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedArea === 'barista' && selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <small v-if="column.key === 'out' && isRecipeOutLocked(item)" class="recipe-out-lock">

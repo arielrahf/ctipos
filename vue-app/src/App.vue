@@ -1421,7 +1421,7 @@ onUnmounted(() => {
             <template v-else>
               <div class="dashboard-sales-stats">
                 <article class="card dashboard-sales-stat highlight">
-                  <small>Omzet</small>
+                  <small>Total penjualan</small>
                   <strong>{{ formatCurrency(dashboardSales.total_sales) }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">

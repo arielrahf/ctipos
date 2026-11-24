@@ -2,9 +2,14 @@
 import { computed, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { watchForToast } from "../domain/toast.js";
+import { injectNativeCharts } from "../domain/inventoryExcelCharts.js";
 import {
+  baristaClosingVariance,
+  buildInventoryStockTrend,
+  formatSignedVariance,
   inventoryExportColumnDescriptors,
-  normalizeInventoryColumnLayout
+  normalizeInventoryColumnLayout,
+  summarizeInventoryMovements
 } from "../domain/inventory.js";
 
 const props = defineProps({
@@ -236,41 +241,17 @@ function formatValue(value) {
   return value ?? "";
 }
 
-function numberValue(value) {
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
-  const normalized = String(value ?? "").trim().replace(/\s/g, "").replace(",", ".");
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function movementSummary(records) {
-  const totals = new Map();
-  for (const day of records) {
-    const items = day.items?.length
-      ? day.items
-      : day.dailyItems || day.closingItems || day.openingItems || [];
-    for (const item of items) {
-      const name = String(item.name || "").trim();
-      if (!name) continue;
-      const total = totals.get(name) || { name, in: 0, out: 0 };
-      total.in += numberValue(item.in);
-      total.out += numberValue(item.out);
-      totals.set(name, total);
-    }
-  }
-  return [...totals.values()]
-    .filter(item => item.in !== 0 || item.out !== 0)
-    .sort((a, b) => (b.in + b.out) - (a.in + a.out));
-}
-
 function addMovementChartData(sheet, records) {
-  const items = movementSummary(records);
+  const items = summarizeInventoryMovements(records, area.value);
   if (!items.length) return null;
 
   const sourceColumn = 42;
   const chartStartColumn = Math.max(sheet.columnCount + 1, 16);
   const chartColumn = sourceColumn + 1;
-  ["Barang", "In", "Out"].forEach((label, index) => {
+  const thirdMetricLabel = ["barista", "waiter", "kitchen"].includes(area.value)
+    ? "Selisih Closing"
+    : "Spoiled";
+  ["Barang", "In", "Out", thirdMetricLabel].forEach((label, index) => {
     const column = sheet.getColumn(chartColumn + index);
     column.hidden = true;
     column.width = 12;
@@ -281,8 +262,96 @@ function addMovementChartData(sheet, records) {
     sheet.getCell(row, chartColumn).value = item.name;
     sheet.getCell(row, chartColumn + 1).value = item.in;
     sheet.getCell(row, chartColumn + 2).value = item.out;
+    sheet.getCell(row, chartColumn + 3).value = item.spoiled;
   });
-  return { items, sourceColumn, chartStartColumn, sheetName: sheet.name };
+  return {
+    kind: "bar",
+    items,
+    sourceColumn,
+    chartStartColumn,
+    sheetName: sheet.name,
+    sheetId: sheet.id,
+    thirdMetricLabel
+  };
+}
+
+function addStockTrendSheet(workbook, records, catalog) {
+  const items = buildInventoryStockTrend(records, catalog);
+  const selectedItem = items.find(item => item.values.some(Number.isFinite));
+  if (!selectedItem || !records.length) return null;
+
+  const dates = records.map(day => String(day.date).slice(0, 10));
+  const lastDataRow = items.length + 1;
+  const dashboard = workbook.addWorksheet("Tren Stok");
+  const data = workbook.addWorksheet("Data Tren");
+  data.state = "hidden";
+  data.addRow(["Barang", "Satuan", ...dates]);
+  for (const item of items) {
+    data.addRow([
+      item.name,
+      item.unit,
+      ...item.values.map(value => value ?? { formula: "NA()" })
+    ]);
+  }
+  data.getColumn(1).width = 32;
+  data.getColumn(2).width = 12;
+  for (let index = 0; index < dates.length; index += 1) {
+    data.getColumn(index + 3).width = 14;
+  }
+
+  const helperDateRow = items.length + 4;
+  const helperValueRow = helperDateRow + 1;
+  data.getCell(helperDateRow, 1).value = "Tanggal";
+  data.getCell(helperValueRow, 1).value = "Stok Akhir";
+  dates.forEach((date, index) => {
+    const columnNumber = index + 3;
+    const column = excelColumnName(columnNumber - 1);
+    data.getCell(helperDateRow, columnNumber).value = date;
+    data.getCell(helperValueRow, columnNumber).value = {
+      formula: `IFERROR(INDEX(${column}$2:${column}$${lastDataRow},MATCH('Tren Stok'!$B$3,$A$2:$A$${lastDataRow},0)),NA())`
+    };
+  });
+
+  dashboard.mergeCells("A1:D1");
+  dashboard.getCell("A1").value = "TREN STOK AKHIR HARIAN";
+  dashboard.getCell("A1").font = { bold: true, size: 15 };
+  dashboard.getCell("A3").value = "Pilih barang";
+  dashboard.getCell("B3").value = selectedItem.name;
+  dashboard.getCell("A4").value = "Satuan";
+  dashboard.getCell("B4").value = {
+    formula: `IFERROR(INDEX('Data Tren'!$B$2:$B$${lastDataRow},MATCH($B$3,'Data Tren'!$A$2:$A$${lastDataRow},0)),"")`
+  };
+  dashboard.getCell("A6").value = "Ubah pilihan di B3 untuk melihat tren barang lain.";
+  dashboard.getCell("A7").value = "Grafik hanya menampilkan satu barang agar mudah dibaca.";
+  dashboard.getColumn(1).width = 25;
+  dashboard.getColumn(2).width = 28;
+  dashboard.getColumn(30).hidden = true;
+  items.forEach((item, index) => {
+    dashboard.getCell(index + 2, 30).value = item.name;
+  });
+  dashboard.getCell("B3").dataValidation = {
+    type: "list",
+    allowBlank: false,
+    formulae: [`=$AD$2:$AD$${items.length + 1}`],
+    showErrorMessage: true,
+    errorTitle: "Barang tidak tersedia",
+    error: "Pilih barang dari daftar inventory."
+  };
+
+  workbook.calcProperties.fullCalcOnLoad = true;
+  return {
+    kind: "line",
+    sheetId: dashboard.id,
+    sheetName: "Data Tren",
+    categoriesFormula: `'Data Tren'!$C$${helperDateRow}:$${excelColumnName(dates.length + 1)}$${helperDateRow}`,
+    valuesFormula: `'Data Tren'!$C$${helperValueRow}:$${excelColumnName(dates.length + 1)}$${helperValueRow}`,
+    categories: dates,
+    values: selectedItem.values,
+    fromColumn: 0,
+    fromRow: 8,
+    toColumn: 12,
+    toRow: 28
+  };
 }
 
 function excelColumnName(index) {
@@ -292,97 +361,6 @@ function excelColumnName(index) {
     index = Math.floor(index / 26) - 1;
   }
   return name;
-}
-
-function escapeXml(value) {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-function createNativeBarChartXml(chartInfo) {
-  const quotedSheet = `'${chartInfo.sheetName.replace(/'/g, "''")}'`;
-  const categoryColumn = excelColumnName(chartInfo.sourceColumn);
-  const inColumn = excelColumnName(chartInfo.sourceColumn + 1);
-  const outColumn = excelColumnName(chartInfo.sourceColumn + 2);
-  const lastRow = chartInfo.items.length + 1;
-  const categoriesFormula = `${quotedSheet}!$${categoryColumn}$2:$${categoryColumn}$${lastRow}`;
-
-  const seriesXml = (name, valueColumn, color, index, values) => {
-    const valueFormula = `${quotedSheet}!$${valueColumn}$2:$${valueColumn}$${lastRow}`;
-    const points = values.map((value, pointIndex) =>
-      `<c:pt idx="${pointIndex}"><c:v>${escapeXml(value)}</c:v></c:pt>`
-    ).join("");
-    const categoryPoints = chartInfo.items.map((item, pointIndex) =>
-      `<c:pt idx="${pointIndex}"><c:v>${escapeXml(item.name)}</c:v></c:pt>`
-    ).join("");
-    return `<c:ser><c:idx val="${index}"/><c:order val="${index}"/><c:tx><c:strRef><c:f>${quotedSheet}!$${valueColumn}$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx><c:spPr><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val="0"/><c:dLbls><c:numFmt formatCode="#,##0.##" sourceLinked="0"/><c:dLblPos val="outEnd"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLeaderLines val="0"/></c:dLbls><c:cat><c:strRef><c:f>${categoriesFormula}</c:f><c:strCache><c:ptCount val="${chartInfo.items.length}"/>${categoryPoints}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>${valueFormula}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${chartInfo.items.length}"/>${points}</c:numCache></c:numRef></c:val></c:ser>`;
-  };
-  const chartTitle = "Pergerakan In dan Out per Barang";
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:lang val="id-ID"/><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang="id-ID" b="1" sz="1400"/><a:t>${chartTitle}</a:t></a:r><a:endParaRPr lang="id-ID"/></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>${seriesXml("In", inColumn, "70AD47", 0, chartInfo.items.map(item => item.in))}${seriesXml("Out", outColumn, "ED7D31", 1, chartInfo.items.map(item => item.out))}<c:gapWidth val="60"/><c:overlap val="0"/><c:axId val="123456"/><c:axId val="654321"/></c:barChart><c:catAx><c:axId val="123456"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="654321"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="654321"/><c:scaling><c:orientation val="minMax"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="D9E1F2"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:numFmt formatCode="#,##0.##" sourceLinked="0"/><c:crossAx val="123456"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/></c:legend><c:plotVisOnly val="0"/><c:dispBlanksAs val="gap"/></c:chart><c:printSettings><c:headerFooter/><c:pageMargins b="0.75" l="0.7" r="0.7" t="0.75" header="0.3" footer="0.3"/><c:pageSetup/></c:printSettings></c:chartSpace>`;
-}
-
-function createExcelDrawingXml(chartStartColumn, chartEndRow) {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>${chartStartColumn}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>${chartStartColumn + 20}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${chartEndRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Pergerakan In Out"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
-}
-
-function appendRelationship(xml, relationship) {
-  if (!xml.includes("</Relationships>")) throw new Error("Struktur relasi workbook tidak valid.");
-  return xml.replace("</Relationships>", `${relationship}</Relationships>`);
-}
-
-async function injectNativeChart(buffer, chartInfo) {
-  const JSZip = (await import("jszip")).default;
-  const zip = await JSZip.loadAsync(buffer);
-  const sheetPath = "xl/worksheets/sheet1.xml";
-  const worksheetFile = zip.file(sheetPath);
-  const contentTypesFile = zip.file("[Content_Types].xml");
-  if (!worksheetFile || !contentTypesFile) {
-    throw new Error("Struktur workbook ExcelJS tidak sesuai untuk menyisipkan chart.");
-  }
-
-  let worksheetXml = await worksheetFile.async("string");
-  if (!worksheetXml.includes("</worksheet>")) throw new Error("Elemen worksheet Excel tidak ditemukan.");
-  if (!worksheetXml.includes("xmlns:r=")) {
-    worksheetXml = worksheetXml.replace("<worksheet ", '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ');
-  }
-  if (worksheetXml.includes("<drawing ")) throw new Error("Worksheet sudah memiliki drawing yang tidak didukung.");
-
-  const worksheetRelsPath = "xl/worksheets/_rels/sheet1.xml.rels";
-  const existingWorksheetRels = zip.file(worksheetRelsPath);
-  let worksheetRelsXml = existingWorksheetRels
-    ? await existingWorksheetRels.async("string")
-    : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
-  const relationshipIds = [...worksheetRelsXml.matchAll(/Id="rId(\d+)"/g)].map(match => Number(match[1]));
-  const drawingId = `rId${Math.max(0, ...relationshipIds) + 1}`;
-  worksheetXml = worksheetXml.replace("</worksheet>", `<drawing r:id="${drawingId}"/></worksheet>`);
-  worksheetRelsXml = appendRelationship(
-    worksheetRelsXml,
-    `<Relationship Id="${drawingId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>`
-  );
-
-  const drawingRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>';
-  let contentTypesXml = await contentTypesFile.async("string");
-  if (!contentTypesXml.includes('PartName="/xl/drawings/drawing1.xml"')) {
-    contentTypesXml = contentTypesXml.replace("</Types>", '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>');
-  }
-  if (!contentTypesXml.includes('PartName="/xl/charts/chart1.xml"')) {
-    contentTypesXml = contentTypesXml.replace("</Types>", '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>');
-  }
-
-  zip.file(sheetPath, worksheetXml);
-  zip.file(worksheetRelsPath, worksheetRelsXml);
-  zip.file("xl/drawings/drawing1.xml", createExcelDrawingXml(
-    chartInfo.chartStartColumn,
-    Math.max(20, chartInfo.items.length + 6)
-  ));
-  zip.file("xl/drawings/_rels/drawing1.xml.rels", drawingRelsXml);
-  zip.file("xl/charts/chart1.xml", createNativeBarChartXml(chartInfo));
-  zip.file("[Content_Types].xml", contentTypesXml);
-  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 const border = {
@@ -429,14 +407,16 @@ function styleDataRow(row, columnCount, nameColumn, openingMissingColumn = null,
   }
 }
 
-function addMovementSummary(workbook, items) {
+function addMovementSummary(workbook, chartInfo) {
   const sheet = workbook.addWorksheet("Ringkasan Pergerakan");
-  sheet.addRow(["Barang", "In", "Out"]);
+  sheet.addRow(["Barang", "In", "Out", chartInfo.thirdMetricLabel]);
   sheet.addRow([]);
-  for (const item of items) sheet.addRow([item.name, item.in, item.out]);
+  for (const item of chartInfo.items) {
+    sheet.addRow([item.name, item.in, item.out, item.spoiled]);
+  }
   sheet.getRow(1).font = { bold: true };
   sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF00FF00" } };
-  sheet.columns = [{ width: 32 }, { width: 12 }, { width: 12 }];
+  sheet.columns = [{ width: 32 }, { width: 12 }, { width: 12 }, { width: 12 }];
 }
 
 function exportCellValue(column, item, day, shift, index, catalogByName, openingMissing) {
@@ -451,6 +431,12 @@ function exportCellValue(column, item, day, shift, index, catalogByName, opening
   if (column.key === "opening_status") return openingMissing ? "OPENING BELUM DIISI" : "LENGKAP";
   if (column.key === "closing_status") return day.closingSubmittedAt ? "LENGKAP" : "BELUM CLOSING";
   if (column.key === "note" || column.key === "order") return item[column.key] || "";
+  if (column.key === "spoiled") {
+    const hasClosingValue = shift === "Closing" || (!shift && day.closingSubmittedAt);
+    return hasClosingValue
+      ? formatSignedVariance(baristaClosingVariance(item)) || "-"
+      : "";
+  }
   return formatValue(item[column.key]);
 }
 
@@ -547,16 +533,19 @@ function exportDepartment(workbook, records, catalog, catalogArea, layout) {
   return addMovementChartData(sheet, records);
 }
 
-async function downloadWorkbook(workbook, filename, chartInfo) {
+async function downloadWorkbook(workbook, filename, chartInfos) {
   let buffer = await workbook.xlsx.writeBuffer();
   let chartAdded = false;
-  if (chartInfo) {
+  if (chartInfos.length) {
     try {
-      buffer = await injectNativeChart(buffer, chartInfo);
+      buffer = await injectNativeCharts(buffer, chartInfos);
       chartAdded = true;
     } catch (error) {
-      console.warn("Native chart injection failed; exporting movement summary instead.", error);
-      addMovementSummary(workbook, chartInfo.items);
+      console.warn("Native chart injection failed; exporting chart data instead.", error);
+      const movementChart = chartInfos.find(chart => chart.kind === "bar");
+      if (movementChart) addMovementSummary(workbook, movementChart);
+      const trendData = workbook.getWorksheet("Data Tren");
+      if (trendData) trendData.state = "visible";
       buffer = await workbook.xlsx.writeBuffer();
     }
   }
@@ -604,17 +593,25 @@ async function exportExcel() {
     const workbook = new ExcelJS.Workbook();
     workbook.creator = "Daily Inventory";
     workbook.created = new Date();
-    const chartInfo = area.value === "waiter"
+    const movementChart = area.value === "waiter"
       ? exportWaiter(workbook, filtered, catalog, columnLayout, records)
       : exportDepartment(workbook, filtered, catalog, area.value, columnLayout);
+    const stockTrendChart = addStockTrendSheet(workbook, filtered, catalog);
+    const chartInfos = [movementChart, stockTrendChart].filter(Boolean);
 
     const filename = `Daily_Inventory_${area.value}_${from.value || "all"}_${to.value || "all"}.xlsx`;
-    const chartAdded = await downloadWorkbook(workbook, filename, chartInfo);
-    statusMessage.value = chartAdded
-      ? "Excel berhasil dibuat dengan chart native In/Out."
-      : chartInfo
-        ? "Excel berhasil dibuat. Chart native tidak dapat disisipkan dengan aman; ringkasan In/Out disertakan sebagai sheet alternatif."
-        : "Excel berhasil dibuat. Tidak ada pergerakan In/Out pada periode ini untuk ditampilkan dalam chart.";
+    const chartAdded = await downloadWorkbook(workbook, filename, chartInfos);
+    if (chartAdded) {
+      const chartLabels = [
+        movementChart && `batang In/Out/${movementChart.thirdMetricLabel}`,
+        stockTrendChart && "garis stok akhir harian"
+      ].filter(Boolean);
+      statusMessage.value = `Excel berhasil dibuat dengan grafik ${chartLabels.join(" dan ")}.`;
+    } else if (chartInfos.length) {
+      statusMessage.value = "Excel berhasil dibuat. Grafik tidak dapat disisipkan; ringkasan pergerakan dan data tren tersedia di sheet alternatif.";
+    } else {
+      statusMessage.value = "Excel berhasil dibuat. Tidak ada data pergerakan atau stok akhir yang cukup untuk grafik.";
+    }
   } catch (error) {
     console.error("Gagal export Excel:", error);
     errorMessage.value = `Export gagal: ${error?.message || "Kesalahan tidak diketahui."}`;

@@ -100,6 +100,95 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
   ]);
 });
 
+test("bookkeeping net sales excludes tax and Tax Service after refunds", () => {
+  const report = buildBookkeepingReport([
+    {
+      id: 1,
+      created_at: "2026-11-11T03:00:00.000Z",
+      total: 40425,
+      subtotal: 35000,
+      tax: 3675,
+      additional_fee: 1750,
+      payment_method_title: "QRIS",
+      order_charges: [
+        { charge_type: "tax", charge_title: "PPN", amount: 3675 },
+        { charge_type: "additional_fee", charge_title: "Tax Service", amount: 1750 }
+      ],
+      order_items: [{
+        id: 101,
+        product_name: "Kopi",
+        quantity: 1,
+        price: 35000,
+        subtotal: 35000
+      }]
+    },
+    {
+      id: 2,
+      created_at: "2026-11-12T03:00:00.000Z",
+      total: 23000,
+      subtotal: 20000,
+      tax: 2000,
+      additional_fee: 1000,
+      payment_method_title: "QRIS",
+      order_charges: [
+        { charge_type: "tax", charge_title: "PPN", amount: 2000 },
+        { charge_type: "additional_fee", charge_title: "Tax Service", amount: 1000 }
+      ],
+      order_items: [{
+        id: 202,
+        product_name: "Teh",
+        quantity: 2,
+        price: 10000,
+        subtotal: 20000
+      }]
+    }
+  ], [{
+    created_at: "2026-11-12T04:00:00.000Z",
+    quantity: 2,
+    amount: 23000,
+    order_item: {
+      id: 202,
+      product_name: "Teh",
+      price: 10000,
+      subtotal: 20000,
+      order: {
+        id: 2,
+        payment_method_title: "QRIS",
+        subtotal: 20000,
+        tax: 2000,
+        additional_fee: 1000,
+        order_charges: [
+          { charge_type: "tax", charge_title: "PPN", amount: 2000 },
+          { charge_type: "additional_fee", charge_title: "Tax Service", amount: 1000 }
+        ]
+      }
+    }
+  }], "2026-11-11", "2026-11-12");
+
+  assert.deepEqual(report.days.map(day => [day.grossSales, day.refundAmount, day.netSales]), [
+    [40425, 0, 35000],
+    [23000, 23000, 0]
+  ]);
+  assert.deepEqual(report.totals, {
+    orderCount: 2,
+    quantitySold: 3,
+    quantityRefunded: 2,
+    grossSales: 63425,
+    refundAmount: 23000,
+    netSales: 35000
+  });
+  assert.deepEqual(report.paymentRows.map(row => [row.grossAmount, row.refundAmount, row.netAmount]), [
+    [63425, 23000, 35000]
+  ]);
+  assert.deepEqual(report.taxColumns.map(charge => charge.title), ["PPN", "Tax Service"]);
+  assert.deepEqual(report.taxRows.map(row => [row.date, ...row.amounts, row.total]), [
+    ["2026-11-11", 3675, 1750, 5425],
+    ["2026-11-12", 0, 0, 0]
+  ]);
+  assert.deepEqual(report.taxTotals, [3675, 1750]);
+  assert.equal(report.taxGrandTotal, 5425);
+});
+
 test("bookkeeping keeps empty dates and refund-only products in the selected range", () => {
   const report = buildBookkeepingReport([], [{
     created_at: "2026-11-12T05:00:00.000Z",

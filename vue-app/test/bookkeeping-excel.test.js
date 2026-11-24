@@ -55,7 +55,8 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
     "Rincian Transaksi",
     "Rekap Item",
     "Rekap Nominal",
-    "Rekap Harian"
+    "Rekap Harian",
+    "Rekap Pajak"
   ]);
   assert.equal(workbook.getWorksheet("Ringkasan").getColumn(3).width, 20);
   assert.equal(workbook.getWorksheet("Ringkasan").getColumn(4).width, 20);
@@ -69,6 +70,10 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("O5").value, "Kopi Susu");
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F5").value, 11000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J5").value, 11000);
-  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("G4").value, 11000);
+  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("G4").value, 10000);
   assert.equal(workbook.getWorksheet("Rekap Item").getCell("A2").value, "Kopi Susu");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("A1").value, "Tanggal");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("B1").value, "Pajak");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("C1").value, "Total");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("C4").value, 1000);
 });

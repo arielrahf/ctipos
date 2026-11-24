@@ -19,6 +19,7 @@ import {
   normalizeKasirMenuRows,
   normalizeRecipeComposition,
   normalizeRecipeIngredients,
+  normalizeRecipeModifiers,
   normalizeRecipeOverrides,
   partitionSharedRecipes,
   normalizeSharedRecipes,
@@ -93,6 +94,8 @@ const recipeOverrides = ref({});
 const customRecipes = ref([]);
 const editingRecipeId = ref("");
 const isCreatingRecipe = ref(false);
+const modifierEditorRecipe = ref(null);
+const recipeModifierDraft = ref([]);
 const recipeDraft = ref({
   name: "",
   category: "",
@@ -427,7 +430,7 @@ async function loadSharedRecipes() {
   const recipeArea = sharedRecipeArea.value;
   const { data, error } = await supabase
     .from("barista_recipes_shared")
-    .select("id, recipe_area, menu_group, name, category, ingredients, is_prep_recipe, yield_quantity, yield_unit, source_name, is_active, updated_at")
+    .select("id, recipe_area, menu_group, name, category, ingredients, kasir_modifiers, is_prep_recipe, yield_quantity, yield_unit, source_name, is_active, updated_at")
     .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
@@ -838,6 +841,131 @@ function changeRecipeChoiceArea(option) {
 function selectRecipeChoiceOption(option, inventoryItem) {
   option.name = inventoryItem.name;
   if (inventoryItem?.unit) option.unit = inventoryItem.unit;
+}
+
+function canManageRecipeModifiers(recipe) {
+  if (!recipe || recipe.is_prep_recipe) return false;
+  return isAdmin() ||
+    (recipe.recipe_area === "barista" && isBarista()) ||
+    (recipe.recipe_area === "kitchen" && isKitchen());
+}
+
+function modifierTargetItems(recipe, area) {
+  const ingredientNames = new Set((recipe?.ingredients || [])
+    .filter(Array.isArray)
+    .filter(ingredient => (ingredient[3] || recipe.recipe_area) === area)
+    .map(ingredient => String(ingredient[0] || "").toLocaleLowerCase("id-ID")));
+  return (catalogs.value[area] || []).filter(item =>
+    ingredientNames.has(item.name.toLocaleLowerCase("id-ID"))
+  );
+}
+
+function openRecipeModifierEditor(recipe) {
+  if (!canManageRecipeModifiers(recipe)) {
+    return reportError("Opsi Kasir hanya dapat diatur oleh Admin atau role area resep terkait.");
+  }
+  modifierEditorRecipe.value = recipe;
+  recipeModifierDraft.value = (recipe.kasir_modifiers || []).map(modifier => ({
+    ...modifier,
+    amount: String(modifier.amount)
+  }));
+}
+
+function addRecipeModifier() {
+  const recipe = modifierEditorRecipe.value;
+  const availableAreas = RECIPE_INVENTORY_AREAS.filter(area =>
+    modifierTargetItems(recipe, area).length
+  );
+  const area = availableAreas[0] || recipe?.recipe_area || "barista";
+  recipeModifierDraft.value.push({
+    id: crypto.randomUUID(),
+    name: "",
+    area,
+    ingredient_name: "",
+    amount: "",
+    unit: "g"
+  });
+}
+
+function changeRecipeModifierArea(modifier) {
+  modifier.ingredient_name = "";
+  modifier.unit = "g";
+}
+
+function selectRecipeModifierIngredient(modifier, inventoryItem) {
+  modifier.ingredient_name = inventoryItem.name;
+  if (inventoryItem.unit) modifier.unit = inventoryItem.unit;
+}
+
+function removeRecipeModifier(index) {
+  recipeModifierDraft.value.splice(index, 1);
+}
+
+function closeRecipeModifierEditor() {
+  if (applying.value) return;
+  modifierEditorRecipe.value = null;
+  recipeModifierDraft.value = [];
+}
+
+async function saveRecipeModifiers() {
+  const recipe = modifierEditorRecipe.value;
+  if (!canManageRecipeModifiers(recipe) || !supabase) {
+    return reportError("Opsi Kasir hanya dapat diatur oleh role yang berhak.");
+  }
+  if (applying.value) return;
+  recipeEditError.value = "";
+  try {
+    const modifiers = normalizeRecipeModifiers(
+      recipeModifierDraft.value,
+      recipe.name,
+      catalogs.value
+    );
+    const labels = new Set();
+    for (const modifier of modifiers) {
+      const targetIngredients = recipe.ingredients.filter(ingredient =>
+        Array.isArray(ingredient) &&
+        (ingredient[3] || recipe.recipe_area) === modifier.area &&
+        String(ingredient[0]).toLocaleLowerCase("id-ID") ===
+          modifier.ingredient_name.toLocaleLowerCase("id-ID")
+      );
+      if (targetIngredients.length !== 1) {
+        throw new Error(
+          `Modifier "${modifier.name}" harus terhubung ke tepat satu bahan langsung di resep.`
+        );
+      }
+      const [, , recipeUnit] = targetIngredients[0];
+      if (convertQuantity(1, modifier.unit, recipeUnit) === null) {
+        throw new Error(`Satuan modifier "${modifier.name}" tidak cocok dengan resep.`);
+      }
+      const labelKey = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}|${recipeKey(modifier.name)}`;
+      if (labels.has(labelKey)) {
+        throw new Error(`Nama opsi "${modifier.name}" duplikat untuk bahan ${modifier.ingredient_name}.`);
+      }
+      labels.add(labelKey);
+    }
+
+    applying.value = true;
+    const { error } = await supabase.rpc("set_kasir_recipe_modifiers", {
+      p_recipe_id: recipe.id,
+      p_modifiers: modifiers
+    });
+    if (error) throw error;
+
+    const nextRecipe = { ...recipe, kasir_modifiers: modifiers };
+    sharedRecipeRows.value = sharedRecipeRows.value.map(item =>
+      item.id === recipe.id ? nextRecipe : item
+    );
+    modifierEditorRecipe.value = nextRecipe;
+    if (isAdmin()) await syncKasirMenuProducts(sharedRecipes.value, recipe.recipe_area);
+    setStatus(`Opsi Kasir untuk ${recipe.name} berhasil disimpan.`, "good");
+    applying.value = false;
+    closeRecipeModifierEditor();
+  } catch (error) {
+    console.error("Gagal menyimpan opsi Kasir:", error);
+    recipeEditError.value = error.message;
+  } finally {
+    applying.value = false;
+  }
 }
 
 function selectRecipeComponent(ingredient) {
@@ -2010,7 +2138,7 @@ onBeforeUnmount(() => {
                 <th v-if="isTester()">Terjual</th>
                 <th v-if="isAdmin()">Harga Kasir</th>
                 <th v-if="canManageBaristaAvailability()">Ketersediaan Kasir</th>
-                <th v-if="isAdmin() || isTester()">Aksi</th>
+                <th v-if="isAdmin() || isTester() || isBarista() || isKitchen()">Aksi</th>
               </tr>
             </thead>
             <tbody>
@@ -2145,9 +2273,19 @@ onBeforeUnmount(() => {
                   </div>
                   <span v-else class="muted">Produk belum tersinkron oleh Admin</span>
                 </td>
-                <td v-if="isAdmin() || isTester()">
+                <td v-if="isAdmin() || isTester() || isBarista() || isKitchen()">
                   <div class="recipe-actions">
                     <button
+                      v-if="canManageRecipeModifiers(recipe)"
+                      class="secondary-button edit-recipe-button"
+                      type="button"
+                      :disabled="applying"
+                      @click="openRecipeModifierEditor(recipe)"
+                    >
+                      Opsi Kasir{{ recipe.kasir_modifiers?.length ? ` (${recipe.kasir_modifiers.length})` : "" }}
+                    </button>
+                    <button
+                      v-if="isAdmin() || isTester()"
                       class="secondary-button edit-recipe-button"
                       type="button"
                       :aria-label="`Edit resep ${recipe.name}`"
@@ -2166,7 +2304,7 @@ onBeforeUnmount(() => {
                 </td>
               </tr>
               <tr v-if="!visibleRecipes.length">
-                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (canManageBaristaAvailability() ? 1 : 0) + (isAdmin() || isTester() ? 1 : 0)" class="empty-cell">
+                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (canManageBaristaAvailability() ? 1 : 0) + (isAdmin() || isTester() || isBarista() || isKitchen() ? 1 : 0)" class="empty-cell">
                   {{ !recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok." }}
                 </td>
               </tr>
@@ -2553,6 +2691,137 @@ onBeforeUnmount(() => {
               <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeEditor()">Batal</button>
               <button class="primary-button" type="submit" :disabled="applying">
                 {{ isCreatingRecipe ? "Tambah Menu" : "Simpan resep" }}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <div
+        v-if="modifierEditorRecipe"
+        class="recipe-modal-backdrop"
+        @click.self="closeRecipeModifierEditor()"
+      >
+        <section
+          class="card recipe-editor recipe-modifier-editor"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="recipe-modifier-title"
+        >
+          <header class="recipe-editor-heading">
+            <div>
+              <h2 id="recipe-modifier-title">Opsi Kasir · {{ modifierEditorRecipe.name }}</h2>
+              <p class="muted">
+                Pilih bahan langsung dari resep, beri nama opsi, lalu isi takaran akhir per menu.
+                Opsi yang dipilih akan mengganti takaran normal bahan tersebut.
+              </p>
+            </div>
+            <button
+              class="secondary-button"
+              type="button"
+              :disabled="applying"
+              @click="closeRecipeModifierEditor()"
+            >Tutup</button>
+          </header>
+          <form @submit.prevent="saveRecipeModifiers">
+            <p v-if="!modifierTargetItems(modifierEditorRecipe, modifierEditorRecipe.recipe_area).length" class="notice warn">
+              Resep ini belum memiliki bahan inventory langsung untuk disesuaikan.
+            </p>
+            <div class="recipe-ingredient-list">
+              <div
+                v-for="(modifier, index) in recipeModifierDraft"
+                :key="modifier.id"
+                class="recipe-ingredient-row"
+              >
+                <label>
+                  <span>Bahan inventory</span>
+                  <select
+                    v-model="modifier.area"
+                    :aria-label="`Area bahan modifier ${index + 1}`"
+                    :disabled="applying"
+                    required
+                    @change="changeRecipeModifierArea(modifier)"
+                  >
+                    <option
+                      v-for="area in RECIPE_INVENTORY_AREAS.filter(item => modifierTargetItems(modifierEditorRecipe, item).length)"
+                      :key="area"
+                      :value="area"
+                    >
+                      {{ RECIPE_AREA_LABELS[area] }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  <span>Barang yang takarannya diubah</span>
+                  <InventoryItemPicker
+                    v-model="modifier.ingredient_name"
+                    :items="modifierTargetItems(modifierEditorRecipe, modifier.area)"
+                    :aria-label="`Barang modifier ${index + 1}`"
+                    placeholder="Pilih barang dari resep"
+                    :disabled="applying"
+                    @select="selectRecipeModifierIngredient(modifier, $event)"
+                  />
+                </label>
+                <label>
+                  <span>Nama opsi</span>
+                  <input
+                    v-model="modifier.name"
+                    :aria-label="`Nama opsi modifier ${index + 1}`"
+                    maxlength="80"
+                    placeholder="Contoh: Less Sweet"
+                    :disabled="applying"
+                    required
+                  />
+                </label>
+                <label>
+                  <span>Takaran akhir per menu</span>
+                  <input
+                    v-model="modifier.amount"
+                    :aria-label="`Takaran modifier ${index + 1}`"
+                    type="number"
+                    min="0.000001"
+                    step="any"
+                    :disabled="applying"
+                    required
+                  />
+                </label>
+                <label>
+                  <span>Satuan</span>
+                  <select
+                    v-model="modifier.unit"
+                    :aria-label="`Satuan modifier ${index + 1}`"
+                    :disabled="applying"
+                    required
+                  >
+                    <option v-for="unit in recipeUnitOptions(modifier)" :key="unit" :value="unit">
+                      {{ unit }}
+                    </option>
+                  </select>
+                </label>
+                <button
+                  class="remove-ingredient-button"
+                  type="button"
+                  :aria-label="`Hapus modifier ${index + 1}`"
+                  :disabled="applying"
+                  @click="removeRecipeModifier(index)"
+                >Hapus</button>
+              </div>
+            </div>
+            <div class="recipe-editor-add-actions">
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="applying || !modifierTargetItems(modifierEditorRecipe, modifierEditorRecipe.recipe_area).length"
+                @click="addRecipeModifier"
+              >Tambah opsi (Less Sweet / Less Ice / Strong)</button>
+            </div>
+            <p class="muted">
+              Kasir dapat memilih beberapa penyesuaian untuk bahan yang berbeda; untuk satu bahan hanya satu opsi yang dapat dipilih.
+            </p>
+            <div class="recipe-editor-actions">
+              <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeModifierEditor()">Batal</button>
+              <button class="primary-button" type="submit" :disabled="applying">
+                {{ applying ? "Menyimpan..." : "Simpan opsi Kasir" }}
               </button>
             </div>
           </form>

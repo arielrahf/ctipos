@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
+  getRefundReceiptItems,
+  getRefundReceiptReason,
   formatReceiptDate,
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
@@ -13,9 +15,14 @@ const props = defineProps({
   nativePrinting: { type: Boolean, default: false },
   refunding: { type: Boolean, default: false }
 });
-const emit = defineEmits(["close", "refund-items", "print-order"]);
+const emit = defineEmits(["close", "refund-items", "print-order", "print-refund"]);
 const refundQuantities = ref({});
+const refundReason = ref("");
+const refundPrintSelection = ref({});
+const showRefundPrintSelection = ref(false);
 const isPrinting = ref(false);
+const isRefundPrinting = ref(false);
+const refundOrderForPrint = ref(null);
 
 const items = computed(() =>
   Array.isArray(props.order?.order_items) ? props.order.order_items : []
@@ -34,6 +41,27 @@ const totalRefunded = computed(() => items.value.reduce(
   ),
   0
 ));
+const refundableItems = computed(() => items.value.filter(item => refundedQuantity(item) > 0));
+const selectedRefundPrintItems = computed(() =>
+  refundableItems.value.filter(item => refundPrintSelection.value[item.id] === true)
+);
+const refundReceiptItems = computed(() =>
+  getRefundReceiptItems(refundOrderForPrint.value || props.order)
+);
+const refundReceiptReason = computed(() =>
+  getRefundReceiptReason(refundOrderForPrint.value || props.order)
+);
+const orderRefundReason = computed(() => getRefundReceiptReason(props.order));
+const hasRefunds = computed(() => refundableItems.value.length > 0);
+const refundReceiptTotal = computed(() => refundReceiptItems.value.reduce(
+  (total, item) => total + item.amount,
+  0
+));
+const refundReceiptCreatedAt = computed(() => refundReceiptItems.value
+  .map(item => item.createdAt)
+  .filter(value => !Number.isNaN(Date.parse(value)))
+  .sort((left, right) => Date.parse(right) - Date.parse(left))[0] || props.order?.created_at
+);
 const isCashOrder = computed(() =>
   String(props.order?.payment_method_title || "").trim().toLocaleLowerCase("id-ID") === "tunai"
 );
@@ -65,6 +93,13 @@ function refundedQuantity(item) {
   );
 }
 
+function refundedItemAmount(item) {
+  return (item.order_item_refunds || []).reduce(
+    (total, refund) => total + Number(refund.amount || 0),
+    0
+  );
+}
+
 function setRefundQuantity(item, value) {
   const remaining = Math.max(0, Number(item.quantity) - refundedQuantity(item));
   const requested = Number(value);
@@ -82,9 +117,42 @@ function selectAllRefundableItems() {
 }
 
 function submitRefund() {
-  if (selectedRefundItems.value.length) {
-    emit("refund-items", selectedRefundItems.value);
+  const reason = refundReason.value.trim();
+  if (selectedRefundItems.value.length && reason) {
+    emit("refund-items", { items: selectedRefundItems.value, reason });
   }
+}
+
+function beginRefundPrintSelection() {
+  if (!hasRefunds.value) return;
+  refundPrintSelection.value = {};
+  showRefundPrintSelection.value = true;
+}
+
+function setRefundPrintSelection(item, selected) {
+  refundPrintSelection.value = {
+    ...refundPrintSelection.value,
+    [item.id]: selected
+  };
+}
+
+async function submitRefundPrint() {
+  if (!selectedRefundPrintItems.value.length) return;
+  const order = {
+    ...props.order,
+    order_items: selectedRefundPrintItems.value
+  };
+  showRefundPrintSelection.value = false;
+  if (props.nativePrinting) {
+    emit("print-refund", order);
+    return;
+  }
+  refundOrderForPrint.value = order;
+  isPrinting.value = true;
+  isRefundPrinting.value = true;
+  await nextTick();
+  document.body.classList.add("kasir-receipt-printing");
+  window.print();
 }
 
 async function printOrder() {
@@ -93,6 +161,7 @@ async function printOrder() {
     return;
   }
   isPrinting.value = true;
+  isRefundPrinting.value = false;
   await nextTick();
   document.body.classList.add("kasir-receipt-printing");
   window.print();
@@ -101,10 +170,15 @@ async function printOrder() {
 function finishPrint() {
   document.body.classList.remove("kasir-receipt-printing");
   isPrinting.value = false;
+  isRefundPrinting.value = false;
+  refundOrderForPrint.value = null;
 }
 
 watch(() => props.order, () => {
   refundQuantities.value = {};
+  refundReason.value = "";
+  refundPrintSelection.value = {};
+  showRefundPrintSelection.value = false;
 });
 
 onMounted(() => window.addEventListener("afterprint", finishPrint));
@@ -123,117 +197,218 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
           v-for="copy in (isPrinting ? copies : 1)"
           :key="`${order.id}-${copy}`"
           class="receipt-dialog"
-          :class="{ 'receipt-print-copy': isPrinting }"
+          :class="{
+            'receipt-print-copy': isPrinting,
+            'receipt-refund-printing': isRefundPrinting
+          }"
           role="dialog"
           aria-modal="true"
           :aria-labelledby="`receipt-title-${copy}`"
         >
-          <header class="receipt-header">
-            <div>
-              <p class="receipt-eyebrow">DETAIL NOTA</p>
-              <h2 :id="`receipt-title-${copy}`">Pesanan #{{ order.displayOrderNumber ?? order.id }}</h2>
-            </div>
-            <div class="receipt-header-actions">
-              <button type="button" class="receipt-print" @click="printOrder">Cetak ulang</button>
-              <button type="button" class="receipt-close" aria-label="Tutup detail nota" @click="emit('close')">×</button>
-            </div>
-          </header>
-
-          <div class="receipt-print-brand">
-            <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
-            <strong>KoPinisi Coffee &amp; Eatery</strong>
-            <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-            <span>NOTA PEMBAYARAN</span>
-            <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
-          </div>
-
-          <dl class="receipt-meta">
-            <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(order.created_at) }}</dd></div>
-            <div><dt>Waktu</dt><dd>{{ formatReceiptTime(order.created_at) }}</dd></div>
-            <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
-            <div><dt>Jenis pesanan</dt><dd>{{ order.order_type || "—" }}</dd></div>
-            <div><dt>Metode pembayaran</dt><dd>{{ order.payment_method_title || "—" }}</dd></div>
-          </dl>
-
-          <div class="receipt-items">
-            <article v-for="item in items" :key="item.id" class="receipt-item">
-              <div class="receipt-item-line">
-                <div>
+          <template v-if="showRefundPrintSelection">
+            <header class="receipt-header">
+              <div>
+                <p class="receipt-eyebrow">CETAK REFUND</p>
+                <h2 :id="`receipt-title-${copy}`">Pilih item refund</h2>
+              </div>
+              <button type="button" class="receipt-print" @click="showRefundPrintSelection = false">Batal</button>
+            </header>
+            <p class="receipt-refund-note">Pilih satu atau beberapa item yang sudah direfund untuk dicetak.</p>
+            <div class="receipt-items">
+              <label
+                v-for="item in refundableItems"
+                :key="item.id"
+                class="receipt-refund-print-choice"
+              >
+                <input
+                  type="checkbox"
+                  :checked="refundPrintSelection[item.id] === true"
+                  @change="setRefundPrintSelection(item, $event.target.checked)"
+                />
+                <span>
                   <strong>{{ item.product_name }}</strong>
-                  <p>{{ item.quantity }} × {{ formatRupiah(item.price) }}</p>
-                  <p v-if="refundedQuantity(item)" class="receipt-refunded">
-                    Sudah refund {{ refundedQuantity(item) }} · sisa {{ Math.max(0, item.quantity - refundedQuantity(item)) }}
-                  </p>
-                </div>
-                <strong>{{ formatRupiah(item.subtotal) }}</strong>
+                  <small>Refund {{ refundedQuantity(item) }} · {{ formatRupiah(refundedItemAmount(item)) }}</small>
+                </span>
+              </label>
+            </div>
+            <div class="receipt-refund-actions">
+              <button type="button" @click="showRefundPrintSelection = false">Batal</button>
+              <button
+                type="button"
+                :disabled="!selectedRefundPrintItems.length"
+                @click="submitRefundPrint"
+              >
+                Cetak item terpilih
+              </button>
+            </div>
+          </template>
+          <template v-else-if="isRefundPrinting">
+            <header class="receipt-header">
+              <div>
+                <p class="receipt-eyebrow">CETAK REFUND</p>
+                <h2 :id="`receipt-title-${copy}`">Refund Pesanan #{{ order.displayOrderNumber ?? order.id }}</h2>
               </div>
-              <p v-if="item.notes" class="receipt-item-notes">Catatan: {{ item.notes }}</p>
-              <div v-if="Math.max(0, item.quantity - refundedQuantity(item))" class="receipt-refund-controls">
-                <label>
-                  Jumlah refund
-                  <input
-                    type="number"
-                    min="0"
-                    :max="Math.max(0, item.quantity - refundedQuantity(item))"
-                    step="1"
-                    :value="refundQuantities[item.id] || 0"
-                    @input="setRefundQuantity(item, $event.target.value)"
-                  />
-                </label>
-                <button type="button" @click="setRefundQuantity(item, item.quantity - refundedQuantity(item))">
-                  Pilih sisa
-                </button>
-              </div>
-            </article>
-            <p v-if="!items.length" class="receipt-empty">Rincian item tidak tersedia.</p>
-          </div>
+            </header>
 
-          <div class="receipt-totals">
-            <div><span>Subtotal</span><strong>{{ formatRupiah(subtotal) }}</strong></div>
-            <template v-if="charges.length">
-              <div v-for="charge in charges" :key="charge.id">
-                <span>{{ charge.charge_title }} ({{ Math.trunc(charge.percentage) }}%)</span>
-                <strong>{{ formatRupiah(charge.amount) }}</strong>
+            <div class="receipt-print-brand">
+              <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
+              <strong>KoPinisi Coffee &amp; Eatery</strong>
+              <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
+              <span class="receipt-refund-print-title">REFUND</span>
+              <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
+            </div>
+
+            <dl class="receipt-meta">
+              <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(refundReceiptCreatedAt) }}</dd></div>
+              <div><dt>Waktu</dt><dd>{{ formatReceiptTime(refundReceiptCreatedAt) }}</dd></div>
+              <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
+              <div><dt>Jenis pesanan</dt><dd>{{ order.order_type || "—" }}</dd></div>
+              <div v-if="refundReceiptReason"><dt>Alasan</dt><dd>{{ refundReceiptReason }}</dd></div>
+            </dl>
+
+            <div class="receipt-items">
+              <article v-for="refund in refundReceiptItems" :key="refund.id" class="receipt-item">
+                <div class="receipt-item-line">
+                  <strong>{{ refund.productName }} × {{ refund.quantity }}</strong>
+                  <strong>{{ formatRupiah(refund.amount) }}</strong>
+                </div>
+              </article>
+            </div>
+
+            <div class="receipt-totals">
+              <div class="receipt-grand-total">
+                <span>Total Refund</span>
+                <strong>{{ formatRupiah(refundReceiptTotal) }}</strong>
               </div>
-            </template>
-            <template v-else>
-              <div v-if="Number(order.tax)"><span>Tax</span><strong>{{ formatRupiah(order.tax) }}</strong></div>
-              <div v-if="Number(order.additional_fee)">
-                <span>Additional Fee</span><strong>{{ formatRupiah(order.additional_fee) }}</strong>
+            </div>
+          </template>
+          <template v-else>
+            <header class="receipt-header">
+              <div>
+                <p class="receipt-eyebrow">DETAIL NOTA</p>
+                <h2 :id="`receipt-title-${copy}`">Pesanan #{{ order.displayOrderNumber ?? order.id }}</h2>
               </div>
-            </template>
-            <div class="receipt-grand-total">
-              <span>Total</span>
-              <strong>{{ formatRupiah(order.total) }}</strong>
+              <div class="receipt-header-actions">
+                <button type="button" class="receipt-print" @click="printOrder">Cetak ulang</button>
+                <button
+                  v-if="hasRefunds"
+                  type="button"
+                  class="receipt-print"
+                  :disabled="refunding"
+                  @click="beginRefundPrintSelection"
+                >
+                  Cetak Refund
+                </button>
+                <button type="button" class="receipt-close" aria-label="Tutup detail nota" @click="emit('close')">×</button>
+              </div>
+            </header>
+
+            <div class="receipt-print-brand">
+              <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
+              <strong>KoPinisi Coffee &amp; Eatery</strong>
+              <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
+              <span>NOTA PEMBAYARAN</span>
+              <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
             </div>
-            <div v-if="totalRefunded">
-              <span>Sudah direfund</span>
-              <strong>{{ formatRupiah(totalRefunded) }}</strong>
+
+            <dl class="receipt-meta">
+              <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(order.created_at) }}</dd></div>
+              <div><dt>Waktu</dt><dd>{{ formatReceiptTime(order.created_at) }}</dd></div>
+              <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
+              <div><dt>Jenis pesanan</dt><dd>{{ order.order_type || "—" }}</dd></div>
+              <div v-if="orderRefundReason"><dt>Alasan refund</dt><dd>{{ orderRefundReason }}</dd></div>
+              <div><dt>Metode pembayaran</dt><dd>{{ order.payment_method_title || "—" }}</dd></div>
+            </dl>
+
+            <div class="receipt-items">
+              <article v-for="item in items" :key="item.id" class="receipt-item">
+                <div class="receipt-item-line">
+                  <div>
+                    <strong>{{ item.product_name }}</strong>
+                    <p>{{ item.quantity }} × {{ formatRupiah(item.price) }}</p>
+                    <p v-if="refundedQuantity(item)" class="receipt-refunded">
+                      Sudah refund {{ refundedQuantity(item) }} · sisa {{ Math.max(0, item.quantity - refundedQuantity(item)) }}
+                    </p>
+                  </div>
+                  <strong>{{ formatRupiah(item.subtotal) }}</strong>
+                </div>
+                <p v-if="item.notes" class="receipt-item-notes">Catatan: {{ item.notes }}</p>
+                <div v-if="Math.max(0, item.quantity - refundedQuantity(item))" class="receipt-refund-controls">
+                  <label>
+                    Jumlah refund
+                    <input
+                      type="number"
+                      min="0"
+                      :max="Math.max(0, item.quantity - refundedQuantity(item))"
+                      step="1"
+                      :value="refundQuantities[item.id] || 0"
+                      @input="setRefundQuantity(item, $event.target.value)"
+                    />
+                  </label>
+                  <button type="button" @click="setRefundQuantity(item, item.quantity - refundedQuantity(item))">
+                    Pilih sisa
+                  </button>
+                </div>
+              </article>
+              <p v-if="!items.length" class="receipt-empty">Rincian item tidak tersedia.</p>
             </div>
-            <div v-if="totalRefunded">
-              <span>Sisa setelah refund</span>
-              <strong>{{ formatRupiah(Math.max(0, Number(order.total) - totalRefunded)) }}</strong>
+
+            <div class="receipt-totals">
+              <div><span>Subtotal</span><strong>{{ formatRupiah(subtotal) }}</strong></div>
+              <template v-if="charges.length">
+                <div v-for="charge in charges" :key="charge.id">
+                  <span>{{ charge.charge_title }} ({{ Math.trunc(charge.percentage) }}%)</span>
+                  <strong>{{ formatRupiah(charge.amount) }}</strong>
+                </div>
+              </template>
+              <template v-else>
+                <div v-if="Number(order.tax)"><span>Tax</span><strong>{{ formatRupiah(order.tax) }}</strong></div>
+                <div v-if="Number(order.additional_fee)">
+                  <span>Additional Fee</span><strong>{{ formatRupiah(order.additional_fee) }}</strong>
+                </div>
+              </template>
+              <div class="receipt-grand-total">
+                <span>Total</span>
+                <strong>{{ formatRupiah(order.total) }}</strong>
+              </div>
+              <div v-if="totalRefunded">
+                <span>Sudah direfund</span>
+                <strong>{{ formatRupiah(totalRefunded) }}</strong>
+              </div>
+              <div v-if="totalRefunded">
+                <span>Sisa setelah refund</span>
+                <strong>{{ formatRupiah(Math.max(0, Number(order.total) - totalRefunded)) }}</strong>
+              </div>
+              <div v-if="isCashOrder">
+                <span>Uang diterima</span>
+                <strong>{{ formatRupiah(order.cash_received) }}</strong>
+              </div>
+              <div v-if="isCashOrder">
+                <span>Kembalian</span>
+                <strong>{{ formatRupiah(order.change_due) }}</strong>
+              </div>
             </div>
-            <div v-if="isCashOrder">
-              <span>Uang diterima</span>
-              <strong>{{ formatRupiah(order.cash_received) }}</strong>
+            <div class="receipt-refund-actions">
+              <p class="receipt-refund-note">Out bahan inventory pada tanggal transaksi akan dikurangi sesuai pemakaian resep dan jumlah item yang direfund.</p>
+              <label class="receipt-refund-reason">
+                Alasan refund
+                <textarea
+                  v-model.trim="refundReason"
+                  rows="2"
+                  maxlength="500"
+                  placeholder="Tulis alasan refund"
+                ></textarea>
+              </label>
+              <button
+                type="button"
+                :disabled="refunding || !selectedRefundItems.length || !refundReason.trim()"
+                @click="submitRefund"
+              >
+                {{ refunding ? "Mencatat refund..." : "Refund pilihan" }}
+              </button>
+              <button type="button" @click="selectAllRefundableItems">Pilih semua sisa</button>
             </div>
-            <div v-if="isCashOrder">
-              <span>Kembalian</span>
-              <strong>{{ formatRupiah(order.change_due) }}</strong>
-            </div>
-          </div>
-          <div class="receipt-refund-actions">
-            <p class="receipt-refund-note">Refund dicatat sesuai jumlah item dan tidak otomatis menambah stok atau membalikkan pemakaian bahan.</p>
-            <button
-              type="button"
-              :disabled="refunding || !selectedRefundItems.length"
-              @click="submitRefund"
-            >
-              {{ refunding ? "Mencatat refund..." : "Refund pilihan" }}
-            </button>
-            <button type="button" @click="selectAllRefundableItems">Pilih semua sisa</button>
-          </div>
+          </template>
         </section>
       </div>
     </Transition>
@@ -311,7 +486,34 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 .receipt-print-brand strong { font-size: 0.9rem; }
 .receipt-print-brand span { color: #64746d; font-size: 0.7rem; letter-spacing: 0.1em; }
 .receipt-print-brand .receipt-print-address { max-width: 100%; font-size: 0.65rem; letter-spacing: normal; line-height: 1.35; }
+.receipt-print-brand .receipt-refund-print-title { color: #23332d; font-size: 1.35rem; font-weight: 900; letter-spacing: 0.12em; }
 .receipt-refund-note { flex: 1 1 100%; margin: 0; color: #64746d; font-size: 0.75rem; }
+
+.receipt-refund-print-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem;
+  border: 1px solid #e0e7e2;
+  border-radius: 0.6rem;
+  cursor: pointer;
+}
+
+.receipt-refund-print-choice input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: #28634e;
+}
+
+.receipt-refund-print-choice span {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.receipt-refund-print-choice small {
+  color: #64746d;
+}
 
 .receipt-print,
 .receipt-refund-controls button,
@@ -352,8 +554,28 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 
 .receipt-refund-actions {
   justify-content: flex-end;
+  flex-wrap: wrap;
   padding-top: 0.75rem;
   border-top: 1px solid #e0e7e2;
+}
+
+.receipt-refund-reason {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 0.35rem;
+  color: #64746d;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.receipt-refund-reason textarea {
+  width: 100%;
+  min-height: 3.5rem;
+  resize: vertical;
+  border: 1px solid #ced8d2;
+  border-radius: 0.4rem;
+  padding: 0.4rem;
+  font: inherit;
 }
 
 .receipt-refund-actions button:disabled {
@@ -496,6 +718,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 
   .receipt-print-copy { page-break-after: always; }
   .receipt-print-copy:last-child { page-break-after: auto; }
+  .receipt-refund-printing > .receipt-header { display: none; }
   .receipt-header-actions,
   .receipt-refund-controls,
   .receipt-refund-actions { display: none; }

@@ -5,6 +5,7 @@ import {
   formatCrewTicketEscPos,
   formatCustomerReceipt,
   formatCustomerReceiptEscPos,
+  formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
   getThermalPaperFormat,
   formatReceiptDate,
@@ -155,6 +156,56 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
   assert.match(text, /Uang diterima\s+Rp 30\.000/);
   assert.match(text, /Kembalian\s+Rp 6\.000/);
   assert.doesNotMatch(text, /Terima kasih/);
+});
+
+test("refund receipt prints only refunded items and omits customer payment details", () => {
+  const receipt = formatRefundReceiptEscPos({
+    displayOrderNumber: 14,
+    customerName: "Dina",
+    orderType: "Dine In",
+    paymentMethodTitle: "Tunai",
+    cashReceived: 50000,
+    createdAt: "2026-11-22T04:30:00.000Z",
+    order_items: [
+      {
+        id: 21,
+        product_name: "Americano",
+        order_item_refunds: [{
+          id: 31,
+          quantity: 1,
+          amount: 18000,
+          reason: "Pesanan salah",
+          created_at: "2026-11-22T04:45:00.000Z"
+        }]
+      },
+      {
+        id: 22,
+        product_name: "Kopi Susu",
+        order_item_refunds: [{
+          id: 32,
+          quantity: 1,
+          amount: 12000,
+          reason: "Pesanan salah",
+          created_at: "2026-11-22T04:45:00.000Z"
+        }]
+      }
+    ]
+  }, { widthBytes: 48, height: 40, data: new Uint8Array(48 * 40).fill(0x80) });
+  const text = printableText(receipt);
+
+  assert.match(text, /REFUND/);
+  assert.match(text, /Nomor Pesanan: #14/);
+  assert.match(text, /Americano x 1/);
+  assert.match(text, /Kopi Susu x 1/);
+  assert.match(text, /Alasan\s+Pesanan salah/);
+  assert.equal(text.match(/Pesanan salah/g)?.length, 1);
+  assert.match(text, /Total Refund\s+Rp 30\.000/);
+  assert.doesNotMatch(text, /Metode|Uang diterima|Kembalian|Wifi Password|Instagram/);
+  assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0]));
+  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 5);
+  assert.ok(containsBytes(receipt, [
+    0x1b, 0x61, 1, 0x1b, 0x4d, 0, 0x1b, 0x45, 1, 0x1d, 0x21, 0x11
+  ]));
 });
 
 test("customer QRIS receipt omits cash received and change fields in preview and print", () => {

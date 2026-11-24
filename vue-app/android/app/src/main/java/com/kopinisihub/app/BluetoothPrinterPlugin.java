@@ -144,6 +144,8 @@ public class BluetoothPrinterPlugin extends Plugin {
         String text = call.getString("text");
         Integer requestedCopies = call.getInt("copies");
         int copies = requestedCopies == null ? 1 : requestedCopies;
+        Integer requestedCopyDelaySeconds = call.getInt("copyDelaySeconds");
+        int copyDelaySeconds = requestedCopyDelaySeconds == null ? 0 : requestedCopyDelaySeconds;
 
         if (address == null || address.trim().isEmpty()) {
             call.reject("Alamat printer Bluetooth belum dipilih.");
@@ -157,11 +159,15 @@ public class BluetoothPrinterPlugin extends Plugin {
             call.reject("Jumlah cetak harus antara 1 sampai 5.");
             return;
         }
+        if (copyDelaySeconds < 0 || copyDelaySeconds > 60) {
+            call.reject("Jeda antar cetakan harus antara 0 sampai 60 detik.");
+            return;
+        }
         if (needsBluetoothPermission()) {
             requestPermissionForAlias("bluetoothConnect", call, "printPermissionCallback");
             return;
         }
-        printOnWorker(call, address, text.getBytes(StandardCharsets.UTF_8), copies);
+        printOnWorker(call, address, text.getBytes(StandardCharsets.UTF_8), copies, copyDelaySeconds);
     }
 
     @PluginMethod
@@ -170,6 +176,8 @@ public class BluetoothPrinterPlugin extends Plugin {
         String data = call.getString("data");
         Integer requestedCopies = call.getInt("copies");
         int copies = requestedCopies == null ? 1 : requestedCopies;
+        Integer requestedCopyDelaySeconds = call.getInt("copyDelaySeconds");
+        int copyDelaySeconds = requestedCopyDelaySeconds == null ? 0 : requestedCopyDelaySeconds;
 
         if (address == null || address.trim().isEmpty()) {
             call.reject("Alamat printer Bluetooth belum dipilih.");
@@ -181,6 +189,10 @@ public class BluetoothPrinterPlugin extends Plugin {
         }
         if (copies < 1 || copies > 5) {
             call.reject("Jumlah cetak harus antara 1 sampai 5.");
+            return;
+        }
+        if (copyDelaySeconds < 0 || copyDelaySeconds > 60) {
+            call.reject("Jeda antar cetakan harus antara 0 sampai 60 detik.");
             return;
         }
         byte[] receipt;
@@ -198,7 +210,7 @@ public class BluetoothPrinterPlugin extends Plugin {
             requestPermissionForAlias("bluetoothConnect", call, "printPermissionCallback");
             return;
         }
-        printOnWorker(call, address, receipt, copies);
+        printOnWorker(call, address, receipt, copies, copyDelaySeconds);
     }
 
     @PermissionCallback
@@ -209,6 +221,21 @@ public class BluetoothPrinterPlugin extends Plugin {
         }
         String address = call.getString("address");
         Integer requestedCopies = call.getInt("copies");
+        Integer requestedCopyDelaySeconds = call.getInt("copyDelaySeconds");
+        int copies = requestedCopies == null ? 1 : requestedCopies;
+        int copyDelaySeconds = requestedCopyDelaySeconds == null ? 0 : requestedCopyDelaySeconds;
+        if (address == null || address.trim().isEmpty()) {
+            call.reject("Alamat printer Bluetooth belum dipilih.");
+            return;
+        }
+        if (copies < 1 || copies > 5) {
+            call.reject("Jumlah cetak harus antara 1 sampai 5.");
+            return;
+        }
+        if (copyDelaySeconds < 0 || copyDelaySeconds > 60) {
+            call.reject("Jeda antar cetakan harus antara 0 sampai 60 detik.");
+            return;
+        }
         byte[] receipt;
         try {
             String data = call.getString("data");
@@ -230,7 +257,7 @@ public class BluetoothPrinterPlugin extends Plugin {
             call.reject("Ukuran data nota tidak valid.");
             return;
         }
-        printOnWorker(call, address, receipt, requestedCopies == null ? 1 : requestedCopies);
+        printOnWorker(call, address, receipt, copies, copyDelaySeconds);
     }
 
     private boolean needsBluetoothPermission() {
@@ -458,7 +485,13 @@ public class BluetoothPrinterPlugin extends Plugin {
         }
     }
 
-    private void printOnWorker(PluginCall call, String address, byte[] receipt, int copies) {
+    private void printOnWorker(
+        PluginCall call,
+        String address,
+        byte[] receipt,
+        int copies,
+        int copyDelaySeconds
+    ) {
         new Thread(() -> {
             BluetoothSocket socket = null;
             try {
@@ -477,6 +510,9 @@ public class BluetoothPrinterPlugin extends Plugin {
                     output.write('\n');
                     output.write(feedPaper);
                     output.flush();
+                    if (copy < copies - 1 && copyDelaySeconds > 0) {
+                        Thread.sleep(copyDelaySeconds * 1000L);
+                    }
                 }
                 call.resolve();
             } catch (InterruptedException error) {

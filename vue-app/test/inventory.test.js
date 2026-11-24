@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   applyInventoryEdit,
   baristaClosingVariance,
+  buildInventoryStockTrend,
+  calcStockEnding,
   createInventoryItems,
   formatSignedVariance,
   getInventoryShiftAccess,
@@ -11,7 +13,8 @@ import {
   normalizeInventoryColumnLayout,
   isSundayDate,
   orderInventoryColumns,
-  sortInventoryItemsByName
+  sortInventoryItemsByName,
+  summarizeInventoryMovements
 } from "../src/domain/inventory.js";
 import {
   applyRecipeUsageToRecords,
@@ -141,6 +144,34 @@ test("Barista physical closing variance and middle columns match inventory rules
   );
 });
 
+test("Waiter and Kitchen closing Spoiled follows Barista variance rules", () => {
+  for (const area of ["waiter", "kitchen"]) {
+    const item = { opening: 20, in: 2, out: 5, ending: 14, spoiled: 9 };
+    applyInventoryEdit(item, "ending", "14", {
+      area,
+      shift: "Closing",
+      isToken: false
+    });
+    assert.equal(item.spoiled, -3);
+    assert.equal(item.in, 2);
+    assert.equal(item.out, 5);
+
+    applyInventoryEdit(item, "in", "4", {
+      area,
+      shift: "Closing",
+      isToken: false
+    });
+    assert.equal(item.spoiled, -5);
+    assert.equal(
+      inventoryColumns(area, "Opening").some(column => column.key === "spoiled"),
+      false
+    );
+    assert.equal(inventoryColumns(area, "Closing").findIndex(column => column.key === "spoiled"),
+      inventoryColumns(area, "Closing").findIndex(column => column.key === "ending") + 1);
+  }
+  assert.equal(calcStockEnding({ opening: 20, in: 2, out: 5, spoiled: -3 }), 17);
+});
+
 test("custom inventory columns follow saved order while item name stays first", () => {
   const columns = [
     { key: "name", label: "Nama Barang" },
@@ -185,6 +216,54 @@ test("saved inventory layout is exportable with custom columns and item name anc
     ["name", "unit", "out", "custom_12345678-1234-1234-1234-123456789abc", "in"]
   );
   assert.equal(headers[3].label, "Catatan Barista");
+});
+
+test("inventory movement summary includes spoiled stock and item trend keeps missing days blank", () => {
+  const records = [
+    {
+      date: "2026-11-20",
+      items: [
+        { name: "Milk", in: 4, out: 1, spoiled: 0.5, ending: 8 },
+        { name: "Beans", in: 0, out: 2, spoiled: 0, ending: 15 }
+      ]
+    },
+    {
+      date: "2026-11-21",
+      items: [
+        { name: "Milk", in: 0, out: 2, spoiled: 1, ending: 5 }
+      ]
+    }
+  ];
+
+  assert.deepEqual(summarizeInventoryMovements(records), [
+    { name: "Milk", in: 4, out: 3, spoiled: 1.5 },
+    { name: "Beans", in: 0, out: 2, spoiled: 0 }
+  ]);
+  assert.deepEqual(buildInventoryStockTrend(records, [
+    { name: "Milk", unit: "L" },
+    { name: "Beans", unit: "g" },
+    { name: "Sugar", unit: "kg" }
+  ]), [
+    { name: "Milk", unit: "L", values: [8, 5] },
+    { name: "Beans", unit: "g", values: [15, null] },
+    { name: "Sugar", unit: "kg", values: [null, null] }
+  ]);
+});
+
+test("closing variance summaries derive Spoiled from recorded stock counts", () => {
+  const records = [
+    {
+      closingSubmittedAt: "2026-11-20T15:00:00Z",
+      items: [{ name: "Milk", opening: 20, in: 2, out: 5, ending: 14, spoiled: 99 }]
+    },
+    {
+      items: [{ name: "Milk", in: 1, out: 0, spoiled: 4 }]
+    }
+  ];
+
+  assert.deepEqual(summarizeInventoryMovements(records, "waiter"), [
+    { name: "Milk", in: 3, out: 5, spoiled: -3 }
+  ]);
 });
 
 test("Testing recipe overrides update ingredients without mutating source recipes", () => {
@@ -395,6 +474,48 @@ test("recipe choice consumes only the selected inventory option", () => {
     { choice_id: "beans-choice", option_id: "toraja-option" }
   ]), [["Beans Toraja", 30, "g", "barista"]]);
   assert.throws(() => expandRecipeIngredients([recipe], recipe.id), /Pilih Beans/);
+});
+
+test("recipe modifiers replace the selected ingredient amount and scale with quantity", () => {
+  const [recipe] = normalizeSharedRecipes([{
+    id: "shared-kopi-less-sweet",
+    name: "Kopi Less Sweet",
+    category: "Kopi",
+    recipe_area: "barista",
+    ingredients: [["Gula", 15, "g", "barista"]],
+    kasir_modifiers: [{
+      id: "less-sweet",
+      name: "Less Sweet",
+      area: "barista",
+      ingredient_name: "Gula",
+      amount: 8,
+      unit: "g"
+    }]
+  }]);
+
+  assert.deepEqual(expandRecipeIngredients([recipe], recipe.id), [
+    ["Gula", 15, "g", "barista"]
+  ]);
+  assert.deepEqual(expandRecipeIngredients([recipe], recipe.id, 2, [], false, [
+    "less-sweet"
+  ]), [["Gula", 16, "g", "barista"]]);
+  const [conflictingRecipe] = normalizeSharedRecipes([{
+    id: "shared-kopi-conflicting-modifiers",
+    name: "Kopi Konflik",
+    category: "Kopi",
+    recipe_area: "barista",
+    ingredients: [["Gula", 15, "g", "barista"]],
+    kasir_modifiers: [
+      { id: "less-sweet", name: "Less Sweet", area: "barista", ingredient_name: "Gula", amount: 8, unit: "g" },
+      { id: "extra-sweet", name: "Extra Sweet", area: "barista", ingredient_name: "Gula", amount: 20, unit: "g" }
+    ]
+  }]);
+  assert.throws(() =>
+    expandRecipeIngredients([conflictingRecipe], conflictingRecipe.id, 1, [], false, [
+      "less-sweet",
+      "extra-sweet"
+    ]), /Pilih satu modifier/
+  );
 });
 
 test("Kasir menu titles sync even when shared recipe ingredients are incomplete", () => {

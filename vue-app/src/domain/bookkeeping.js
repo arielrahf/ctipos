@@ -104,6 +104,82 @@ function allocateAmount(total, weights) {
   return parts.map(part => part.baseCents / 100);
 }
 
+function taxServiceAmount(charges) {
+  return (Array.isArray(charges) ? charges : []).reduce((total, charge) => {
+    const type = String(charge?.charge_type || "").trim().toLocaleLowerCase("id-ID");
+    const title = String(charge?.charge_title || charge?.title || "")
+      .trim()
+      .toLocaleLowerCase("id-ID");
+    return type !== "tax" && title === "tax service"
+      ? total + Math.max(0, numberValue(charge.amount))
+      : total;
+  }, 0);
+}
+
+function taxRecapCharges(order) {
+  const grouped = new Map();
+  for (const charge of Array.isArray(order.order_charges) ? order.order_charges : []) {
+    const type = String(charge?.charge_type || "").trim().toLocaleLowerCase("id-ID");
+    const title = String(charge?.charge_title || charge?.title || "").trim();
+    const normalizedTitle = title.toLocaleLowerCase("id-ID");
+    if (type !== "tax" && normalizedTitle !== "tax service") continue;
+    const label = title || (type === "tax" ? "Pajak" : "Tax Service");
+    const key = label.toLocaleLowerCase("id-ID");
+    const current = grouped.get(key) || {
+      key,
+      title: label,
+      type,
+      amount: 0
+    };
+    current.amount += Math.max(0, numberValue(charge.amount));
+    if (type === "tax") current.type = "tax";
+    grouped.set(key, current);
+  }
+
+  const charges = [...grouped.values()];
+  const recordedTax = Math.max(0, numberValue(order.tax));
+  const listedTax = charges
+    .filter(charge => charge.type === "tax")
+    .reduce((total, charge) => total + charge.amount, 0);
+  const unlistedTax = Math.max(0, recordedTax - listedTax);
+  if (unlistedTax > 0) {
+    const key = "pajak";
+    const fallback = grouped.get(key);
+    if (fallback) fallback.amount += unlistedTax;
+    else charges.unshift({ key, title: "Pajak", type: "tax", amount: unlistedTax });
+  }
+  if (!charges.length && recordedTax > 0) {
+    charges.push({ key: "pajak", title: "Pajak", type: "tax", amount: recordedTax });
+  }
+  return charges;
+}
+
+function refundChargeAmounts(refundAmount, refundedItemValue, allocatedTax, allocatedFee, allocatedTaxService) {
+  const chargeTotal = allocatedTax + allocatedFee;
+  const refundedCharges = Math.min(
+    chargeTotal,
+    Math.max(0, refundAmount - refundedItemValue)
+  );
+  const tax = chargeTotal > 0
+    ? Math.round(refundedCharges * allocatedTax / chargeTotal * 100) / 100
+    : 0;
+  const fee = refundedCharges - tax;
+  const taxServiceShare = allocatedFee > 0
+    ? Math.min(1, Math.max(0, allocatedTaxService / allocatedFee))
+    : 0;
+  const taxService = Math.min(
+    allocatedTaxService,
+    Math.round(fee * taxServiceShare * 100) / 100
+  );
+  return { tax, fee, taxService, charges: refundedCharges };
+}
+
+function allocateItemCharge(total, itemSubtotal, orderSubtotal) {
+  if (orderSubtotal <= 0 || itemSubtotal <= 0) return 0;
+  const share = Math.min(1, itemSubtotal / orderSubtotal);
+  return Math.round(Math.max(0, numberValue(total)) * share * 100) / 100;
+}
+
 function addItemRow(items, item, { sold = 0, refunded = 0, amount = 0, refundAmount = 0 } = {}) {
   const details = productDetails(item);
   if (!details.name) return;
@@ -140,6 +216,16 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
   }]));
   const items = new Map();
   const payments = new Map();
+  const taxColumnMap = new Map();
+  const taxAmountsByDate = new Map(dates.map(date => [date, new Map()]));
+  const addTaxAmount = (date, charge, amount) => {
+    if (!dateSet.has(date)) return;
+    if (!taxColumnMap.has(charge.key)) {
+      taxColumnMap.set(charge.key, { key: charge.key, title: charge.title });
+    }
+    const dailyTaxes = taxAmountsByDate.get(date);
+    dailyTaxes.set(charge.key, (dailyTaxes.get(charge.key) || 0) + amount);
+  };
 
   const paymentFor = title => {
     const name = String(title || "").trim() || "Metode tidak diketahui";
@@ -191,10 +277,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     addItemRow(items, item, { refunded: quantity, refundAmount: amount });
   }
 
-  const days = [...dailyByDate.values()].map(day => ({
-    ...day,
-    netSales: day.grossSales - day.refundAmount
-  }));
+  const days = [...dailyByDate.values()];
   const itemRows = [...items.values()]
     .map(item => ({
       ...item,
@@ -232,6 +315,11 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     const weights = orderItems.map(item => Math.max(0, numberValue(item.subtotal)));
     const taxByItem = allocateAmount(order.tax, weights);
     const feeByItem = allocateAmount(order.additional_fee, weights);
+    const taxServiceByItem = allocateAmount(taxServiceAmount(order.order_charges), weights);
+    const recapCharges = taxRecapCharges(order).map(charge => ({
+      ...charge,
+      itemAmounts: allocateAmount(charge.amount, weights)
+    }));
 
     orderItems.forEach((item, index) => {
       const details = productDetails(item);
@@ -249,20 +337,41 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       );
       const allocatedTax = taxByItem[index] || 0;
       const allocatedFee = feeByItem[index] || 0;
+      const allocatedTaxService = taxServiceByItem[index] || 0;
+      const itemRecapCharges = recapCharges.map(charge => ({
+        key: charge.key,
+        title: charge.title,
+        amount: charge.itemAmounts[index] || 0
+      }));
       const originalItemValue = Math.max(0, numberValue(item.subtotal));
       const refundedItemValue = Math.min(
         refundAmount,
         Math.max(0, numberValue(item.price)) * refundedQuantity
       );
-      const chargeTotal = allocatedTax + allocatedFee;
-      const refundedCharges = Math.min(
-        chargeTotal,
-        Math.max(0, refundAmount - refundedItemValue)
+      const refundedCharges = refundChargeAmounts(
+        refundAmount,
+        refundedItemValue,
+        allocatedTax,
+        allocatedFee,
+        allocatedTaxService
       );
-      const refundedTax = chargeTotal > 0
-        ? Math.round(refundedCharges * allocatedTax / chargeTotal * 100) / 100
-        : 0;
-      const refundedFee = refundedCharges - refundedTax;
+      const recapChargeAmounts = itemRecapCharges.map(charge => charge.amount);
+      const unlistedCharges = Math.max(
+        0,
+        allocatedTax + allocatedFee -
+          recapChargeAmounts.reduce((total, amount) => total + amount, 0)
+      );
+      const refundedRecapCharges = allocateAmount(
+        refundedCharges.charges,
+        [...recapChargeAmounts, unlistedCharges]
+      );
+      itemRecapCharges.forEach((charge, chargeIndex) => {
+        addTaxAmount(
+          orderDate,
+          charge,
+          charge.amount - (refundedRecapCharges[chargeIndex] || 0)
+        );
+      });
 
       transactionRows.push({
         date: orderDate,
@@ -271,8 +380,9 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
         discount: 0,
         refundAmount,
         netSales: originalItemValue - refundedItemValue,
-        additionalFee: allocatedFee - refundedFee,
-        tax: allocatedTax - refundedTax,
+        additionalFee: allocatedFee - refundedCharges.fee,
+        tax: allocatedTax - refundedCharges.tax,
+        taxService: allocatedTaxService - refundedCharges.taxService,
         totalAmount: originalItemValue - refundAmount + allocatedFee + allocatedTax,
         note: String(item.notes || "").trim(),
         customerName: String(order.customer_name || "").trim(),
@@ -295,6 +405,45 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     const details = productDetails(item);
     if (!details.name) continue;
     const amount = Math.max(0, numberValue(refund.amount));
+    const orderSubtotal = Math.max(0, numberValue(order.subtotal));
+    const itemSubtotal = Math.max(0, numberValue(item.subtotal));
+    const allocatedTax = allocateItemCharge(order.tax, itemSubtotal, orderSubtotal);
+    const allocatedFee = allocateItemCharge(order.additional_fee, itemSubtotal, orderSubtotal);
+    const allocatedTaxService = allocateItemCharge(
+      taxServiceAmount(order.order_charges),
+      itemSubtotal,
+      orderSubtotal
+    );
+    const refundedItemValue = Math.min(
+      amount,
+      Math.max(0, numberValue(item.price)) *
+        Math.max(0, Math.trunc(numberValue(refund.quantity)))
+    );
+    const refundedCharges = refundChargeAmounts(
+      amount,
+      refundedItemValue,
+      allocatedTax,
+      allocatedFee,
+      allocatedTaxService
+    );
+    const recapCharges = taxRecapCharges(order).map(charge => ({
+      ...charge,
+      amount: allocateItemCharge(charge.amount, itemSubtotal, orderSubtotal)
+    }));
+    const recapChargeAmounts = recapCharges.map(charge => charge.amount);
+    const unlistedCharges = Math.max(
+      0,
+      allocatedTax + allocatedFee -
+        recapChargeAmounts.reduce((total, value) => total + value, 0)
+    );
+    const refundedRecapCharges = allocateAmount(
+      refundedCharges.charges,
+      [...recapChargeAmounts, unlistedCharges]
+    );
+    recapCharges.forEach((charge, chargeIndex) => {
+      const refundAmount = refundedRecapCharges[chargeIndex] || 0;
+      addTaxAmount(refundDate, charge, refundAmount ? -refundAmount : 0);
+    });
     transactionRows.push({
       date: refundDate,
       time: refund.created_at,
@@ -303,7 +452,8 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       refundAmount: amount,
       netSales: 0,
       additionalFee: 0,
-      tax: 0,
+      tax: refundedCharges.tax ? -refundedCharges.tax : 0,
+      taxService: refundedCharges.taxService ? -refundedCharges.taxService : 0,
       totalAmount: -amount,
       note: String(item.notes || "").trim(),
       customerName: String(order.customer_name || "").trim(),
@@ -322,6 +472,38 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     left.itemName.localeCompare(right.itemName, "id")
   );
 
+  const taxByDate = new Map();
+  const taxByPayment = new Map();
+  for (const transaction of transactionRows) {
+    const tax = numberValue(transaction.tax) + numberValue(transaction.taxService);
+    taxByDate.set(transaction.date, (taxByDate.get(transaction.date) || 0) + tax);
+    const paymentKey = transaction.paymentMethod.toLocaleLowerCase("id-ID");
+    taxByPayment.set(paymentKey, (taxByPayment.get(paymentKey) || 0) + tax);
+  }
+  for (const day of days) {
+    day.netSales = day.grossSales - day.refundAmount - (taxByDate.get(day.date) || 0);
+  }
+  for (const payment of paymentRows) {
+    const paymentKey = payment.title.toLocaleLowerCase("id-ID");
+    payment.netAmount -= taxByPayment.get(paymentKey) || 0;
+  }
+
+  const taxColumns = [...taxColumnMap.values()];
+  const taxRows = days.map(day => {
+    const amounts = taxColumns.map(column =>
+      taxAmountsByDate.get(day.date)?.get(column.key) || 0
+    );
+    return {
+      date: day.date,
+      amounts,
+      total: amounts.reduce((total, amount) => total + amount, 0)
+    };
+  });
+  const taxTotals = taxColumns.map((column, index) =>
+    taxRows.reduce((total, row) => total + row.amounts[index], 0)
+  );
+  const taxGrandTotal = taxTotals.reduce((total, amount) => total + amount, 0);
+
   const totals = days.reduce((result, day) => ({
     orderCount: result.orderCount + day.orderCount,
     quantitySold: result.quantitySold + day.quantitySold,
@@ -338,5 +520,17 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     netSales: 0
   });
 
-  return { startDate, endDate, days, itemRows, paymentRows, transactionRows, totals };
+  return {
+    startDate,
+    endDate,
+    days,
+    itemRows,
+    paymentRows,
+    transactionRows,
+    taxColumns,
+    taxRows,
+    taxTotals,
+    taxGrandTotal,
+    totals
+  };
 }

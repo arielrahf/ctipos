@@ -352,6 +352,23 @@ function addReportSheets(workbook, report) {
   styleTotal(dailyTotals);
   addCurrencyFormat(daily, [5, 6, 7], daily.rowCount, 2);
   daily.autoFilter.to.row = Math.max(1, dailyTotals.number - 1);
+
+  const taxes = workbook.addWorksheet("Rekap Pajak");
+  const taxHeaders = ["Tanggal", ...report.taxColumns.map(charge => charge.title), "Total"];
+  const taxWidths = [16, ...report.taxColumns.map(() => 20), 22];
+  setupTable(taxes, taxHeaders, taxWidths);
+  report.taxRows.forEach(row => {
+    taxes.addRow([row.date, ...row.amounts, row.total]);
+  });
+  const taxTotals = taxes.addRow(["Totals:", ...report.taxTotals, report.taxGrandTotal]);
+  styleTotal(taxTotals);
+  addCurrencyFormat(
+    taxes,
+    Array.from({ length: report.taxColumns.length + 1 }, (_, index) => index + 2),
+    taxes.rowCount,
+    2
+  );
+  taxes.autoFilter.to.row = Math.max(1, taxTotals.number - 1);
 }
 
 function createLineChartXml(days, sheetName) {

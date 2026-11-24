@@ -139,6 +139,31 @@ function refundedAmount(item) {
   );
 }
 
+export function getRefundReceiptItems(order) {
+  const items = Array.isArray(order?.order_items) ? order.order_items : [];
+  return items.flatMap(item =>
+    (Array.isArray(item?.order_item_refunds) ? item.order_item_refunds : [])
+      .map((refund, index) => ({
+        id: refund.id ?? `${item.id ?? itemName(item)}-${refund.created_at ?? index}`,
+        itemId: item.id,
+        productName: itemName(item),
+        quantity: Number(refund.quantity) || 0,
+        amount: Number(refund.amount) || 0,
+        reason: String(refund.reason || "").trim(),
+        createdAt: refund.created_at || ""
+      }))
+      .filter(refund => refund.quantity > 0 && refund.amount >= 0)
+  );
+}
+
+export function getRefundReceiptReason(order) {
+  return [...new Set(
+    getRefundReceiptItems(order)
+      .map(item => item.reason)
+      .filter(Boolean)
+  )].join("; ");
+}
+
 function addWrapped(lines, value, width = PAPER_COLUMNS) {
   lines.push(...wrapText(value, width));
 }
@@ -487,6 +512,50 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
   builder.line("Wifi Password: bugis510", { align: 1, font: 1 });
   builder.line("Instagram: kopinisijogja", { align: 1, font: 1 });
   builder.line("**SUCCESS**", { align: 1, bold: true });
+  return builder.finish();
+}
+
+export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) {
+  const { columns } = getThermalPaperFormat(paperWidthMm);
+  const items = getRefundReceiptItems(order);
+  const totalRefund = items.reduce((total, item) => total + item.amount, 0);
+  const latestRefundAt = items
+    .map(item => item.createdAt)
+    .filter(value => !Number.isNaN(Date.parse(value)))
+    .sort((left, right) => Date.parse(right) - Date.parse(left))[0] ||
+    field(order, "createdAt", "created_at");
+  const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
+    field(order, "orderId", "id") ?? "—";
+  const builder = new EscPosReceiptBuilder(columns);
+
+  builder.raster(logoRaster);
+  builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
+  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
+  builder.line("+62 815-1842-000", { align: 1, font: 1 });
+  builder.line("REFUND", { align: 1, bold: true, size: 0x11 });
+  builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
+  builder.divider();
+  builder.pair("Tanggal", formatReceiptDate(latestRefundAt));
+  builder.pair("Waktu", formatReceiptTime(latestRefundAt));
+  builder.pair("Pelanggan", field(order, "customerName", "customer_name") || "—");
+  builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
+  const reason = getRefundReceiptReason(order);
+  if (reason) builder.pair("Alasan", reason);
+  builder.divider();
+
+  for (const item of items) {
+    builder.pair(
+      `${item.productName} x ${item.quantity}`,
+      formatPreviewCurrency(item.amount)
+    );
+    builder.line("", { font: 1 });
+  }
+
+  builder.divider();
+  builder.pair("Total Refund", formatPreviewCurrency(totalRefund), {
+    labelBold: true,
+    valueBold: true
+  });
   return builder.finish();
 }
 

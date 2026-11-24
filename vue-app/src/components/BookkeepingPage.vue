@@ -111,14 +111,14 @@ async function loadReport() {
     const [orders, refunds] = await Promise.all([
       fetchAllPages(() => supabase
         .from("orders")
-        .select("id, created_at, customer_name, order_type, total, subtotal, tax, additional_fee, payment_method_title, order_items(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)))")
+        .select("id, created_at, customer_name, order_type, total, subtotal, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)))")
         .gte("created_at", range.start)
         .lt("created_at", range.end)
         .order("created_at", { ascending: true })
         .order("id", { ascending: true })),
       fetchAllPages(() => supabase
         .from("order_item_refunds")
-        .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title))")
+        .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
         .gte("created_at", range.start)
         .lt("created_at", range.end)
         .order("created_at", { ascending: true }))
@@ -395,7 +395,7 @@ onMounted(loadReport);
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap pembayaran</h2>
-          <p>Nilai bersih dihitung dari penjualan kotor dikurangi refund terkait.</p>
+          <p>Penjualan bersih sudah dikurangi refund, pajak, dan Tax Service.</p>
         </div>
       </div>
       <div class="bookkeeping-table-wrap">
@@ -414,6 +414,45 @@ onMounted(loadReport);
           </tbody>
         </table>
       </div>
+    </section>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Rekap pajak</h2>
+          <p>Rincian tiap pajak dan Tax Service setelah refund diproses.</p>
+        </div>
+      </div>
+      <div v-if="report.taxColumns.length" class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table bookkeeping-tax-table">
+          <thead>
+            <tr>
+              <th>Tanggal</th>
+              <th v-for="charge in report.taxColumns" :key="charge.key">{{ charge.title }}</th>
+              <th>Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in report.taxRows" :key="row.date">
+              <td>{{ formatDate(row.date) }}</td>
+              <td v-for="(charge, index) in report.taxColumns" :key="charge.key">
+                {{ formatCurrency(row.amounts[index]) }}
+              </td>
+              <td>{{ formatCurrency(row.total) }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>Total:</th>
+              <th v-for="(charge, index) in report.taxColumns" :key="charge.key">
+                {{ formatCurrency(report.taxTotals[index]) }}
+              </th>
+              <th>{{ formatCurrency(report.taxGrandTotal) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <p v-else class="bookkeeping-empty">Tidak ada pajak pada rentang tanggal ini.</p>
     </section>
   </section>
 </template>
@@ -447,6 +486,7 @@ onMounted(loadReport);
 .bookkeeping-table th, .bookkeeping-table td { padding: 10px 12px; border-bottom: 1px solid #e8eeeb; text-align: left; white-space: nowrap; }
 .bookkeeping-table thead th { background: #f0f6f3; color: #36544a; font-size: 11px; }
 .bookkeeping-table td:nth-child(n+4), .bookkeeping-table th:nth-child(n+4) { text-align: right; }
+.bookkeeping-tax-table td:nth-child(n+2), .bookkeeping-tax-table th:nth-child(n+2) { text-align: right; }
 .bookkeeping-table tfoot th { background: #f7faf8; border-top: 1px solid #cbd9d2; font-weight: 750; }
 .bookkeeping-empty { padding: 18px !important; color: #64746d; text-align: center !important; }
 @media (max-width: 760px) {

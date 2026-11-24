@@ -21,11 +21,15 @@ import {
   buildBestSellerQuantities,
   getBestSellerPeriodRange
 } from "../domain/bestSellers.js";
-import { normalizeRecipeChoiceGroups } from "../domain/recipes.js";
+import {
+  normalizeRecipeChoiceGroups,
+  normalizeRecipeModifiers
+} from "../domain/recipes.js";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
   formatCustomerReceiptEscPos,
+  formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
   getThermalPaperFormat,
   formatReceiptDate,
@@ -44,12 +48,15 @@ import logoUrl from "../../../Kopinis Hub trans.webp";
 import receiptLogoUrl from "../../../logo nota.webp";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
+import RefundReceiptPreview from "./RefundReceiptPreview.vue";
 import ShiftReceiptPreview from "./ShiftReceiptPreview.vue";
 
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
 const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
 const KASIR_SHIFTS_KEY = "kopinisihub.kasir.shifts.v1";
+const DEFAULT_PRINTER_COPY_DELAY_SECONDS = 2;
+const MAX_PRINTER_COPY_DELAY_SECONDS = 60;
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
 
@@ -92,6 +99,7 @@ const isAddingCartItem = ref(false);
 const draftCustomizationOptions = ref([]);
 const draftCustomizationNote = ref("");
 const draftRecipeChoiceSelections = ref({});
+const draftRecipeModifierSelections = ref({});
 const recipeChoiceError = ref("");
 const orders = ref([]);
 const selectedOrder = ref(null);
@@ -136,9 +144,14 @@ const printerConfigDraft = ref({
   paperWidth: 58,
   copies: 1,
   printTo: "customer",
+  copyDelayEnabled: false,
+  copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
   shiftPrintEnabled: false,
   shiftPrintCopies: 1,
-  shiftPrintPaperWidth: 58
+  shiftPrintPaperWidth: 58,
+  refundPrintEnabled: false,
+  refundPrintCopies: 1,
+  refundPrintPaperWidth: 58
 });
 const printerPreviewType = computed(() => printerConfigDraft.value.printTo || "customer");
 const printerPreviewWidth = computed(() =>
@@ -155,6 +168,18 @@ const shiftReceiptPreviewPaperWidth = computed(() =>
 );
 const shiftReceiptPreviewMaxWidth = computed(() =>
   Math.round(getThermalPaperFormat(shiftReceiptPreviewPaperWidth.value).widthDots / 384 * 260)
+);
+const enabledRefundPrinterConfig = computed(() =>
+  Object.values(deviceSettings.value.printerConfigs)
+    .find(config => config.refundPrintEnabled) || null
+);
+const refundReceiptPreviewPaperWidth = computed(() =>
+  printerSettingsOpen.value && printerConfigDraft.value.refundPrintEnabled
+    ? printerConfigDraft.value.refundPrintPaperWidth
+    : enabledRefundPrinterConfig.value?.refundPrintPaperWidth || 58
+);
+const refundReceiptPreviewMaxWidth = computed(() =>
+  Math.round(getThermalPaperFormat(refundReceiptPreviewPaperWidth.value).widthDots / 384 * 260)
 );
 const shiftPrintEnabled = computed(() =>
   Object.values(deviceSettings.value.printerConfigs)
@@ -178,6 +203,42 @@ const printerPreviewOrder = {
   paymentMethodTitle: "Tunai",
   cashReceived: 70000,
   changeDue: 5600
+};
+const refundReceiptPreviewDate = new Date().toISOString();
+const refundReceiptPreviewOrder = {
+  id: 123,
+  displayOrderNumber: "123",
+  customer_name: "Contoh Pelanggan",
+  order_type: "Dine In",
+  created_at: refundReceiptPreviewDate,
+  order_items: [
+    {
+      id: "refund-preview-1",
+      product_name: "Kopi Susu Gula Aren",
+      order_item_refunds: [
+        {
+          id: "refund-preview-1a",
+          quantity: 1,
+          amount: 18000,
+          reason: "Pesanan tidak sesuai",
+          created_at: refundReceiptPreviewDate
+        }
+      ]
+    },
+    {
+      id: "refund-preview-2",
+      product_name: "Americano",
+      order_item_refunds: [
+        {
+          id: "refund-preview-2a",
+          quantity: 1,
+          amount: 20000,
+          reason: "Pesanan tidak sesuai",
+          created_at: refundReceiptPreviewDate
+        }
+      ]
+    }
+  ]
 };
 const SHIFT_RECEIPT_PREVIEW_SAMPLE = {
   status: "closed",
@@ -417,6 +478,22 @@ const visibleShiftHistory = computed(() =>
 const endShiftSummary = computed(() =>
   buildShiftReport(endShiftOrders.value, paymentMethods.value, endShiftRefunds.value)
 );
+const recipeModifierGroups = computed(() => {
+  const groups = new Map();
+  for (const modifier of editingCartProduct.value?.recipe_modifiers || []) {
+    const key = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        area: modifier.area,
+        ingredientName: modifier.ingredient_name,
+        options: []
+      });
+    }
+    groups.get(key).options.push(modifier);
+  }
+  return [...groups.values()];
+});
 const shiftReceiptPreview = computed(() => {
   const selectedShiftForPreview = currentShift.value || selectedShift.value;
   const reportLoadedForShift =
@@ -935,16 +1012,31 @@ function normalizePrinterConfigurations(settings) {
         : printerAliases[address] || "",
       paperWidth: [58, 75, 80].includes(paperWidth) ? paperWidth : 58,
       copies: Number.isInteger(copies) && copies >= 1 && copies <= 5 ? copies : 1,
-        printTo,
-        shiftPrintEnabled: saved.shiftPrintEnabled === true,
-        shiftPrintCopies: Number.isInteger(Number(saved.shiftPrintCopies)) &&
-          Number(saved.shiftPrintCopies) >= 1 &&
-          Number(saved.shiftPrintCopies) <= 5
-          ? Number(saved.shiftPrintCopies)
-          : 1,
-        shiftPrintPaperWidth: [58, 75, 80].includes(Number(saved.shiftPrintPaperWidth))
-          ? Number(saved.shiftPrintPaperWidth)
-          : [58, 75, 80].includes(paperWidth) ? paperWidth : 58
+      printTo,
+      copyDelayEnabled: saved.copyDelayEnabled === true,
+      copyDelaySeconds: Number.isInteger(Number(saved.copyDelaySeconds)) &&
+        Number(saved.copyDelaySeconds) >= 1 &&
+        Number(saved.copyDelaySeconds) <= MAX_PRINTER_COPY_DELAY_SECONDS
+        ? Number(saved.copyDelaySeconds)
+        : DEFAULT_PRINTER_COPY_DELAY_SECONDS,
+      shiftPrintEnabled: saved.shiftPrintEnabled === true,
+      shiftPrintCopies: Number.isInteger(Number(saved.shiftPrintCopies)) &&
+        Number(saved.shiftPrintCopies) >= 1 &&
+        Number(saved.shiftPrintCopies) <= 5
+        ? Number(saved.shiftPrintCopies)
+        : 1,
+      shiftPrintPaperWidth: [58, 75, 80].includes(Number(saved.shiftPrintPaperWidth))
+        ? Number(saved.shiftPrintPaperWidth)
+        : [58, 75, 80].includes(paperWidth) ? paperWidth : 58,
+      refundPrintEnabled: saved.refundPrintEnabled === true,
+      refundPrintCopies: Number.isInteger(Number(saved.refundPrintCopies)) &&
+        Number(saved.refundPrintCopies) >= 1 &&
+        Number(saved.refundPrintCopies) <= 5
+        ? Number(saved.refundPrintCopies)
+        : 1,
+      refundPrintPaperWidth: [58, 75, 80].includes(Number(saved.refundPrintPaperWidth))
+        ? Number(saved.refundPrintPaperWidth)
+        : [58, 75, 80].includes(paperWidth) ? paperWidth : 58
     }];
   }));
 }
@@ -960,9 +1052,14 @@ function getPrinterConfiguration(address) {
     paperWidth: 58,
     copies: 1,
     printTo,
+    copyDelayEnabled: false,
+    copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
     shiftPrintEnabled: false,
     shiftPrintCopies: 1,
-    shiftPrintPaperWidth: 58
+    shiftPrintPaperWidth: 58,
+    refundPrintEnabled: false,
+    refundPrintCopies: 1,
+    refundPrintPaperWidth: 58
   };
 }
 
@@ -974,6 +1071,13 @@ function anotherPrinterHasShiftPrintEnabled(address) {
   return Object.entries(deviceSettings.value.printerConfigs).some(
     ([printerAddress, config]) =>
       printerAddress !== address && config.shiftPrintEnabled === true
+  );
+}
+
+function anotherPrinterHasRefundPrintEnabled(address) {
+  return Object.entries(deviceSettings.value.printerConfigs).some(
+    ([printerAddress, config]) =>
+      printerAddress !== address && config.refundPrintEnabled === true
   );
 }
 
@@ -989,17 +1093,27 @@ function savePrinterConfiguration() {
   const paperWidth = Number(printerConfigDraft.value.paperWidth);
   const copies = Number(printerConfigDraft.value.copies);
   const printTo = printerConfigDraft.value.printTo;
+  const copyDelaySeconds = Number(printerConfigDraft.value.copyDelaySeconds);
   const shiftPrintCopies = Number(printerConfigDraft.value.shiftPrintCopies);
   const shiftPrintPaperWidth = Number(printerConfigDraft.value.shiftPrintPaperWidth);
+  const refundPrintCopies = Number(printerConfigDraft.value.refundPrintCopies);
+  const refundPrintPaperWidth = Number(printerConfigDraft.value.refundPrintPaperWidth);
   if (
     ![58, 75, 80].includes(paperWidth) ||
     !Number.isInteger(copies) ||
     copies < 1 ||
     copies > 5 ||
+    !Number.isInteger(copyDelaySeconds) ||
+    copyDelaySeconds < 1 ||
+    copyDelaySeconds > MAX_PRINTER_COPY_DELAY_SECONDS ||
     !Number.isInteger(shiftPrintCopies) ||
     shiftPrintCopies < 1 ||
     shiftPrintCopies > 5 ||
-    ![58, 75, 80].includes(shiftPrintPaperWidth)
+    ![58, 75, 80].includes(shiftPrintPaperWidth) ||
+    !Number.isInteger(refundPrintCopies) ||
+    refundPrintCopies < 1 ||
+    refundPrintCopies > 5 ||
+    ![58, 75, 80].includes(refundPrintPaperWidth)
   ) {
     errorMessage.value = "Periksa ukuran kertas dan jumlah salinan cetak (1–5).";
     return;
@@ -1009,11 +1123,19 @@ function savePrinterConfiguration() {
     return;
   }
   const shiftPrintEnabled = printerConfigDraft.value.shiftPrintEnabled === true;
+  const refundPrintEnabled = printerConfigDraft.value.refundPrintEnabled === true;
   if (
     shiftPrintEnabled &&
     anotherPrinterHasShiftPrintEnabled(selectedPrinter.value.address)
   ) {
     errorMessage.value = "Printer lain sudah aktif untuk Print End Shift.";
+    return;
+  }
+  if (
+    refundPrintEnabled &&
+    anotherPrinterHasRefundPrintEnabled(selectedPrinter.value.address)
+  ) {
+    errorMessage.value = "Printer lain sudah aktif untuk Cetak Refund.";
     return;
   }
 
@@ -1023,14 +1145,24 @@ function savePrinterConfiguration() {
       printerConfigs[printerAddress] = { ...config, shiftPrintEnabled: false };
     }
   }
+  if (refundPrintEnabled) {
+    for (const [printerAddress, config] of Object.entries(printerConfigs)) {
+      printerConfigs[printerAddress] = { ...config, refundPrintEnabled: false };
+    }
+  }
   printerConfigs[selectedPrinter.value.address] = {
       alias,
       paperWidth,
       copies,
       printTo,
+      copyDelayEnabled: printerConfigDraft.value.copyDelayEnabled === true,
+      copyDelaySeconds,
       shiftPrintEnabled,
       shiftPrintCopies,
-      shiftPrintPaperWidth
+      shiftPrintPaperWidth,
+      refundPrintEnabled,
+      refundPrintCopies,
+      refundPrintPaperWidth
   };
   const printerAliases = { ...deviceSettings.value.printerAliases };
   if (alias) printerAliases[selectedPrinter.value.address] = alias;
@@ -1040,6 +1172,40 @@ function savePrinterConfiguration() {
     deviceSettings.value = nextSettings;
     printerSettingsOpen.value = false;
     statusMessage.value = `Pengaturan ${printerDisplayName(selectedPrinter.value)} disimpan.`;
+  }
+}
+
+function savePrinterCopyDelaySettings(patch) {
+  if (!selectedPrinter.value) return;
+  const address = selectedPrinter.value.address;
+  const nextConfig = {
+    ...getPrinterConfiguration(address),
+    ...patch
+  };
+  if (
+    typeof nextConfig.copyDelayEnabled !== "boolean" ||
+    !Number.isInteger(nextConfig.copyDelaySeconds) ||
+    nextConfig.copyDelaySeconds < 1 ||
+    nextConfig.copyDelaySeconds > MAX_PRINTER_COPY_DELAY_SECONDS
+  ) {
+    const savedConfig = getPrinterConfiguration(address);
+    printerConfigDraft.value = {
+      ...printerConfigDraft.value,
+      copyDelayEnabled: savedConfig.copyDelayEnabled,
+      copyDelaySeconds: savedConfig.copyDelaySeconds
+    };
+    errorMessage.value = `Jeda antar cetakan harus berupa bilangan bulat 1–${MAX_PRINTER_COPY_DELAY_SECONDS} detik.`;
+    return;
+  }
+  const printerConfigs = {
+    ...deviceSettings.value.printerConfigs,
+    [address]: nextConfig
+  };
+  const nextSettings = { ...deviceSettings.value, printerConfigs };
+  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan delay cetakan")) {
+    deviceSettings.value = nextSettings;
+    printerConfigDraft.value = { ...printerConfigDraft.value, ...patch };
+    statusMessage.value = `Pengaturan delay ${printerDisplayName(selectedPrinter.value)} disimpan.`;
   }
 }
 
@@ -1086,6 +1252,48 @@ function saveShiftPrintSettings(patch) {
   }
 }
 
+function saveRefundPrintSettings(patch) {
+  if (!selectedPrinter.value) return;
+  const address = selectedPrinter.value.address;
+  if (
+    patch.refundPrintEnabled === true &&
+    anotherPrinterHasRefundPrintEnabled(address)
+  ) {
+    errorMessage.value = "Hanya satu printer yang dapat aktif untuk Cetak Refund.";
+    return;
+  }
+  const currentConfig = getPrinterConfiguration(address);
+  const nextConfig = {
+    ...currentConfig,
+    refundPrintCopies: Number(printerConfigDraft.value.refundPrintCopies),
+    refundPrintPaperWidth: Number(printerConfigDraft.value.refundPrintPaperWidth),
+    ...patch
+  };
+  if (
+    typeof nextConfig.refundPrintEnabled !== "boolean" ||
+    !Number.isInteger(nextConfig.refundPrintCopies) ||
+    nextConfig.refundPrintCopies < 1 ||
+    nextConfig.refundPrintCopies > 5 ||
+    ![58, 75, 80].includes(nextConfig.refundPrintPaperWidth)
+  ) {
+    errorMessage.value = "Periksa status, jumlah salinan, dan ukuran kertas nota refund.";
+    return;
+  }
+  const printerConfigs = { ...deviceSettings.value.printerConfigs };
+  if (patch.refundPrintEnabled === true) {
+    for (const [printerAddress, config] of Object.entries(printerConfigs)) {
+      printerConfigs[printerAddress] = { ...config, refundPrintEnabled: false };
+    }
+  }
+  printerConfigs[address] = nextConfig;
+  const nextSettings = { ...deviceSettings.value, printerConfigs };
+  if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan Cetak Refund")) {
+    deviceSettings.value = nextSettings;
+    printerConfigDraft.value = { ...printerConfigDraft.value, ...patch };
+    statusMessage.value = `Pengaturan Cetak Refund ${printerDisplayName(selectedPrinter.value)} disimpan.`;
+  }
+}
+
 async function printToBluetooth(type, order) {
   const isCrew = type === "crew";
   const printers = Object.entries(deviceSettings.value.printerConfigs)
@@ -1112,7 +1320,12 @@ async function printToBluetooth(type, order) {
           await rasterizeReceiptLogo(receiptLogoUrl, Math.round(widthDots * 184 / 384), widthDots),
           config.paperWidth
         );
-      await printBluetoothBytes(address, receipt, config.copies);
+      await printBluetoothBytes(
+        address,
+        receipt,
+        config.copies,
+        config.copyDelayEnabled ? config.copyDelaySeconds : 0
+      );
     }
     statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke ${printers.length} printer.`;
     return true;
@@ -1144,7 +1357,12 @@ async function printShiftReceipt(shift) {
   try {
     for (const { address, config } of printers) {
       const receipt = formatShiftReceiptEscPos(shift, config.shiftPrintPaperWidth);
-      await printBluetoothBytes(address, receipt, config.shiftPrintCopies);
+      await printBluetoothBytes(
+        address,
+        receipt,
+        config.shiftPrintCopies,
+        config.copyDelayEnabled ? config.copyDelaySeconds : 0
+      );
       printedCount += 1;
     }
     statusMessage.value = `Rekap shift berhasil dicetak ke ${printedCount} printer.`;
@@ -1155,6 +1373,45 @@ async function printShiftReceipt(shift) {
       ? ` Berhasil dicetak ke ${printedCount} printer sebelumnya.`
       : "";
     errorMessage.value = `Shift sudah ditutup, tetapi cetak rekap gagal: ${error.message}.${partialPrint} Gunakan Cetak ulang rekap untuk mencoba lagi.`;
+    return false;
+  } finally {
+    printerActionPending.value = "";
+  }
+}
+
+async function printRefundOrder(order) {
+  const printer = Object.entries(deviceSettings.value.printerConfigs)
+    .find(([, config]) => config.refundPrintEnabled);
+  if (!printer) {
+    errorMessage.value = "Aktifkan Cetak Refund pada satu printer di Pengaturan printer terlebih dahulu.";
+    return false;
+  }
+  if (printerActionPending.value) {
+    errorMessage.value = "Tunggu proses cetak sebelumnya selesai.";
+    return false;
+  }
+
+  const [address, config] = printer;
+  printerActionPending.value = "refund";
+  errorMessage.value = "";
+  try {
+    const { widthDots } = getThermalPaperFormat(config.refundPrintPaperWidth);
+    const receipt = formatRefundReceiptEscPos(
+      order,
+      await rasterizeReceiptLogo(receiptLogoUrl, Math.round(widthDots * 184 / 384), widthDots),
+      config.refundPrintPaperWidth
+    );
+    await printBluetoothBytes(
+      address,
+      receipt,
+      config.refundPrintCopies,
+      config.copyDelayEnabled ? config.copyDelaySeconds : 0
+    );
+    statusMessage.value = `Nota refund berhasil dikirim ke ${printerDisplayName({ address, name: address })}.`;
+    return true;
+  } catch (error) {
+    console.error("Cetak refund Bluetooth gagal:", error);
+    errorMessage.value = `Cetak refund gagal: ${error.message}`;
     return false;
   } finally {
     printerActionPending.value = "";
@@ -1292,7 +1549,8 @@ function parkCurrentOrder() {
     items: cart.value.map(item => ({
       ...item,
       customizationOptions: [...item.customizationOptions],
-      recipeChoices: (item.recipeChoices || []).map(choice => ({ ...choice }))
+      recipeChoices: (item.recipeChoices || []).map(choice => ({ ...choice })),
+      recipeModifiers: (item.recipeModifiers || []).map(modifier => ({ ...modifier }))
     }))
   };
   const nextOrders = [
@@ -1336,6 +1594,9 @@ async function resumeOpenOrder(order, openBill = false) {
     customizationOptions: Array.isArray(item.customizationOptions) ? [...item.customizationOptions] : [],
     recipeChoices: Array.isArray(item.recipeChoices)
       ? item.recipeChoices.map(choice => ({ ...choice }))
+      : [],
+    recipeModifiers: Array.isArray(item.recipeModifiers)
+      ? item.recipeModifiers.map(modifier => ({ ...modifier }))
       : []
   }));
   customerName.value = order.customerName || "";
@@ -1458,7 +1719,8 @@ async function loadProducts() {
         )
       ).map(recipe => ({
         ...recipe,
-        ingredients: normalizeRecipeChoiceGroups(recipe.choices, recipe.recipe_name)
+        ingredients: normalizeRecipeChoiceGroups(recipe.choices, recipe.recipe_name),
+        kasir_modifiers: normalizeRecipeModifiers(recipe.modifiers, recipe.recipe_name)
       }));
       for (const recipe of activeRecipes) {
         const key = `${recipe.recipe_area}|${recipe.recipe_name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`;
@@ -1476,6 +1738,10 @@ async function loadProducts() {
         `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
       )
         ?.ingredients || [],
+      recipe_modifiers: recipeByName.get(
+        `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+      )
+        ?.kasir_modifiers || [],
       category_name: categoryById.get(String(product.category_id))?.name || null,
       menu_group: categoryById.get(String(product.category_id))?.menu_group || "Minuman",
       price: Number(product.price),
@@ -1604,7 +1870,7 @@ function addToCart(product) {
   }
   errorMessage.value = "";
   checkoutRequestId.value = "";
-  if (product.recipe_choices?.length) {
+  if (product.recipe_choices?.length || product.recipe_modifiers?.length) {
     editingCartItem.value = {
       cartItemId: "",
       id: product.id,
@@ -1613,20 +1879,28 @@ function addToCart(product) {
       quantity: 1,
       customizationOptions: [],
       customizationNote: "",
-      recipeChoices: []
+      recipeChoices: [],
+      recipeModifiers: []
     };
     editingCartProduct.value = product;
     isAddingCartItem.value = true;
     draftCustomizationOptions.value = [];
     draftCustomizationNote.value = "";
     draftRecipeChoiceSelections.value = {};
+    draftRecipeModifierSelections.value = {};
     recipeChoiceError.value = "";
     return;
   }
   addProductToCart(product);
 }
 
-function addProductToCart(product, recipeChoices = [], customizationOptions = [], customizationNote = "") {
+function addProductToCart(
+  product,
+  recipeChoices = [],
+  recipeModifiers = [],
+  customizationOptions = [],
+  customizationNote = ""
+) {
   const requestedQuantity = cart.value
     .filter(item => item.id === product.id)
     .reduce((total, item) => total + item.quantity, 0) + 1;
@@ -1642,6 +1916,7 @@ function addProductToCart(product, recipeChoices = [], customizationOptions = []
   const existingItem = cart.value.find(item =>
     item.id === product.id &&
     JSON.stringify(item.recipeChoices || []) === JSON.stringify(recipeChoices) &&
+    JSON.stringify(item.recipeModifiers || []) === JSON.stringify(recipeModifiers) &&
     JSON.stringify(item.customizationOptions || []) === JSON.stringify(customizationOptions) &&
     (item.customizationNote || "") === customizationNote
   );
@@ -1656,7 +1931,8 @@ function addProductToCart(product, recipeChoices = [], customizationOptions = []
       quantity: 1,
       customizationOptions: [...customizationOptions],
       customizationNote,
-      recipeChoices: [...recipeChoices]
+      recipeChoices: [...recipeChoices],
+      recipeModifiers: recipeModifiers.map(modifier => ({ ...modifier }))
     });
   }
   return true;
@@ -1666,8 +1942,12 @@ function cartItemNotes(item) {
   const recipeChoiceNotes = (item.recipeChoices || []).map(choice =>
     `${choice.choiceName}: ${choice.optionName}`
   );
+  const recipeModifierNotes = (item.recipeModifiers || []).map(modifier =>
+    `${modifier.name} (${modifier.ingredientName})`
+  );
   return [
     ...recipeChoiceNotes,
+    ...recipeModifierNotes,
     ...item.customizationOptions,
     item.customizationNote ? `Catatan: ${item.customizationNote}` : ""
   ].filter(Boolean).join(" · ");
@@ -1682,6 +1962,12 @@ function openCartItemCustomization(item) {
   draftRecipeChoiceSelections.value = Object.fromEntries(
     (item.recipeChoices || []).map(choice => [choice.choiceId, choice.optionId])
   );
+  draftRecipeModifierSelections.value = Object.fromEntries(
+    (item.recipeModifiers || []).map(modifier => [
+      `${modifier.area}|${modifier.ingredientName.toLocaleLowerCase("id-ID")}`,
+      modifier.id
+    ])
+  );
   recipeChoiceError.value = "";
 }
 
@@ -1689,6 +1975,7 @@ function closeCartItemCustomization() {
   editingCartItem.value = null;
   editingCartProduct.value = null;
   isAddingCartItem.value = false;
+  draftRecipeModifierSelections.value = {};
   recipeChoiceError.value = "";
 }
 
@@ -1714,12 +2001,30 @@ function saveCartItemCustomization() {
   const choicesToSave = editingCartProduct.value
     ? selectedChoices
     : (editingCartItem.value.recipeChoices || []);
+  const selectedModifiers = Object.entries(draftRecipeModifierSelections.value)
+    .map(([targetKey, modifierId]) =>
+      (editingCartProduct.value?.recipe_modifiers || []).find(modifier =>
+        `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}` === targetKey &&
+        modifier.id === modifierId
+      )
+    )
+    .filter(Boolean)
+    .map(modifier => ({
+      id: modifier.id,
+      name: modifier.name,
+      area: modifier.area,
+      ingredientName: modifier.ingredient_name
+    }));
+  const modifiersToSave = editingCartProduct.value
+    ? selectedModifiers
+    : (editingCartItem.value.recipeModifiers || []);
   const customizationOptions = [...draftCustomizationOptions.value];
   const customizationNote = draftCustomizationNote.value.trim();
   if (isAddingCartItem.value) {
     const added = addProductToCart(
       editingCartProduct.value,
       selectedChoices,
+      modifiersToSave,
       customizationOptions,
       customizationNote
     );
@@ -1730,6 +2035,7 @@ function saveCartItemCustomization() {
   editingCartItem.value.customizationOptions = [...draftCustomizationOptions.value];
   editingCartItem.value.customizationNote = draftCustomizationNote.value.trim();
   editingCartItem.value.recipeChoices = choicesToSave;
+  editingCartItem.value.recipeModifiers = modifiersToSave;
   checkoutRequestId.value = "";
   cart.value = [...cart.value];
   closeCartItemCustomization();
@@ -1870,7 +2176,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -1936,6 +2242,27 @@ async function confirmPayment() {
     openCartItemCustomization(invalidChoiceItem);
     return;
   }
+  const invalidModifierItem = cart.value.find(item => {
+    const product = products.value.find(menuItem => menuItem.id === item.id);
+    const availableModifiers = product?.recipe_modifiers || [];
+    const selections = item.recipeModifiers || [];
+    const modifierById = new Map(availableModifiers.map(modifier => [modifier.id, modifier]));
+    const targets = new Set();
+    return selections.some(selection => {
+      const modifier = modifierById.get(selection.id);
+      if (!modifier) return true;
+      const target = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
+      if (targets.has(target)) return true;
+      targets.add(target);
+      return false;
+    });
+  });
+  if (invalidModifierItem) {
+    errorMessage.value = `Opsi takaran untuk ${invalidModifierItem.name} sudah berubah. Atur ulang sebelum checkout.`;
+    activeView.value = "menu";
+    openCartItemCustomization(invalidModifierItem);
+    return;
+  }
   if (isCashSelected.value && cashReceivedAmount.value < grandTotal.value) {
     errorMessage.value = `Nominal tunai kurang ${formatRupiah(grandTotal.value - cashReceivedAmount.value)}.`;
     return;
@@ -1954,10 +2281,15 @@ async function confirmPayment() {
         product_id: item.id,
         quantity: item.quantity,
         notes: cartItemNotes(item),
-        recipe_choices: (item.recipeChoices || []).map(choice => ({
-          choice_id: choice.choiceId,
-          option_id: choice.optionId
-        }))
+        recipe_choices: [
+          ...(item.recipeChoices || []).map(choice => ({
+            choice_id: choice.choiceId,
+            option_id: choice.optionId
+          })),
+          ...(item.recipeModifiers || []).map(modifier => ({
+            modifier_id: modifier.id
+          }))
+        ]
       })),
       p_payment_method_id: selectedPaymentMethod.value.id,
       p_cash_received: isCashSelected.value ? cashReceivedAmount.value : null
@@ -2036,7 +2368,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     let request = supabase
       .from("orders")
-      .select("id, created_by, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, created_by, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .order("id", { ascending: false });
     if (activeView.value === "history" && historyDate.value) {
       const start = new Date(`${historyDate.value}T00:00:00`);
@@ -2210,14 +2542,20 @@ async function refreshOrders() {
   await Promise.all(requests);
 }
 
-async function refundSelectedItems(items) {
-  if (!supabase || !selectedOrder.value || !items.length || refunding.value) return;
+async function refundSelectedItems(payload) {
+  const items = payload?.items;
+  const reason = typeof payload?.reason === "string" ? payload.reason.trim() : "";
+  if (!supabase || !selectedOrder.value || !Array.isArray(items) || !items.length || refunding.value) return;
+  if (!reason || reason.length > 500) {
+    errorMessage.value = "Alasan refund wajib diisi dan maksimal 500 karakter.";
+    return;
+  }
   const labels = items.map(({ item_id, quantity }) => {
     const item = selectedOrder.value.order_items.find(row => row.id === item_id);
     return `${item?.product_name || "Item"} × ${quantity}`;
   });
   const confirmed = await requestConfirmation(
-    `Catat refund untuk ${labels.join(", ")}? Refund yang tercatat tidak dapat dibatalkan.`,
+    `Catat refund untuk ${labels.join(", ")}? Alasan: ${reason}. Refund yang tercatat tidak dapat dibatalkan.`,
     { title: "Konfirmasi refund", confirmLabel: "Catat refund", tone: "danger" }
   );
   if (!confirmed) return;
@@ -2225,7 +2563,7 @@ async function refundSelectedItems(items) {
   try {
     const { data, error } = await supabase.rpc("refund_kasir_order_items", {
       p_order_id: selectedOrder.value.id,
-      p_items: items
+      p_items: items.map(item => ({ ...item, reason }))
     });
     if (error) throw error;
     if (!data || !Array.isArray(data.items)) throw new Error("Respons refund Supabase tidak valid.");
@@ -3126,6 +3464,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       :refunding="refunding"
       @close="selectedOrder = null"
       @print-order="printCustomerOrder"
+      @print-refund="printRefundOrder"
       @refund-items="refundSelectedItems"
     />
 
@@ -3249,6 +3588,51 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 </article>
               </div>
             </div>
+            <section class="kasir-printer-delay-section">
+              <div class="kasir-shift-print-heading">
+                <div>
+                  <h4>Delay cetakan</h4>
+                  <p>Jeda antar salinan pada printer ini, misalnya untuk nota Customer.</p>
+                </div>
+                <div class="kasir-shift-print-toggles">
+                  <button
+                    type="button"
+                    :class="{ active: printerConfigDraft.copyDelayEnabled }"
+                    :aria-pressed="printerConfigDraft.copyDelayEnabled"
+                    :disabled="printerConfigDraft.copyDelayEnabled"
+                    @click="savePrinterCopyDelaySettings({ copyDelayEnabled: true })"
+                  >
+                    Enable
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: !printerConfigDraft.copyDelayEnabled }"
+                    :aria-pressed="!printerConfigDraft.copyDelayEnabled"
+                    :disabled="!printerConfigDraft.copyDelayEnabled"
+                    @click="savePrinterCopyDelaySettings({ copyDelayEnabled: false })"
+                  >
+                    Disable
+                  </button>
+                </div>
+              </div>
+              <div v-if="printerConfigDraft.copyDelayEnabled" class="kasir-shift-preview-section">
+                <div class="kasir-shift-print-fields">
+                  <label>Jeda antar cetakan (detik)
+                    <input
+                      v-model.number="printerConfigDraft.copyDelaySeconds"
+                      type="number"
+                      min="1"
+                      :max="MAX_PRINTER_COPY_DELAY_SECONDS"
+                      step="1"
+                      @change="savePrinterCopyDelaySettings({ copyDelaySeconds: Number($event.target.value) })"
+                    />
+                  </label>
+                </div>
+                <p class="kasir-printer-delay-note">
+                  Jeda diterapkan hanya di antara salinan (maksimal {{ MAX_PRINTER_COPY_DELAY_SECONDS }} detik).
+                </p>
+              </div>
+            </section>
             <section class="kasir-printer-shift-section">
               <div class="kasir-shift-print-heading">
                 <div>
@@ -3321,6 +3705,76 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     :shift-payment-sales-total="shiftPaymentSalesTotal"
                   />
                 </div>
+              </div>
+            </section>
+            <section class="kasir-printer-shift-section">
+              <div class="kasir-shift-print-heading">
+                <div>
+                  <h4>Cetak Refund</h4>
+                  <p>Pilih satu printer untuk mencetak nota refund.</p>
+                </div>
+                <div class="kasir-shift-print-toggles">
+                  <button
+                    type="button"
+                    :class="{ active: printerConfigDraft.refundPrintEnabled }"
+                    :aria-pressed="printerConfigDraft.refundPrintEnabled"
+                    :disabled="printerConfigDraft.refundPrintEnabled || !nativeBluetoothPrinting || (!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address))"
+                    @click="saveRefundPrintSettings({ refundPrintEnabled: true })"
+                  >
+                    Enable
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: !printerConfigDraft.refundPrintEnabled }"
+                    :aria-pressed="!printerConfigDraft.refundPrintEnabled"
+                    :disabled="!printerConfigDraft.refundPrintEnabled"
+                    @click="saveRefundPrintSettings({ refundPrintEnabled: false })"
+                  >
+                    Disable
+                  </button>
+                </div>
+              </div>
+              <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
+                Cetak Refund hanya tersedia di aplikasi Android KoPinisi Hub.
+              </p>
+              <p
+                v-else-if="!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address)"
+                class="kasir-shift-preview-error"
+              >
+                Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.
+              </p>
+              <div v-if="printerConfigDraft.refundPrintEnabled" class="kasir-shift-preview-section">
+                <div class="kasir-shift-print-fields">
+                  <label>Salinan cetakan
+                    <select
+                      v-model.number="printerConfigDraft.refundPrintCopies"
+                      @change="saveRefundPrintSettings({ refundPrintCopies: Number($event.target.value) })"
+                    >
+                      <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                    </select>
+                  </label>
+                  <label>Ukuran kertas
+                    <select
+                      v-model.number="printerConfigDraft.refundPrintPaperWidth"
+                      @change="saveRefundPrintSettings({ refundPrintPaperWidth: Number($event.target.value) })"
+                    >
+                      <option :value="58">58 mm</option>
+                      <option :value="75">75 mm</option>
+                      <option :value="80">80 mm</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="kasir-shift-preview-heading">
+                  <div>
+                    <h4>Preview Nota Refund</h4>
+                    <p>Contoh nota refund dengan format dan ukuran kertas printer ini.</p>
+                  </div>
+                </div>
+                <RefundReceiptPreview
+                  :order="refundReceiptPreviewOrder"
+                  :max-width="refundReceiptPreviewMaxWidth"
+                  :format-rupiah="formatRupiah"
+                />
               </div>
             </section>
             <div class="kasir-printer-settings-actions">
@@ -3494,21 +3948,29 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 </option>
               </select>
             </label>
+            <label
+              v-for="group in recipeModifierGroups"
+              :key="group.key"
+              class="kasir-customization-note"
+            >
+              {{ group.ingredientName }} · {{ group.area }}
+              <select v-model="draftRecipeModifierSelections[group.key]">
+                <option value="">Normal</option>
+                <option
+                  v-for="modifier in group.options"
+                  :key="modifier.id"
+                  :value="modifier.id"
+                >
+                  {{ modifier.name }} · {{ modifier.amount }} {{ modifier.unit }}
+                </option>
+              </select>
+            </label>
             <p v-if="recipeChoiceError" class="kasir-choice-error" role="alert">
               {{ recipeChoiceError }}
             </p>
-            <label class="kasir-customization-option">
-              <input v-model="draftCustomizationOptions" type="checkbox" value="Less sweet" />
-              <span>Less sweet</span>
-            </label>
-            <label class="kasir-customization-option">
-              <input v-model="draftCustomizationOptions" type="checkbox" value="Less ice" />
-              <span>Less ice</span>
-            </label>
-            <label class="kasir-customization-option">
-              <input v-model="draftCustomizationOptions" type="checkbox" value="Strong" />
-              <span>Strong</span>
-            </label>
+            <p v-if="recipeModifierGroups.length" class="kasir-customization-help">
+              Bisa memilih penyesuaian untuk beberapa bahan sekaligus.
+            </p>
             <label class="kasir-customization-note">
               Catatan tambahan
               <textarea
@@ -3813,6 +4275,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-printer-settings-preview { min-width: 0; }
 .kasir-printer-settings-preview h3 { margin: 0 0 10px; font-size: 14px; }
 .kasir-printer-settings-preview .kasir-printer-preview-paper { max-width: 100%; margin: 0 auto; }
+.kasir-printer-delay-section { display: grid; width: 100%; gap: 10px; grid-column: 1 / -1; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
+.kasir-printer-delay-note { margin: 0; color: var(--kasir-muted); font-size: 12px; }
 .kasir-printer-shift-section { display: grid; width: 100%; gap: 10px; grid-column: 1 / -1; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
 .kasir-printer-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .kasir-printer-settings-actions button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
@@ -3851,7 +4315,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-shift-print-toggles button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; }
 .kasir-shift-print-content { display: grid; max-height: min(72vh, 760px); gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 8px 0; }
 .kasir-shift-print-fields label { width: min(100%, 220px); }
-.kasir-shift-print-fields select { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
+.kasir-shift-print-fields select, .kasir-shift-print-fields input { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
 .kasir-shift-preview-section { display: grid; width: 100%; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
 .kasir-shift-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .kasir-shift-preview-heading h4, .kasir-shift-preview-heading p { margin: 0; }

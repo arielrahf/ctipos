@@ -80,6 +80,43 @@ export function normalizeRecipeChoiceGroups(entries, recipeId = "menu") {
   return choices;
 }
 
+export function normalizeRecipeModifiers(entries, recipeId = "menu", catalogs = null) {
+  if (!Array.isArray(entries)) {
+    throw new Error(`Modifier resep ${recipeId} tidak valid.`);
+  }
+  const ids = new Set();
+  return entries.map((entry, index) => {
+    const id = String(entry?.id || "").trim();
+    const name = String(entry?.name || "").trim();
+    const area = String(entry?.area || "").trim().toLowerCase();
+    const ingredientName = String(entry?.ingredient_name || "").trim();
+    const amount = typeof entry?.amount === "number"
+      ? entry.amount
+      : Number(String(entry?.amount ?? "").trim().replace(",", "."));
+    const unit = String(entry?.unit || "").trim();
+    if (!id || id.length > 200 || ids.has(id) || !name || name.length > 80 ||
+        !ingredientName || !RECIPE_INVENTORY_AREAS.includes(area) ||
+        !Number.isFinite(amount) || amount <= 0 || !unit) {
+      throw new Error(`Modifier ${index + 1} pada resep ${recipeId} tidak valid.`);
+    }
+    const inventoryItem = catalogs?.[area]?.find(item =>
+      item.name.toLocaleLowerCase("id-ID") === ingredientName.toLocaleLowerCase("id-ID")
+    );
+    if (catalogs && !inventoryItem) {
+      throw new Error(`Pilih bahan inventory untuk modifier "${name}".`);
+    }
+    ids.add(id);
+    return {
+      id,
+      name,
+      area,
+      ingredient_name: inventoryItem?.name || ingredientName,
+      amount,
+      unit
+    };
+  });
+}
+
 export function normalizeRecipeOverrides(sourceRecipes, value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Format perubahan resep Testing tidak valid.");
@@ -196,6 +233,10 @@ export function normalizeSharedRecipes(value) {
     return {
       ...recipe,
       ...(legacyName ? { legacy_name: legacyName } : {}),
+      kasir_modifiers: normalizeRecipeModifiers(
+        source?.kasir_modifiers || [],
+        recipe.id
+      ),
       recipe_area: recipeArea,
       menu_group: menuGroup,
       is_prep_recipe: isPrepRecipe,
@@ -348,9 +389,35 @@ export function expandRecipeIngredients(
   recipeId,
   quantity = 1,
   selections = [],
-  allowUnselectedChoices = false
+  allowUnselectedChoices = false,
+  selectedModifierIds = []
 ) {
   const expanded = [];
+  const rootRecipe = recipes.find(item => item.id === recipeId);
+  const modifiers = rootRecipe?.kasir_modifiers || [];
+  const selectedModifiers = modifiers.filter(modifier =>
+    selectedModifierIds.includes(modifier.id)
+  );
+  if (new Set(selectedModifierIds).size !== selectedModifierIds.length ||
+      selectedModifiers.length !== selectedModifierIds.length) {
+    throw new Error(`Modifier resep "${rootRecipe?.name || recipeId}" tidak valid.`);
+  }
+  const selectedTargets = new Set();
+  for (const modifier of selectedModifiers) {
+    const targetKey = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
+    if (selectedTargets.has(targetKey)) {
+      throw new Error(`Pilih satu modifier saja untuk ${modifier.ingredient_name}.`);
+    }
+    selectedTargets.add(targetKey);
+    const targetMatches = (rootRecipe?.ingredients || []).filter(ingredient =>
+      Array.isArray(ingredient) &&
+      String(ingredient[0]).toLocaleLowerCase("id-ID") === modifier.ingredient_name.toLocaleLowerCase("id-ID") &&
+      (ingredient[3] || rootRecipe.recipe_area || "barista") === modifier.area
+    );
+    if (targetMatches.length !== 1) {
+      throw new Error(`Modifier "${modifier.name}" harus terhubung ke satu bahan resep langsung.`);
+    }
+  }
   const expand = (id, multiplier, path, depth) => {
     if (depth > 8 || path.includes(id)) {
       throw new Error(`Racikan resep "${id}" memiliki hubungan melingkar atau terlalu dalam.`);
@@ -384,11 +451,19 @@ export function expandRecipeIngredients(
           ]);
           continue;
         }
+        const ingredientArea = ingredient[3] || recipe.recipe_area || "barista";
+        const modifier = depth === 0
+          ? selectedModifiers.find(item =>
+              item.area === ingredientArea &&
+              item.ingredient_name.toLocaleLowerCase("id-ID") ===
+                String(ingredient[0]).toLocaleLowerCase("id-ID")
+            )
+          : null;
         expanded.push([
           ingredient[0],
-          ingredient[1] * multiplier,
-          ingredient[2],
-          ingredient[3]
+          (modifier?.amount ?? ingredient[1]) * multiplier,
+          modifier?.unit || ingredient[2],
+          ingredientArea
         ]);
         continue;
       }

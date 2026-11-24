@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { watchForToast } from "../domain/toast.js";
 import {
+  baristaClosingVariance,
   formatSignedVariance,
   inventoryExportColumnDescriptors,
   normalizeInventoryColumnLayout
@@ -38,6 +39,7 @@ const deleteError = ref("");
 const requestVersion = ref(0);
 const deletingHistory = ref(false);
 const exporting = ref(false);
+const exportingDate = ref("");
 const exportError = ref("");
 const exportMessage = ref("");
 
@@ -81,6 +83,11 @@ const showLegacyDaily = computed(() =>
 );
 const canDelete = computed(() => props.role === "admin" || props.isTester);
 const canExport = computed(() => props.role === "admin" || props.isTester);
+const canExportDay = computed(() =>
+  props.role === "admin" ||
+  props.isTester ||
+  props.areas.includes(String(props.role || "").toLowerCase())
+);
 const canViewCashierHistory = computed(() => props.role === "admin");
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
 
@@ -180,8 +187,10 @@ function formatRupiah(value) {
 
 function valueForCell(item, column, shift) {
   const value = item?.[column.key];
-  if (area.value === "barista" && shift === "Closing" && column.key === "spoiled") {
-    return formatSignedVariance(value) || "—";
+  if (column.key === "spoiled") {
+    return shift === "Closing"
+      ? formatSignedVariance(baristaClosingVariance(item)) || "—"
+      : "—";
   }
   return value === "" || value === null || value === undefined ? "—" : String(value);
 }
@@ -735,6 +744,55 @@ async function exportCurrentWeek() {
   }
 }
 
+async function exportHistoryDay(day) {
+  exportError.value = "";
+  exportMessage.value = "";
+  if (!canExportDay.value) {
+    exportError.value = "Export History inventory tidak tersedia untuk role ini.";
+    return;
+  }
+  if (!day?.date || exporting.value) return;
+
+  exporting.value = true;
+  exportingDate.value = day.date;
+  try {
+    const [catalog, columnLayout, reportRecords] = await Promise.all([
+      loadExportCatalog(),
+      loadInventoryColumnLayout(),
+      props.isTester
+        ? Promise.resolve(getLocalExportRecords(day.date, day.date))
+        : getProductionExportRecords(day.date, day.date)
+    ]);
+    const filtered = reportRecords.filter(record =>
+      record.date === day.date &&
+      !isSunday(record.date) &&
+      (record.openingSubmittedAt || record.closingSubmittedAt || record.dailySubmittedAt)
+    );
+    if (!filtered.length) throw new Error("Tidak ada data pada tanggal yang dipilih.");
+
+    const ExcelJS = (await import("exceljs")).default;
+    const workbook = buildHistoryWorkbook(filtered, catalog, columnLayout, ExcelJS);
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `Daily_Inventory_${area.value}_${day.date}.xlsx`;
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportMessage.value = `Excel ${areaLabel.value} tanggal ${formatExportDate(day.date)} berhasil diunduh.`;
+  } catch (error) {
+    console.error("Gagal export History:", error);
+    exportError.value = `Export gagal: ${error?.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    exporting.value = false;
+    exportingDate.value = "";
+  }
+}
+
 function onSharedDataUpdated(event) {
   const table = event.detail?.table;
   if (canViewCashierHistory.value && table === "orders" && !cashierOrderDeletePending.value) {
@@ -951,6 +1009,7 @@ onUnmounted(() => {
                 <th>Daily (versi lama)</th>
                 <th>Waktu Daily</th>
               </template>
+              <th v-if="canExportDay">Export</th>
               <th>Lihat</th>
               <th v-if="canDelete">Aksi</th>
             </tr>
@@ -967,6 +1026,17 @@ onUnmounted(() => {
                   <td>{{ day.dailyBy ? displayName(day.dailyBy) : "—" }}</td>
                   <td>{{ formatTimestamp(day.dailySubmittedAt) }}</td>
                 </template>
+                <td v-if="canExportDay">
+                  <button
+                    type="button"
+                    class="export-button"
+                    :disabled="exporting"
+                    :aria-label="`Export Excel inventory ${day.date}`"
+                    @click="exportHistoryDay(day)"
+                  >
+                    {{ exportingDate === day.date ? "Menyiapkan…" : "Excel" }}
+                  </button>
+                </td>
                 <td>
                   <button
                     type="button"
@@ -990,7 +1060,7 @@ onUnmounted(() => {
                 </td>
               </tr>
               <tr v-if="expandedDates.has(day.date)" class="detail-row">
-                <td :colspan="6 + (showLegacyDaily ? 2 : 0) + (canDelete ? 1 : 0)">
+                <td :colspan="6 + (showLegacyDaily ? 2 : 0) + (canExportDay ? 1 : 0) + (canDelete ? 1 : 0)">
                   <div class="detail-content">
                     <section
                       v-for="snapshot in shiftSnapshots(day)"

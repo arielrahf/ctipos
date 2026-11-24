@@ -301,6 +301,8 @@ create table if not exists public.barista_recipes_shared (
   name text not null check (length(trim(name)) > 0),
   category text not null check (length(trim(category)) > 0),
   ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
+  kasir_modifiers jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(kasir_modifiers) = 'array'),
   is_prep_recipe boolean not null default false,
   yield_quantity numeric not null default 1 check (yield_quantity > 0),
   yield_unit text not null default 'porsi' check (length(trim(yield_unit)) between 1 and 20),
@@ -320,6 +322,9 @@ alter table public.barista_recipes_shared
   add column if not exists yield_quantity numeric not null default 1;
 alter table public.barista_recipes_shared
   add column if not exists yield_unit text not null default 'porsi';
+alter table public.barista_recipes_shared
+  add column if not exists kasir_modifiers jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(kasir_modifiers) = 'array');
 
 update public.barista_recipes_shared
 set menu_group = 'Makanan'
@@ -975,7 +980,9 @@ to authenticated using (
   )
 );
 
-create or replace function public.get_kasir_recipe_choices(
+drop function if exists public.get_kasir_recipe_choices(text, text[]);
+
+create function public.get_kasir_recipe_choices(
   p_recipe_area text,
   p_recipe_names text[]
 )
@@ -983,7 +990,8 @@ returns table (
   recipe_id text,
   recipe_name text,
   recipe_area text,
-  choices jsonb
+  choices jsonb,
+  modifiers jsonb
 )
 language plpgsql
 security definer
@@ -1014,7 +1022,8 @@ begin
             and ingredient.value ->> 'type' = 'choice'
         ),
       '[]'::jsonb
-    )
+    ),
+    recipe.kasir_modifiers
   from public.barista_recipes_shared as recipe
   left join lateral jsonb_array_elements(recipe.ingredients)
     with ordinality as ingredient(value, position) on true
@@ -1488,9 +1497,12 @@ create table if not exists public.order_item_refunds (
   order_item_id bigint not null references public.order_items(id) on delete cascade,
   quantity integer not null check (quantity > 0),
   amount numeric(14, 2) not null check (amount >= 0),
+  reason text not null default '',
   refunded_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
+alter table public.order_item_refunds
+  add column if not exists reason text not null default '';
 create index if not exists order_item_refunds_item_id_idx
   on public.order_item_refunds(order_item_id);
 
@@ -2766,6 +2778,131 @@ begin
 end;
 $$;
 
+create or replace function public.set_kasir_recipe_modifiers(
+  p_recipe_id text,
+  p_modifiers jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  recipe_row public.barista_recipes_shared%rowtype;
+  modifier_entry jsonb;
+  modifier_id text;
+  modifier_name text;
+  modifier_area text;
+  ingredient_name text;
+  modifier_amount numeric;
+  modifier_unit text;
+  matching_ingredients integer;
+  matching_catalog_items integer;
+  seen_ids text[] := array[]::text[];
+  seen_targets text[] := array[]::text[];
+  seen_labels text[] := array[]::text[];
+  target_key text;
+  label_key text;
+begin
+  if actor_role not in ('admin', 'barista', 'kitchen') then
+    raise exception 'Hanya Admin atau role area resep terkait yang dapat mengatur opsi Kasir.';
+  end if;
+  if p_recipe_id is null or jsonb_typeof(p_modifiers) is distinct from 'array'
+    or jsonb_array_length(p_modifiers) > 100 then
+    raise exception 'Daftar opsi Kasir tidak valid.';
+  end if;
+
+  select * into recipe_row
+  from public.barista_recipes_shared
+  where id = p_recipe_id
+    and not is_prep_recipe
+  for update;
+  if not found then
+    raise exception 'Resep menu untuk opsi Kasir tidak ditemukan.';
+  end if;
+  if actor_role <> 'admin' and actor_role <> recipe_row.recipe_area then
+    raise exception 'Role Anda tidak dapat mengatur opsi Kasir untuk area resep ini.';
+  end if;
+
+  for modifier_entry in
+    select entry.value
+    from jsonb_array_elements(p_modifiers) as entry(value)
+  loop
+    if jsonb_typeof(modifier_entry) is distinct from 'object' then
+      raise exception 'Format opsi Kasir tidak valid.';
+    end if;
+    modifier_id := trim(coalesce(modifier_entry ->> 'id', ''));
+    modifier_name := trim(coalesce(modifier_entry ->> 'name', ''));
+    modifier_area := trim(coalesce(modifier_entry ->> 'area', ''));
+    ingredient_name := trim(coalesce(modifier_entry ->> 'ingredient_name', ''));
+    modifier_unit := public.normalize_kasir_recipe_unit(modifier_entry ->> 'unit');
+    begin
+      modifier_amount := nullif(trim(modifier_entry ->> 'amount'), '')::numeric;
+    exception when invalid_text_representation then
+      raise exception 'Takaran opsi Kasir "%" tidak valid.', modifier_name;
+    end;
+
+    if modifier_id = '' or length(modifier_id) > 200
+      or modifier_name = '' or length(modifier_name) > 80
+      or modifier_area not in ('waiter', 'barista', 'kitchen')
+      or ingredient_name = '' or length(ingredient_name) > 200
+      or modifier_amount is null or modifier_amount <= 0
+      or modifier_unit = '' then
+      raise exception 'Opsi Kasir "%" tidak lengkap atau tidak valid.', modifier_name;
+    end if;
+
+    target_key := modifier_area || '|' ||
+      public.normalize_kasir_recipe_name(ingredient_name);
+    label_key := target_key || '|' ||
+      public.normalize_kasir_recipe_name(modifier_name);
+    if modifier_id = any(seen_ids) or target_key = any(seen_targets)
+      or label_key = any(seen_labels) then
+      raise exception 'ID opsi atau bahan target pada opsi Kasir duplikat.';
+    end if;
+    seen_ids := array_append(seen_ids, modifier_id);
+    seen_targets := array_append(seen_targets, target_key);
+    seen_labels := array_append(seen_labels, label_key);
+
+    select count(*) into matching_ingredients
+    from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+    where jsonb_typeof(ingredient.value) = 'array'
+      and public.normalize_kasir_recipe_name(ingredient.value ->> 0)
+        = public.normalize_kasir_recipe_name(ingredient_name)
+      and coalesce(nullif(trim(ingredient.value ->> 3), ''), recipe_row.recipe_area)
+        = modifier_area
+      and public.convert_kasir_recipe_quantity(
+        1,
+        modifier_unit,
+        ingredient.value ->> 2
+      ) is not null;
+    if matching_ingredients <> 1 then
+      raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu bahan langsung dengan satuan yang cocok.',
+        modifier_name;
+    end if;
+
+    select count(*) into matching_catalog_items
+    from public.inventory_catalog_items as catalog
+    where catalog.area = modifier_area
+      and public.normalize_kasir_recipe_name(catalog.name)
+        = public.normalize_kasir_recipe_name(ingredient_name);
+    if matching_catalog_items <> 1 then
+      raise exception 'Bahan "%" tidak ditemukan secara unik pada katalog area %.',
+        ingredient_name, modifier_area;
+    end if;
+  end loop;
+
+  update public.barista_recipes_shared
+  set kasir_modifiers = p_modifiers,
+      updated_by = auth.uid(),
+      updated_at = now()
+  where id = p_recipe_id;
+end;
+$$;
+alter function public.set_kasir_recipe_modifiers(text, jsonb) owner to postgres;
+revoke all on function public.set_kasir_recipe_modifiers(text, jsonb) from public, anon;
+grant execute on function public.set_kasir_recipe_modifiers(text, jsonb) to authenticated;
+
 drop function if exists public.expand_kasir_recipe_ingredients(text, numeric, text[], integer);
 
 create or replace function public.expand_kasir_recipe_ingredients(
@@ -2798,6 +2935,11 @@ declare
   selected_choice_option jsonb;
   choice_selection_count integer;
   recipe_choice_count integer;
+  modifier_selection_count integer := 0;
+  selected_modifier_id text;
+  selected_modifier_ids text[] := array[]::text[];
+  applied_modifier_ids text[] := array[]::text[];
+  modifier_entry jsonb;
   ingredient_name text;
   ingredient_amount numeric;
   ingredient_unit text;
@@ -2821,9 +2963,69 @@ begin
     from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
     where jsonb_typeof(ingredient.value) = 'object'
       and ingredient.value ->> 'type' = 'choice';
-    if jsonb_array_length(p_choices) <> recipe_choice_count then
+    select count(*) into choice_selection_count
+    from jsonb_array_elements(p_choices) as selection(value)
+    where jsonb_typeof(selection.value) = 'object'
+      and selection.value ? 'choice_id';
+    select count(*) into modifier_selection_count
+    from jsonb_array_elements(p_choices) as selection(value)
+    where jsonb_typeof(selection.value) = 'object'
+      and selection.value ? 'modifier_id';
+    if choice_selection_count <> recipe_choice_count then
       raise exception 'Pilih semua opsi bahan untuk menu "%".', recipe_row.name;
     end if;
+    if exists (
+      select 1
+      from jsonb_array_elements(p_choices) as selection(value)
+      where jsonb_typeof(selection.value) is distinct from 'object'
+        or (selection.value ? 'choice_id') = (selection.value ? 'modifier_id')
+        or (
+          selection.value ? 'choice_id'
+          and (
+            coalesce(trim(selection.value ->> 'choice_id'), '') = ''
+            or coalesce(trim(selection.value ->> 'option_id'), '') = ''
+            or selection.value ? 'modifier_id'
+          )
+        )
+        or (
+          selection.value ? 'modifier_id'
+          and (
+            coalesce(trim(selection.value ->> 'modifier_id'), '') = ''
+            or selection.value ? 'option_id'
+          )
+        )
+    ) then
+      raise exception 'Pilihan bahan atau modifier pada menu "%" tidak valid.', recipe_row.name;
+    end if;
+    if exists (
+      select selection.value ->> 'choice_id'
+      from jsonb_array_elements(p_choices) as selection(value)
+      where selection.value ? 'choice_id'
+      group by selection.value ->> 'choice_id'
+      having count(*) > 1
+    ) or exists (
+      select selection.value ->> 'modifier_id'
+      from jsonb_array_elements(p_choices) as selection(value)
+      where selection.value ? 'modifier_id'
+      group by selection.value ->> 'modifier_id'
+      having count(*) > 1
+    ) then
+      raise exception 'Pilihan bahan atau modifier pada menu "%" terduplikasi.', recipe_row.name;
+    end if;
+    for selected_modifier_id in
+      select selection.value ->> 'modifier_id'
+      from jsonb_array_elements(p_choices) as selection(value)
+      where selection.value ? 'modifier_id'
+    loop
+      if not exists (
+        select 1
+        from jsonb_array_elements(recipe_row.kasir_modifiers) as configured(value)
+        where configured.value ->> 'id' = selected_modifier_id
+      ) then
+        raise exception 'Opsi takaran untuk menu "%" sudah tidak tersedia.', recipe_row.name;
+      end if;
+      selected_modifier_ids := array_append(selected_modifier_ids, selected_modifier_id);
+    end loop;
   end if;
 
   for ingredient_entry in
@@ -2913,6 +3115,38 @@ begin
       raise exception 'Format bahan pada resep "%" tidak valid.', recipe_row.name;
     end if;
 
+    if p_depth = 0 and jsonb_typeof(ingredient_entry) = 'array' then
+      for modifier_entry in
+        select configured.value
+        from jsonb_array_elements(recipe_row.kasir_modifiers) as configured(value)
+        where configured.value ->> 'id' = any(selected_modifier_ids)
+          and configured.value ->> 'area' = ingredient_area
+          and public.normalize_kasir_recipe_name(configured.value ->> 'ingredient_name')
+            = public.normalize_kasir_recipe_name(ingredient_name)
+      loop
+        selected_modifier_id := modifier_entry ->> 'id';
+        if selected_modifier_id = any(applied_modifier_ids) then
+          raise exception 'Pilih satu opsi takaran saja untuk bahan "%" pada menu "%".',
+            ingredient_name, recipe_row.name;
+        end if;
+        ingredient_amount := nullif(trim(modifier_entry ->> 'amount'), '')::numeric;
+        ingredient_unit := public.normalize_kasir_recipe_unit(modifier_entry ->> 'unit');
+        if ingredient_amount is null or ingredient_amount <= 0 or ingredient_unit = ''
+          or public.convert_kasir_recipe_quantity(
+            ingredient_amount,
+            ingredient_unit,
+            case
+              when jsonb_typeof(ingredient_entry) = 'array' then ingredient_entry ->> 2
+              else ingredient_entry ->> 'unit'
+            end
+          ) is null then
+          raise exception 'Takaran opsi pada bahan "%" di menu "%" tidak valid.',
+            ingredient_name, recipe_row.name;
+        end if;
+        applied_modifier_ids := array_append(applied_modifier_ids, selected_modifier_id);
+      end loop;
+    end if;
+
     if ingredient_name = '' or ingredient_amount is null or ingredient_amount <= 0
       or ingredient_unit = ''
       or ingredient_area not in ('waiter', 'barista', 'kitchen') then
@@ -2925,6 +3159,10 @@ begin
     result_area := ingredient_area;
     return next;
   end loop;
+  if p_depth = 0
+    and cardinality(applied_modifier_ids) <> modifier_selection_count then
+    raise exception 'Opsi takaran tidak lagi cocok dengan resep menu "%".', recipe_row.name;
+  end if;
 end;
 $$;
 
@@ -3197,12 +3435,27 @@ begin
       end
     ) as selection(value)
     where jsonb_typeof(selection.value) is distinct from 'object'
-      or coalesce(selection.value ->> 'choice_id', '') = ''
-      or length(selection.value ->> 'choice_id') > 200
-      or coalesce(selection.value ->> 'option_id', '') = ''
-      or length(selection.value ->> 'option_id') > 200
+      or (selection.value ? 'choice_id') = (selection.value ? 'modifier_id')
+      or (
+        selection.value ? 'choice_id'
+        and (
+          coalesce(selection.value ->> 'choice_id', '') = ''
+          or length(selection.value ->> 'choice_id') > 200
+          or coalesce(selection.value ->> 'option_id', '') = ''
+          or length(selection.value ->> 'option_id') > 200
+          or selection.value ? 'modifier_id'
+        )
+      )
+      or (
+        selection.value ? 'modifier_id'
+        and (
+          coalesce(selection.value ->> 'modifier_id', '') = ''
+          or length(selection.value ->> 'modifier_id') > 200
+          or selection.value ? 'option_id'
+        )
+      )
   ) then
-    raise exception 'Pilihan bahan pada detail pesanan tidak valid.';
+    raise exception 'Pilihan bahan atau modifier pada detail pesanan tidak valid.';
   end if;
 
   if exists (
@@ -3517,6 +3770,7 @@ declare
   order_item public.order_items%rowtype;
   item_request jsonb;
   item_id bigint;
+  item_reason text;
   refund_quantity integer;
   already_refunded integer;
   already_refunded_amount numeric(14, 2);
@@ -3524,6 +3778,14 @@ declare
   total_amount numeric(14, 2) := 0;
   refunded_ids bigint[] := array[]::bigint[];
   result_items jsonb := '[]'::jsonb;
+  consumption record;
+  refund_consumption_amount numeric;
+  movement_items jsonb;
+  movement_item jsonb;
+  current_out numeric;
+  current_recipe_out numeric;
+  item_index integer;
+  movement_item_found boolean;
 begin
   if actor_role not in ('Kasir', 'admin') then
     raise exception 'Hanya Kasir atau Admin yang dapat melakukan refund.';
@@ -3551,11 +3813,16 @@ begin
     from jsonb_array_elements(p_items) as request(value)
   loop
     if coalesce(item_request ->> 'item_id', '') !~ '^[1-9][0-9]*$'
-      or coalesce(item_request ->> 'quantity', '') !~ '^[1-9][0-9]*$' then
+      or coalesce(item_request ->> 'quantity', '') !~ '^[1-9][0-9]*$'
+      or jsonb_typeof(item_request -> 'reason') is distinct from 'string' then
       raise exception 'Pilihan item refund tidak valid.';
     end if;
     item_id := (item_request ->> 'item_id')::bigint;
+    item_reason := trim(coalesce(item_request ->> 'reason', ''));
     refund_quantity := (item_request ->> 'quantity')::integer;
+    if item_reason = '' or length(item_reason) > 500 then
+      raise exception 'Alasan refund wajib diisi dan maksimal 500 karakter.';
+    end if;
     if item_id = any(refunded_ids) then
       raise exception 'Item yang sama tidak boleh dipilih lebih dari sekali.';
     end if;
@@ -3576,6 +3843,115 @@ begin
     if refund_quantity > order_item.quantity - already_refunded then
       raise exception 'Jumlah refund melebihi sisa item yang dapat direfund.';
     end if;
+
+    for consumption in
+      select area, inventory_item_id, inventory_name,
+             sum(quantity) as quantity, min(unit) as unit, max(unit) as max_unit
+      from public.kasir_order_recipe_consumptions
+      where order_item_id = item_id
+      group by area, inventory_item_id, inventory_name
+      order by area, inventory_item_id
+    loop
+      if consumption.unit <> consumption.max_unit then
+        raise exception 'Satuan pemakaian bahan % tidak konsisten; refund dibatalkan.',
+          consumption.inventory_name;
+      end if;
+
+      refund_consumption_amount :=
+        round(
+          consumption.quantity * (already_refunded + refund_quantity)::numeric
+            / order_item.quantity,
+          6
+        )
+        - round(
+          consumption.quantity * already_refunded::numeric
+            / order_item.quantity,
+          6
+        );
+      if refund_consumption_amount <= 0 then
+        continue;
+      end if;
+
+      select items into movement_items
+      from public.inventory_daily_movements
+      where operational_date =
+        (order_row.created_at at time zone 'Asia/Jakarta')::date
+        and area = consumption.area
+      for update;
+      if not found or jsonb_typeof(movement_items) is distinct from 'array' then
+        raise exception 'Pergerakan inventory bahan % pada tanggal transaksi tidak ditemukan; refund dibatalkan.',
+          consumption.inventory_name;
+      end if;
+
+      movement_item_found := false;
+      for item_index in 0..jsonb_array_length(movement_items) - 1 loop
+        movement_item := movement_items -> item_index;
+        if public.normalize_kasir_recipe_name(movement_item ->> 'name')
+          = public.normalize_kasir_recipe_name(consumption.inventory_name) then
+          if coalesce(movement_item ->> 'out', '') ~
+            '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$' then
+            current_out := (movement_item ->> 'out')::numeric;
+          else
+            current_out := 0;
+          end if;
+          if coalesce(movement_item ->> 'kasir_recipe_out', '') ~
+            '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$' then
+            current_recipe_out := (movement_item ->> 'kasir_recipe_out')::numeric;
+          else
+            current_recipe_out := 0;
+          end if;
+
+          if current_out < refund_consumption_amount
+            or current_recipe_out < refund_consumption_amount
+            or public.normalize_kasir_recipe_unit(
+              movement_item ->> 'recipe_out_unit'
+            ) <> public.normalize_kasir_recipe_unit(consumption.unit) then
+            raise exception 'Out bahan % sudah berubah setelah checkout; inventory tidak diubah dan refund dibatalkan.',
+              consumption.inventory_name;
+          end if;
+
+          movement_item := jsonb_set(
+            movement_item,
+            '{out}',
+            to_jsonb(current_out - refund_consumption_amount),
+            true
+          );
+          current_recipe_out := current_recipe_out - refund_consumption_amount;
+          if current_recipe_out = 0 then
+            movement_item := movement_item - 'kasir_recipe_out' - 'recipe_out_unit';
+          else
+            movement_item := jsonb_set(
+              movement_item,
+              '{kasir_recipe_out}',
+              to_jsonb(current_recipe_out),
+              true
+            );
+          end if;
+          movement_items := jsonb_set(
+            movement_items,
+            array[item_index::text],
+            movement_item,
+            false
+          );
+          movement_item_found := true;
+          exit;
+        end if;
+      end loop;
+
+      if not movement_item_found then
+        raise exception 'Baris inventory untuk bahan % tidak ditemukan; refund dibatalkan.',
+          consumption.inventory_name;
+      end if;
+
+      perform set_config('kopinisihub.kasir_checkout', 'on', true);
+      update public.inventory_daily_movements
+      set items = movement_items,
+          updated_at = now()
+      where operational_date =
+        (order_row.created_at at time zone 'Asia/Jakarta')::date
+        and area = consumption.area;
+    end loop;
+
     select coalesce(sum(refund_row.amount), 0)
     into already_refunded_amount
     from public.order_item_refunds as refund_row
@@ -3597,15 +3973,16 @@ begin
       greatest(0, order_row.total - already_refunded_amount)
     );
     insert into public.order_item_refunds (
-      order_item_id, quantity, amount, refunded_by
+      order_item_id, quantity, amount, reason, refunded_by
     ) values (
-      item_id, refund_quantity, refund_line_amount, auth.uid()
+      item_id, refund_quantity, refund_line_amount, item_reason, auth.uid()
     );
     total_amount := total_amount + refund_line_amount;
     result_items := result_items || jsonb_build_array(jsonb_build_object(
       'item_id', item_id,
       'quantity', refund_quantity,
-      'amount', refund_line_amount
+      'amount', refund_line_amount,
+      'reason', item_reason
     ));
   end loop;
 

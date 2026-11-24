@@ -145,9 +145,9 @@ export function inventoryColumns(area, shift) {
       ["opening", "Stock Awal"],
       ["in", "In"],
       ["out", "Out"],
+      ["ending", "Stock Akhir"],
       ["spoiled", "Spoiled"],
       ["note", "Keterangan"],
-      ["ending", "Stock Akhir"],
       ["order", "Order"]
     ];
   } else if (area === "barista") {
@@ -166,15 +166,16 @@ export function inventoryColumns(area, shift) {
       ["opening", "Stock Awal"],
       ["in", "In"],
       ["out", "Out"],
-      ["spoiled", "Spoiled"],
       ["ending", "Stock Akhir"],
+      ["spoiled", "Spoiled"],
       ["note", "Keterangan"]
     ];
   }
 
   return columns.filter(([key]) =>
     !(shift === "Middle" && ["opening", "ending", "spoiled", "note"].includes(key)) &&
-    !(area === "barista" && shift !== "Closing" && ["spoiled", "note"].includes(key))
+    !(shift !== "Closing" && key === "spoiled") &&
+    !(area === "barista" && shift !== "Closing" && key === "note")
   ).map(([key, label]) => ({ key, label }));
 }
 
@@ -263,6 +264,65 @@ export function inventoryExportColumnDescriptors(area, areaLabel, layout) {
   return descriptors;
 }
 
+function inventoryMovementItems(day) {
+  return day?.items?.length
+    ? day.items
+    : day?.dailyItems || day?.closingItems || day?.openingItems || [];
+}
+
+function inventoryNumber(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  const parsed = Number(String(value ?? "").trim().replace(/\s/g, "").replace(",", "."));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function summarizeInventoryMovements(records, area) {
+  const totals = new Map();
+  const usesClosingVariance = ["barista", "waiter", "kitchen"].includes(area);
+  for (const day of Array.isArray(records) ? records : []) {
+    for (const item of inventoryMovementItems(day)) {
+      const name = String(item?.name || "").trim();
+      if (!name) continue;
+      const total = totals.get(name) || { name, in: 0, out: 0, spoiled: 0 };
+      total.in += inventoryNumber(item.in);
+      total.out += inventoryNumber(item.out);
+      const closingVariance = day.closingSubmittedAt
+        ? inventoryNumber(baristaClosingVariance(item))
+        : 0;
+      total.spoiled += usesClosingVariance
+        ? closingVariance
+        : inventoryNumber(item.spoiled);
+      totals.set(name, total);
+    }
+  }
+  return [...totals.values()]
+    .filter(item => item.in !== 0 || item.out !== 0 || item.spoiled !== 0)
+    .sort((left, right) =>
+      (Math.abs(right.in) + Math.abs(right.out) + Math.abs(right.spoiled)) -
+      (Math.abs(left.in) + Math.abs(left.out) + Math.abs(left.spoiled))
+    );
+}
+
+export function buildInventoryStockTrend(records, catalog) {
+  const days = Array.isArray(records) ? records : [];
+  return (Array.isArray(catalog) ? catalog : [])
+    .filter(item => typeof item?.name === "string" && item.name.trim())
+    .map(catalogItem => ({
+      name: catalogItem.name.trim(),
+      unit: String(catalogItem.unit || "").trim(),
+      values: days.map(day => {
+        const item = inventoryMovementItems(day).find(row =>
+          row?.name === catalogItem.name
+        );
+        if (item?.ending === "" || item?.ending === null || item?.ending === undefined) {
+          return null;
+        }
+        const value = Number(String(item.ending).trim().replace(/\s/g, "").replace(",", "."));
+        return Number.isFinite(value) ? value : null;
+      })
+    }));
+}
+
 export function createInventoryItems(catalog, existingItems = [], previousItems = []) {
   const existingByName = new Map(existingItems.map(item => [item.name, item]));
   const previousByName = new Map(previousItems.map(item => [item.name, item]));
@@ -288,8 +348,7 @@ export function calcStockEnding(item) {
     0,
     (Number(item.opening) || 0) +
     (Number(item.in) || 0) -
-    (Number(item.out) || 0) -
-    (Number(item.spoiled) || 0)
+    (Number(item.out) || 0)
   );
 }
 
@@ -322,18 +381,9 @@ export function applyInventoryEdit(item, field, value, { area, shift, isToken, f
     : value === "" ? "" : Number(value);
 
   if (field === "ending" && shift === "Closing") {
-    if (area === "barista") {
-      if (isToken) updateTokenMovementFromManualStock(item);
-      item.spoiled = baristaClosingVariance(item);
-    } else if (isToken) {
-      updateTokenMovementFromManualStock(item);
-    } else if (value !== "") {
-      const movement = Number(value) - (Number(item.opening) || 0) +
-        (Number(item.spoiled) || 0);
-      item.in = Math.max(0, movement);
-      item.out = Math.max(0, -movement);
-    }
-  } else if (area === "barista" && shift === "Closing" && ["in", "out"].includes(field)) {
+    if (isToken) updateTokenMovementFromManualStock(item);
+    item.spoiled = baristaClosingVariance(item);
+  } else if (shift === "Closing" && ["in", "out"].includes(field)) {
     item.spoiled = baristaClosingVariance(item);
   }
   return item;
