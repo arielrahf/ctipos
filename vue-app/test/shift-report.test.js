@@ -37,7 +37,8 @@ test("shift report groups payments and calculates per-product prices and refund 
       payment_method_title: "Tunai",
       product_name: "Ice Tiramisu Latte",
       quantity: 1,
-      amount: 5000
+      amount: 5000,
+      chargeRefunds: []
     }
   ]);
 
@@ -53,6 +54,7 @@ test("shift report groups payments and calculates per-product prices and refund 
       amount: 9000,
       refundedQuantity: 0,
       refundedAmount: 0,
+      refundCharges: [],
       unitPrice: 3000,
       netAmount: 9000,
       netQuantity: 3
@@ -63,6 +65,7 @@ test("shift report groups payments and calculates per-product prices and refund 
       amount: 11000,
       refundedQuantity: 0,
       refundedAmount: 0,
+      refundCharges: [],
       unitPrice: 11000,
       netAmount: 11000,
       netQuantity: 1
@@ -73,6 +76,7 @@ test("shift report groups payments and calculates per-product prices and refund 
       amount: 10000,
       refundedQuantity: 1,
       refundedAmount: 5000,
+      refundCharges: [],
       unitPrice: 5000,
       netAmount: 5000,
       netQuantity: 1
@@ -100,6 +104,7 @@ test("shift item prices average multiple sales and fall back to unit price", () 
     amount: 7000,
     refundedQuantity: 0,
     refundedAmount: 0,
+    refundCharges: [],
     unitPrice: 1750,
     netAmount: 7000,
     netQuantity: 4
@@ -142,6 +147,48 @@ test("shift tax totals use recorded charges and subtract refunded tax amounts", 
       amount: 1500
     }
   ]);
+});
+
+test("shift report groups refunded tax amounts by item without mixing them into its base price", () => {
+  const report = buildShiftReport([{
+    payment_method_title: "Tunai",
+    total: 28875,
+    subtotal: 25000,
+    order_items: [{
+      product_name: "Ice Americano",
+      quantity: 1,
+      price: 25000,
+      subtotal: 25000
+    }],
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", percentage: 10.5, amount: 2625 },
+      { charge_type: "additional_fee", charge_title: "Tax Service", percentage: 5, amount: 1250 }
+    ]
+  }], [], [{
+    payment_method_title: "Tunai",
+    product_name: "Ice Americano",
+    quantity: 1,
+    amount: 28875,
+    chargeRefunds: [
+      { title: "PPN", percentage: 10.5, amount: 2625 },
+      { title: "Tax Service", percentage: 5, amount: 1250 }
+    ]
+  }]);
+
+  assert.deepEqual(report.itemSales, [{
+    name: "Ice Americano",
+    quantity: 1,
+    amount: 25000,
+    refundedQuantity: 1,
+    refundedAmount: 28875,
+    refundCharges: [
+      { title: "PPN", percentage: 10.5, amount: 2625 },
+      { title: "Tax Service", percentage: 5, amount: 1250 }
+    ],
+    unitPrice: 25000,
+    netAmount: -3875,
+    netQuantity: 0
+  }]);
 });
 
 test("shift cash variance compares actual cash to opening cash plus cash sales", () => {

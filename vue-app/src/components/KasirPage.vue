@@ -262,8 +262,12 @@ const SHIFT_RECEIPT_PREVIEW_SAMPLE = {
         unitPrice: 18000,
         amount: 18000,
         refundedQuantity: 1,
-        refundedAmount: 18000,
-        netAmount: 0
+        refundedAmount: 20700,
+        refundCharges: [
+          { title: "PPN", percentage: 10, amount: 1800 },
+          { title: "Tax Service", percentage: 5, amount: 900 }
+        ],
+        netAmount: -2700
       },
       {
         name: "Banana Coffee Frappe",

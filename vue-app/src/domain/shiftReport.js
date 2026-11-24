@@ -42,7 +42,8 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
         quantity: 0,
         amount: 0,
         refundedQuantity: 0,
-        refundedAmount: 0
+        refundedAmount: 0,
+        refundCharges: []
       });
     }
     return itemTotals.get(name);
@@ -88,6 +89,23 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
     const totals = ensureItem(name);
     totals.refundedQuantity += quantity;
     totals.refundedAmount += amount;
+    for (const charge of refund.chargeRefunds || []) {
+      const title = String(charge.title || "").trim() || "Pajak";
+      const percentage = Number(charge.percentage);
+      const existingCharge = totals.refundCharges.find(item =>
+        normalizedTitle(item.title) === normalizedTitle(title) &&
+        (Number.isFinite(percentage) ? Number(item.percentage) === percentage : item.percentage === null)
+      );
+      if (existingCharge) {
+        existingCharge.amount += Math.max(0, Number(charge.amount) || 0);
+      } else {
+        totals.refundCharges.push({
+          title,
+          percentage: Number.isFinite(percentage) ? percentage : null,
+          amount: Math.max(0, Number(charge.amount) || 0)
+        });
+      }
+    }
   }
 
   const paymentSummary = [...paymentTotals.values()].map(payment => ({

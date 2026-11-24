@@ -661,12 +661,19 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
       }
       if (item.refundedQuantity || item.refundedAmount) {
         builder.lines(wrapThermalText(
-          `Refund ${Number(item.refundedQuantity) || 0} item ${formatPreviewCurrency(item.refundedAmount)}`,
+          `Refund ${Number(item.refundedQuantity) || 0} item`,
           columns
         ));
-        if (item.netAmount !== undefined) {
-          builder.lines(wrapThermalText(`Bersih ${formatPreviewCurrency(item.netAmount)}`, columns));
+        for (const charge of item.refundCharges || []) {
+          builder.lines(wrapThermalText(
+            `${charge.title}: ${formatPreviewCurrency(charge.amount)}`,
+            columns
+          ));
         }
+        builder.lines(wrapThermalText(
+          `Total Refund: ${formatPreviewCurrency(item.refundedAmount)}`,
+          columns
+        ), { bold: true });
       }
       builder.line();
     }

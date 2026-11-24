@@ -322,13 +322,17 @@ test("shift receipt separates sold items, adds spacing, and omits the total for 
       paymentTotals: [],
       itemSales: [
         {
-          name: "Americano",
-          quantity: 2,
-          unitPrice: 23000,
-          amount: 46000,
+          name: "Ice Americano",
+          quantity: 1,
+          unitPrice: 25000,
+          amount: 25000,
           refundedQuantity: 1,
-          refundedAmount: 26565,
-          netAmount: 19435
+          refundedAmount: 28875,
+          refundCharges: [
+            { title: "PPN", percentage: 10.5, amount: 2625 },
+            { title: "Tax Service", percentage: 5, amount: 1250 }
+          ],
+          netAmount: -3875
         },
         {
           name: "Banana Coffee Frappe",
@@ -343,12 +347,17 @@ test("shift receipt separates sold items, adds spacing, and omits the total for 
       chargeTotals: []
     }
   }));
-  const americanoIndex = text.indexOf("Americano x 2");
+  const americanoIndex = text.indexOf("Ice Americano x 1");
   const bananaIndex = text.indexOf("Banana Coffee Frappe x 1");
 
   assert.ok(americanoIndex >= 0);
   assert.ok(bananaIndex > americanoIndex);
-  assert.match(text, /Americano x 2\nRp 23\.000 \/ item\nTotal Rp 46\.000\nRefund 1 item Rp 26\.565\nBersih Rp 19\.435\n\nBanana Coffee Frappe x 1\nRp 35\.000 \/ item/);
+  assert.match(text, /Ice Americano x 1\nRp 25\.000 \/ item\nRefund 1 item\nPPN: Rp 2\.625\nTax Service: Rp 1\.250\nTotal Refund: Rp 28\.875\n\nBanana Coffee Frappe x 1\nRp 35\.000 \/ item/);
+  const itemSection = text.slice(
+    text.indexOf("ITEM TERJUAL PER PRODUK"),
+    text.indexOf("RINCIAN PAJAK")
+  );
+  assert.doesNotMatch(itemSection, /Bersih/);
   assert.doesNotMatch(text, /Banana Coffee Frappe x 1\nRp 35\.000 \/ item\nTotal/);
 });
 

@@ -58,8 +58,11 @@ const props = defineProps({
         <small>{{ item.unitPrice === null || item.unitPrice === undefined ? "—" : props.formatRupiah(item.unitPrice) }} / item</small>
         <small v-if="item.quantity > 1 && item.amount !== undefined">Total {{ props.formatRupiah(item.amount) }}</small>
         <template v-if="item.refundedQuantity || item.refundedAmount">
-          <small>Refund {{ Number(item.refundedQuantity) || 0 }} item {{ props.formatRupiah(item.refundedAmount) }}</small>
-          <small v-if="item.netAmount !== undefined">Bersih {{ props.formatRupiah(item.netAmount) }}</small>
+          <small>Refund {{ Number(item.refundedQuantity) || 0 }} item</small>
+          <small v-for="charge in item.refundCharges || []" :key="`${charge.title}-${charge.percentage}`">
+            {{ charge.title }}: {{ props.formatRupiah(charge.amount) }}
+          </small>
+          <small><strong>Total Refund: {{ props.formatRupiah(item.refundedAmount) }}</strong></small>
         </template>
       </div>
     </section>
