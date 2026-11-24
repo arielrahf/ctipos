@@ -500,19 +500,25 @@ public class BluetoothPrinterPlugin extends Plugin {
                 if (!adapter.isEnabled()) throw new IOException("Aktifkan Bluetooth terlebih dahulu.");
 
                 BluetoothDevice device = adapter.getRemoteDevice(address);
-                socket = connectToPrinter(device);
-                OutputStream output = socket.getOutputStream();
                 byte[] initialize = new byte[] { 0x1B, 0x40 };
                 byte[] feedPaper = new byte[] { 0x1B, 0x64, 0x03 };
                 for (int copy = 0; copy < copies; copy++) {
+                    if (copy > 0 && copyDelaySeconds > 0) {
+                        if (socket != null) {
+                            socket.close();
+                            socket = null;
+                        }
+                        Thread.sleep(copyDelaySeconds * 1000L);
+                    }
+                    if (socket == null) {
+                        socket = connectToPrinter(device);
+                    }
+                    OutputStream output = socket.getOutputStream();
                     output.write(initialize);
                     writeReceiptInChunks(output, receipt);
                     output.write('\n');
                     output.write(feedPaper);
                     output.flush();
-                    if (copy < copies - 1 && copyDelaySeconds > 0) {
-                        Thread.sleep(copyDelaySeconds * 1000L);
-                    }
                 }
                 call.resolve();
             } catch (InterruptedException error) {

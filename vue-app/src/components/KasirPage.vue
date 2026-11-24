@@ -26,6 +26,15 @@ import {
   normalizeRecipeModifiers
 } from "../domain/recipes.js";
 import {
+  DEFAULT_PRINTER_COPY_DELAY_SECONDS,
+  MAX_PRINTER_COPY_DELAY_SECONDS,
+  PRINTER_COPY_DELAY_TYPES,
+  createDefaultPrinterCopyDelays,
+  getPrinterCopyDelaySeconds,
+  isValidPrinterCopyDelays,
+  normalizePrinterCopyDelays
+} from "../domain/printerCopyDelay.js";
+import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
   formatCustomerReceiptEscPos,
@@ -55,8 +64,6 @@ const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
 const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
 const KASIR_SHIFTS_KEY = "kopinisihub.kasir.shifts.v1";
-const DEFAULT_PRINTER_COPY_DELAY_SECONDS = 2;
-const MAX_PRINTER_COPY_DELAY_SECONDS = 60;
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
 
@@ -144,6 +151,7 @@ const printerConfigDraft = ref({
   paperWidth: 58,
   copies: 1,
   printTo: "customer",
+  copyDelays: createDefaultPrinterCopyDelays(),
   copyDelayEnabled: false,
   copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
   shiftPrintEnabled: false,
@@ -1010,6 +1018,9 @@ function normalizePrinterConfigurations(settings) {
     const printTo = ["customer", "crew"].includes(saved.printTo)
       ? saved.printTo
       : legacyType;
+    const copyDelays = normalizePrinterCopyDelays(saved);
+    const selectedCopyDelay = copyDelays[printTo] ||
+      { enabled: false, seconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS };
     return [address, {
       alias: typeof saved.alias === "string"
         ? saved.alias.trim().slice(0, 40)
@@ -1017,12 +1028,9 @@ function normalizePrinterConfigurations(settings) {
       paperWidth: [58, 75, 80].includes(paperWidth) ? paperWidth : 58,
       copies: Number.isInteger(copies) && copies >= 1 && copies <= 5 ? copies : 1,
       printTo,
-      copyDelayEnabled: saved.copyDelayEnabled === true,
-      copyDelaySeconds: Number.isInteger(Number(saved.copyDelaySeconds)) &&
-        Number(saved.copyDelaySeconds) >= 1 &&
-        Number(saved.copyDelaySeconds) <= MAX_PRINTER_COPY_DELAY_SECONDS
-        ? Number(saved.copyDelaySeconds)
-        : DEFAULT_PRINTER_COPY_DELAY_SECONDS,
+      copyDelays,
+      copyDelayEnabled: selectedCopyDelay.enabled,
+      copyDelaySeconds: selectedCopyDelay.seconds,
       shiftPrintEnabled: saved.shiftPrintEnabled === true,
       shiftPrintCopies: Number.isInteger(Number(saved.shiftPrintCopies)) &&
         Number(saved.shiftPrintCopies) >= 1 &&
@@ -1056,6 +1064,7 @@ function getPrinterConfiguration(address) {
     paperWidth: 58,
     copies: 1,
     printTo,
+    copyDelays: createDefaultPrinterCopyDelays(),
     copyDelayEnabled: false,
     copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
     shiftPrintEnabled: false,
@@ -1097,7 +1106,7 @@ function savePrinterConfiguration() {
   const paperWidth = Number(printerConfigDraft.value.paperWidth);
   const copies = Number(printerConfigDraft.value.copies);
   const printTo = printerConfigDraft.value.printTo;
-  const copyDelaySeconds = Number(printerConfigDraft.value.copyDelaySeconds);
+  const copyDelays = printerConfigDraft.value.copyDelays;
   const shiftPrintCopies = Number(printerConfigDraft.value.shiftPrintCopies);
   const shiftPrintPaperWidth = Number(printerConfigDraft.value.shiftPrintPaperWidth);
   const refundPrintCopies = Number(printerConfigDraft.value.refundPrintCopies);
@@ -1107,9 +1116,7 @@ function savePrinterConfiguration() {
     !Number.isInteger(copies) ||
     copies < 1 ||
     copies > 5 ||
-    !Number.isInteger(copyDelaySeconds) ||
-    copyDelaySeconds < 1 ||
-    copyDelaySeconds > MAX_PRINTER_COPY_DELAY_SECONDS ||
+    !isValidPrinterCopyDelays(copyDelays) ||
     !Number.isInteger(shiftPrintCopies) ||
     shiftPrintCopies < 1 ||
     shiftPrintCopies > 5 ||
@@ -1159,8 +1166,9 @@ function savePrinterConfiguration() {
       paperWidth,
       copies,
       printTo,
-      copyDelayEnabled: printerConfigDraft.value.copyDelayEnabled === true,
-      copyDelaySeconds,
+      copyDelays,
+      copyDelayEnabled: copyDelays[printTo].enabled,
+      copyDelaySeconds: copyDelays[printTo].seconds,
       shiftPrintEnabled,
       shiftPrintCopies,
       shiftPrintPaperWidth,
@@ -1179,24 +1187,32 @@ function savePrinterConfiguration() {
   }
 }
 
-function savePrinterCopyDelaySettings(patch) {
+function savePrinterCopyDelaySettings(type, patch) {
   if (!selectedPrinter.value) return;
+  if (!PRINTER_COPY_DELAY_TYPES.some(delayType => delayType.key === type)) return;
   const address = selectedPrinter.value.address;
+  const currentConfig = getPrinterConfiguration(address);
+  const copyDelays = {
+    ...currentConfig.copyDelays,
+    [type]: {
+      ...currentConfig.copyDelays[type],
+      ...patch
+    }
+  };
+  const selectedCopyDelay = copyDelays[currentConfig.printTo] ||
+    { enabled: false, seconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS };
   const nextConfig = {
-    ...getPrinterConfiguration(address),
-    ...patch
+    ...currentConfig,
+    copyDelays,
+    copyDelayEnabled: selectedCopyDelay.enabled,
+    copyDelaySeconds: selectedCopyDelay.seconds
   };
   if (
-    typeof nextConfig.copyDelayEnabled !== "boolean" ||
-    !Number.isInteger(nextConfig.copyDelaySeconds) ||
-    nextConfig.copyDelaySeconds < 1 ||
-    nextConfig.copyDelaySeconds > MAX_PRINTER_COPY_DELAY_SECONDS
+    !isValidPrinterCopyDelays(nextConfig.copyDelays)
   ) {
-    const savedConfig = getPrinterConfiguration(address);
     printerConfigDraft.value = {
       ...printerConfigDraft.value,
-      copyDelayEnabled: savedConfig.copyDelayEnabled,
-      copyDelaySeconds: savedConfig.copyDelaySeconds
+      copyDelays: currentConfig.copyDelays
     };
     errorMessage.value = `Jeda antar cetakan harus berupa bilangan bulat 1–${MAX_PRINTER_COPY_DELAY_SECONDS} detik.`;
     return;
@@ -1208,7 +1224,7 @@ function savePrinterCopyDelaySettings(patch) {
   const nextSettings = { ...deviceSettings.value, printerConfigs };
   if (saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan delay cetakan")) {
     deviceSettings.value = nextSettings;
-    printerConfigDraft.value = { ...printerConfigDraft.value, ...patch };
+    printerConfigDraft.value = { ...printerConfigDraft.value, copyDelays };
     statusMessage.value = `Pengaturan delay ${printerDisplayName(selectedPrinter.value)} disimpan.`;
   }
 }
@@ -1328,7 +1344,7 @@ async function printToBluetooth(type, order) {
         address,
         receipt,
         config.copies,
-        config.copyDelayEnabled ? config.copyDelaySeconds : 0
+        getPrinterCopyDelaySeconds(config, type)
       );
     }
     statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke ${printers.length} printer.`;
@@ -1365,7 +1381,7 @@ async function printShiftReceipt(shift) {
         address,
         receipt,
         config.shiftPrintCopies,
-        config.copyDelayEnabled ? config.copyDelaySeconds : 0
+        getPrinterCopyDelaySeconds(config, "shift")
       );
       printedCount += 1;
     }
@@ -1409,7 +1425,7 @@ async function printRefundOrder(order) {
       address,
       receipt,
       config.refundPrintCopies,
-      config.copyDelayEnabled ? config.copyDelaySeconds : 0
+      getPrinterCopyDelaySeconds(config, "refund")
     );
     statusMessage.value = `Nota refund berhasil dikirim ke ${printerDisplayName({ address, name: address })}.`;
     return true;
@@ -3593,48 +3609,63 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </div>
             </div>
             <section class="kasir-printer-delay-section">
-              <div class="kasir-shift-print-heading">
+              <div class="kasir-shift-preview-heading">
                 <div>
-                  <h4>Delay cetakan</h4>
-                  <p>Jeda antar salinan pada printer ini, misalnya untuk nota Customer.</p>
-                </div>
-                <div class="kasir-shift-print-toggles">
-                  <button
-                    type="button"
-                    :class="{ active: printerConfigDraft.copyDelayEnabled }"
-                    :aria-pressed="printerConfigDraft.copyDelayEnabled"
-                    :disabled="printerConfigDraft.copyDelayEnabled"
-                    @click="savePrinterCopyDelaySettings({ copyDelayEnabled: true })"
-                  >
-                    Enable
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: !printerConfigDraft.copyDelayEnabled }"
-                    :aria-pressed="!printerConfigDraft.copyDelayEnabled"
-                    :disabled="!printerConfigDraft.copyDelayEnabled"
-                    @click="savePrinterCopyDelaySettings({ copyDelayEnabled: false })"
-                  >
-                    Disable
-                  </button>
+                  <h4>Delay antar salinan per jenis struk</h4>
+                  <p>Aktifkan dan atur jeda secara terpisah untuk masing-masing jenis nota.</p>
                 </div>
               </div>
-              <div v-if="printerConfigDraft.copyDelayEnabled" class="kasir-shift-preview-section">
-                <div class="kasir-shift-print-fields">
-                  <label>Jeda antar cetakan (detik)
-                    <input
-                      v-model.number="printerConfigDraft.copyDelaySeconds"
-                      type="number"
-                      min="1"
-                      :max="MAX_PRINTER_COPY_DELAY_SECONDS"
-                      step="1"
-                      @change="savePrinterCopyDelaySettings({ copyDelaySeconds: Number($event.target.value) })"
-                    />
-                  </label>
+              <div
+                v-for="delayType in PRINTER_COPY_DELAY_TYPES"
+                :key="delayType.key"
+                class="kasir-printer-delay-type"
+              >
+                <div class="kasir-shift-print-heading">
+                  <div>
+                    <h4>{{ delayType.label }}</h4>
+                    <p>Jeda hanya berlaku di antara salinan struk ini.</p>
+                  </div>
+                  <div class="kasir-shift-print-toggles">
+                    <button
+                      type="button"
+                      :class="{ active: printerConfigDraft.copyDelays[delayType.key].enabled }"
+                      :aria-pressed="printerConfigDraft.copyDelays[delayType.key].enabled"
+                      :disabled="printerConfigDraft.copyDelays[delayType.key].enabled"
+                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: true })"
+                    >
+                      Enable
+                    </button>
+                    <button
+                      type="button"
+                      :class="{ active: !printerConfigDraft.copyDelays[delayType.key].enabled }"
+                      :aria-pressed="!printerConfigDraft.copyDelays[delayType.key].enabled"
+                      :disabled="!printerConfigDraft.copyDelays[delayType.key].enabled"
+                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: false })"
+                    >
+                      Disable
+                    </button>
+                  </div>
                 </div>
-                <p class="kasir-printer-delay-note">
-                  Jeda diterapkan hanya di antara salinan (maksimal {{ MAX_PRINTER_COPY_DELAY_SECONDS }} detik).
-                </p>
+                <div
+                  v-if="printerConfigDraft.copyDelays[delayType.key].enabled"
+                  class="kasir-shift-preview-section"
+                >
+                  <div class="kasir-shift-print-fields">
+                    <label>Jeda antar cetakan (detik)
+                      <input
+                        :value="printerConfigDraft.copyDelays[delayType.key].seconds"
+                        type="number"
+                        min="1"
+                        :max="MAX_PRINTER_COPY_DELAY_SECONDS"
+                        step="1"
+                        @change="savePrinterCopyDelaySettings(delayType.key, { seconds: Number($event.target.value) })"
+                      />
+                    </label>
+                  </div>
+                  <p class="kasir-printer-delay-note">
+                    Jeda diterapkan hanya di antara salinan (maksimal {{ MAX_PRINTER_COPY_DELAY_SECONDS }} detik).
+                  </p>
+                </div>
               </div>
             </section>
             <section class="kasir-printer-shift-section">
@@ -4320,6 +4351,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-shift-print-content { display: grid; max-height: min(72vh, 760px); gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 8px 0; }
 .kasir-shift-print-fields label { width: min(100%, 220px); }
 .kasir-shift-print-fields select, .kasir-shift-print-fields input { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
+.kasir-printer-delay-type { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--kasir-border); }
 .kasir-shift-preview-section { display: grid; width: 100%; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
 .kasir-shift-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .kasir-shift-preview-heading h4, .kasir-shift-preview-heading p { margin: 0; }
