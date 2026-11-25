@@ -1,21 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LOGIN_SESSION_DURATION_MS, getLoginSessionTimeRemaining } from "../src/domain/loginSession.js";
+import {
+  LOGIN_IDLE_DURATION_MS,
+  LOGIN_SESSION_WARNING_MS,
+  getLoginSessionTimeRemaining
+} from "../src/domain/loginSession.js";
 
 test("Kasir sessions have no application expiry", () => {
   assert.equal(getLoginSessionTimeRemaining("Kasir", 1, 10_000), null);
 });
 
-test("other roles expire two hours after login, including across reloads", () => {
-  const startedAt = 1_000_000;
+test("other roles expire after eight hours without activity, including across reloads", () => {
+  const lastActivityAt = 1_000_000;
 
-  assert.equal(getLoginSessionTimeRemaining("admin", startedAt, startedAt), LOGIN_SESSION_DURATION_MS);
   assert.equal(
-    getLoginSessionTimeRemaining("waiter", startedAt, startedAt + 90 * 60 * 1000),
-    30 * 60 * 1000
+    getLoginSessionTimeRemaining("admin", lastActivityAt, lastActivityAt),
+    LOGIN_IDLE_DURATION_MS
   );
   assert.equal(
-    getLoginSessionTimeRemaining("barista", startedAt, startedAt + LOGIN_SESSION_DURATION_MS),
+    getLoginSessionTimeRemaining("waiter", lastActivityAt, lastActivityAt + 90 * 60 * 1000),
+    LOGIN_IDLE_DURATION_MS - 90 * 60 * 1000
+  );
+  assert.equal(
+    getLoginSessionTimeRemaining("barista", lastActivityAt, lastActivityAt + LOGIN_IDLE_DURATION_MS),
     0
+  );
+});
+
+test("session warning begins five minutes before inactivity expiry", () => {
+  const lastActivityAt = 1_000_000;
+  const warningStartsAt = lastActivityAt + LOGIN_IDLE_DURATION_MS - LOGIN_SESSION_WARNING_MS;
+
+  assert.equal(
+    getLoginSessionTimeRemaining("kitchen", lastActivityAt, warningStartsAt),
+    LOGIN_SESSION_WARNING_MS
   );
 });

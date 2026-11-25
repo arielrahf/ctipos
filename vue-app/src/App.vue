@@ -4,7 +4,10 @@ import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import { getAttendanceCompletion } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
-import { getLoginSessionTimeRemaining } from "./domain/loginSession.js";
+import {
+  getLoginSessionTimeRemaining,
+  LOGIN_SESSION_WARNING_MS
+} from "./domain/loginSession.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
 import { showToast, watchForToast } from "./domain/toast.js";
 import { setCashierLandscapeLock } from "./screenOrientation.js";
@@ -127,8 +130,15 @@ let realtimeGeneration = 0;
 let realtimeEverConnected = false;
 let dashboardSalesRefreshTimer;
 let loginExpiryTimer;
+let loginWarningTimer;
+let lastLoginActivityAt = 0;
+let lastLoginActivityPersistedAt = 0;
+let lastPointerMoveAt = 0;
 
+const LOGIN_LAST_ACTIVITY_KEY = "kopinisihub.loginLastActivityAt.v1";
 const LOGIN_STARTED_AT_KEY = "kopinisihub.loginStartedAt";
+const LOGIN_ACTIVITY_PERSIST_INTERVAL_MS = 15_000;
+const sessionWarningVisible = ref(false);
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
 watch(role, (nextRole, previousRole) => {
@@ -548,27 +558,38 @@ async function loadActivePage() {
   }
 }
 
-function clearLoginExpiry() {
+function clearLoginExpiryTimers() {
   if (loginExpiryTimer) {
     window.clearTimeout(loginExpiryTimer);
     loginExpiryTimer = undefined;
   }
+  if (loginWarningTimer) {
+    window.clearTimeout(loginWarningTimer);
+    loginWarningTimer = undefined;
+  }
+}
+
+function clearLoginExpiry() {
+  clearLoginExpiryTimers();
+  sessionWarningVisible.value = false;
+  lastLoginActivityAt = 0;
+  lastLoginActivityPersistedAt = 0;
+  lastPointerMoveAt = 0;
+  localStorage.removeItem(LOGIN_LAST_ACTIVITY_KEY);
   localStorage.removeItem(LOGIN_STARTED_AT_KEY);
 }
 
 async function expireLoginSession(userId) {
   if (user.value?.id !== userId) return;
-  if (loginExpiryTimer) {
-    window.clearTimeout(loginExpiryTimer);
-    loginExpiryTimer = undefined;
-  }
+  clearLoginExpiryTimers();
+  sessionWarningVisible.value = false;
 
   try {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
     clearLoginExpiry();
     user.value = null;
-    loginError.value = "Sesi login berakhir setelah 2 jam. Silakan masuk kembali.";
+    loginError.value = "Sesi login berakhir setelah 8 jam tanpa aktivitas. Silakan masuk kembali.";
   } catch (error) {
     console.error("Logout otomatis sesi gagal:", error);
     pageError.value = `Sesi login berakhir, tetapi logout otomatis gagal: ${error.message}`;
@@ -578,35 +599,107 @@ async function expireLoginSession(userId) {
   }
 }
 
-async function configureLoginExpiry(nextUser, freshLogin = false) {
-  if (loginExpiryTimer) {
-    window.clearTimeout(loginExpiryTimer);
-    loginExpiryTimer = undefined;
+function scheduleLoginExpiry(userId, lastActivityAt) {
+  clearLoginExpiryTimers();
+  sessionWarningVisible.value = false;
+  const remaining = getLoginSessionTimeRemaining(role.value, lastActivityAt);
+  if (remaining === null) return;
+  if (remaining <= 0) {
+    void expireLoginSession(userId);
+    return;
   }
+
+  loginWarningTimer = window.setTimeout(() => {
+    if (user.value?.id === userId && lastLoginActivityAt === lastActivityAt) {
+      sessionWarningVisible.value = true;
+    }
+  }, Math.max(remaining - LOGIN_SESSION_WARNING_MS, 0));
+  loginExpiryTimer = window.setTimeout(() => {
+    void expireLoginSession(userId);
+  }, remaining);
+}
+
+function recordLoginActivity(forcePersist = false) {
+  const currentUser = user.value;
+  if (!currentUser || role.value === "Kasir") return;
+
+  const now = Date.now();
+  const persistedActivityAt = Number(localStorage.getItem(LOGIN_LAST_ACTIVITY_KEY));
+  const lastKnownActivityAt = Number.isFinite(persistedActivityAt) && persistedActivityAt > 0
+    ? Math.max(lastLoginActivityAt, persistedActivityAt)
+    : lastLoginActivityAt;
+  if (getLoginSessionTimeRemaining(role.value, lastKnownActivityAt, now) <= 0) {
+    void expireLoginSession(currentUser.id);
+    return;
+  }
+  if (!forcePersist && now - lastLoginActivityAt < 1000) return;
+
+  lastLoginActivityAt = now;
+  sessionWarningVisible.value = false;
+  if (forcePersist || now - lastLoginActivityPersistedAt >= LOGIN_ACTIVITY_PERSIST_INTERVAL_MS) {
+    localStorage.setItem(LOGIN_LAST_ACTIVITY_KEY, String(now));
+    lastLoginActivityPersistedAt = now;
+  }
+  scheduleLoginExpiry(currentUser.id, now);
+}
+
+function onLoginActivity(event) {
+  if (
+    sessionWarningVisible.value &&
+    event.target instanceof Element &&
+    event.target.closest(".login-session-warning-overlay")
+  ) return;
+  const now = Date.now();
+  if (event.type === "mousemove") {
+    if (now - lastPointerMoveAt < 15_000) return;
+    lastPointerMoveAt = now;
+  }
+  recordLoginActivity();
+}
+
+function onLoginActivityStorage(event) {
+  if (event.key !== LOGIN_LAST_ACTIVITY_KEY || !user.value || role.value === "Kasir") return;
+  const activityAt = Number(event.newValue);
+  if (!Number.isFinite(activityAt) || activityAt <= lastLoginActivityAt) return;
+  lastLoginActivityAt = activityAt;
+  lastLoginActivityPersistedAt = activityAt;
+  scheduleLoginExpiry(user.value.id, activityAt);
+}
+
+function onLoginVisibilityChange() {
+  if (document.visibilityState === "visible") recordLoginActivity();
+}
+
+async function configureLoginExpiry(nextUser, freshLogin = false) {
+  clearLoginExpiryTimers();
+  sessionWarningVisible.value = false;
 
   const nextRole = nextUser.app_metadata?.role;
   if (nextRole === "Kasir") {
+    localStorage.removeItem(LOGIN_LAST_ACTIVITY_KEY);
     localStorage.removeItem(LOGIN_STARTED_AT_KEY);
+    lastLoginActivityAt = 0;
+    lastLoginActivityPersistedAt = 0;
     return true;
   }
 
   const now = Date.now();
-  const savedStart = freshLogin ? NaN : Number(localStorage.getItem(LOGIN_STARTED_AT_KEY));
-  const startedAt = Number.isFinite(savedStart) && savedStart > 0 && savedStart <= now
-    ? savedStart
+  const savedActivity = freshLogin ? NaN : Number(localStorage.getItem(LOGIN_LAST_ACTIVITY_KEY));
+  const activityAt = Number.isFinite(savedActivity) && savedActivity > 0 && savedActivity <= now
+    ? savedActivity
     : now;
-  localStorage.setItem(LOGIN_STARTED_AT_KEY, String(startedAt));
+  localStorage.setItem(LOGIN_LAST_ACTIVITY_KEY, String(activityAt));
+  localStorage.removeItem(LOGIN_STARTED_AT_KEY);
+  lastLoginActivityAt = activityAt;
+  lastLoginActivityPersistedAt = activityAt;
 
-  const remaining = getLoginSessionTimeRemaining(nextRole, startedAt, now);
-  if (remaining === null) return true;
+  const remaining = getLoginSessionTimeRemaining(nextRole, activityAt, now);
   if (remaining <= 0) {
     await expireLoginSession(nextUser.id);
     return false;
   }
 
-  loginExpiryTimer = window.setTimeout(() => {
-    void expireLoginSession(nextUser.id);
-  }, remaining);
+  scheduleLoginExpiry(nextUser.id, activityAt);
   return true;
 }
 
@@ -816,6 +909,9 @@ function refreshAfterRealtimeReconnect() {
     tables.push("payment_methods");
     tables.push("order_item_refunds");
   }
+  if (role.value === "Kasir") {
+    tables.push("kasir_shifts");
+  }
   if (role.value === "admin") {
     tables.push("orders");
   }
@@ -939,6 +1035,16 @@ function startRealtime() {
       table: "payment_methods"
     }, () => {
       dispatchRealtimeDataUpdated("payment_methods");
+    });
+  }
+
+  if (role.value === "Kasir") {
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "kasir_shifts"
+    }, () => {
+      dispatchRealtimeDataUpdated("kasir_shifts");
     });
   }
 
@@ -1170,6 +1276,11 @@ async function saveCatalog() {
 onMounted(async () => {
   window.addEventListener("resize", updateOpenNavigationDropdowns);
   window.addEventListener("scroll", updateOpenNavigationDropdowns, true);
+  for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
+    window.addEventListener(eventName, onLoginActivity, { passive: true });
+  }
+  window.addEventListener("storage", onLoginActivityStorage);
+  document.addEventListener("visibilitychange", onLoginVisibilityChange);
   await restoreSession();
   if (!supabase) return;
 
@@ -1191,19 +1302,42 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("resize", updateOpenNavigationDropdowns);
   window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
+  for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
+    window.removeEventListener(eventName, onLoginActivity);
+  }
+  window.removeEventListener("storage", onLoginActivityStorage);
+  document.removeEventListener("visibilitychange", onLoginVisibilityChange);
   authSubscription?.unsubscribe();
   stopRealtime();
   void setCashierLandscapeLock(false).catch(error => {
     console.error("Gagal memulihkan orientasi layar:", error);
   });
   if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
-  if (loginExpiryTimer) window.clearTimeout(loginExpiryTimer);
+  clearLoginExpiryTimers();
 });
 </script>
 
 <template>
   <ToastHost />
   <ConfirmationHost />
+  <div v-if="sessionWarningVisible && user" class="login-session-warning-overlay">
+    <section
+      class="login-session-warning"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="login-session-warning-title"
+      aria-describedby="login-session-warning-message"
+    >
+      <h2 id="login-session-warning-title">Sesi akan berakhir</h2>
+      <p id="login-session-warning-message">
+        Kamu tidak aktif hampir 8 jam. Sesi akan otomatis keluar dalam 5 menit.
+      </p>
+      <div class="login-session-warning-actions">
+        <button type="button" class="secondary-button" @click="logout">Keluar sekarang</button>
+        <button type="button" class="primary-button" @click="recordLoginActivity(true)">Tetap masuk</button>
+      </div>
+    </section>
+  </div>
 
   <main v-if="!user" class="login-page">
     <section class="login-card">
@@ -1729,3 +1863,54 @@ onUnmounted(() => {
     <footer class="app-footer">Versi Vue · tahap verifikasi sebelum cutover.</footer>
   </div>
 </template>
+
+<style scoped>
+.login-session-warning-overlay {
+  position: fixed;
+  z-index: 3200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgb(15 30 27 / 48%);
+}
+
+.login-session-warning {
+  display: grid;
+  width: min(100%, 440px);
+  gap: 16px;
+  padding: 22px;
+  border: 1px solid #e3e9e7;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 24%);
+}
+
+.login-session-warning h2,
+.login-session-warning p {
+  margin: 0;
+}
+
+.login-session-warning h2 {
+  color: #172a33;
+  font-size: 18px;
+}
+
+.login-session-warning p {
+  color: #617079;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.login-session-warning-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+}
+
+@media (max-width: 480px) {
+  .login-session-warning-actions {
+    flex-direction: column-reverse;
+  }
+}
+</style>

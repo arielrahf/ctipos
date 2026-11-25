@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { getBookkeepingDateRange } from "../domain/bookkeeping.js";
 import { watchForToast } from "../domain/toast.js";
 import {
   baristaClosingVariance,
+  buildInventoryHistoryRecords,
   formatSignedVariance,
   inventoryExportColumnDescriptors,
   normalizeInventoryColumnLayout
@@ -27,6 +29,8 @@ const loadError = ref("");
 const cashierOrders = ref([]);
 const cashierOrdersPending = ref(false);
 const cashierOrdersError = ref("");
+const cashierFromDate = ref("");
+const cashierToDate = ref("");
 const cashierOrderMessage = ref("");
 const selectedCashierOrder = ref(null);
 const deletingCashierOrder = ref(null);
@@ -42,6 +46,7 @@ const exporting = ref(false);
 const exportingDate = ref("");
 const exportError = ref("");
 const exportMessage = ref("");
+let cashierRequestVersion = 0;
 
 watchForToast(loadError);
 watchForToast(cashierOrdersError);
@@ -58,8 +63,7 @@ const weeks = computed(() => {
   records.value
     .filter(day =>
       day.date &&
-      !isSunday(day.date) &&
-      (day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt) &&
+      (day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt || day.hasMovement) &&
       (day.area || "waiter") === area.value
     )
     .sort((a, b) => b.date.localeCompare(a.date))
@@ -126,10 +130,6 @@ const detailColumns = computed(() => {
   ];
 });
 
-function isSunday(date) {
-  return new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
-}
-
 function mondayOfISODate(date) {
   const monday = new Date(`${date}T00:00:00Z`);
   monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
@@ -143,9 +143,9 @@ function addDays(date, count) {
 }
 
 function weekLabel(monday) {
-  const saturday = addDays(monday, 5);
+  const sunday = addDays(monday, 6);
   const start = new Date(`${monday}T00:00:00Z`);
-  const end = new Date(`${saturday}T00:00:00Z`);
+  const end = new Date(`${sunday}T00:00:00Z`);
   const startLabel = start.toLocaleDateString("id-ID", {
     day: "numeric",
     month: "short",
@@ -221,6 +221,14 @@ function shiftSnapshots(day) {
       items: day.dailyItems || day.items
     });
   }
+  if (day.movementSnapshotItems?.length) {
+    shifts.push({
+      label: day.movementSource || "Pergerakan inventory",
+      by: day.movementBy || (day.hasKasirMovement ? "Kasir" : "Pergerakan inventory"),
+      submittedAt: day.movementUpdatedAt,
+      items: day.movementSnapshotItems
+    });
+  }
   return shifts;
 }
 
@@ -248,59 +256,28 @@ async function loadHistory() {
     if (props.isTester) {
       records.value = localTestingRecords();
     } else {
-      let query = supabase
-        .from("inventory_sessions")
-        .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
-        .eq("area", area.value)
-        .eq("is_submitted", true)
-        .order("operational_date", { ascending: true })
-        .order("submitted_at", { ascending: true });
-
-      const { data, error } = await query;
-      if (error) throw error;
-
-      const byDay = new Map();
-      for (const session of data || []) {
-        const key = `${session.area}:${session.operational_date}`;
-        let day = byDay.get(key);
-        if (!day) {
-          day = {
-            type: "daily",
-            area: session.area,
-            date: session.operational_date,
-            openingBy: "",
-            openingSubmittedAt: "",
-            openingItems: null,
-            closingBy: "",
-            closingSubmittedAt: "",
-            closingItems: null,
-            dailyBy: "",
-            dailySubmittedAt: "",
-            dailyItems: null,
-            items: []
-          };
-          byDay.set(key, day);
-        }
-        const snapshot = Array.isArray(session.items)
-          ? session.items.map(item => ({ ...item }))
-          : [];
-        day.items = snapshot;
-        if (session.shift === "Opening") {
-          day.openingBy = session.submitted_by_name || "";
-          day.openingSubmittedAt = session.submitted_at || "";
-          day.openingItems = snapshot;
-        } else if (session.shift === "Closing") {
-          day.closingBy = session.submitted_by_name || "";
-          day.closingSubmittedAt = session.submitted_at || "";
-          day.closingItems = snapshot;
-        } else if (session.shift === "Daily") {
-          day.dailyBy = session.submitted_by_name || "";
-          day.dailySubmittedAt = session.submitted_at || "";
-          day.dailyItems = snapshot;
-        }
-      }
-
-      if (request === requestVersion.value) records.value = [...byDay.values()];
+      if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+      const [sessionResult, movementResult] = await Promise.all([
+        supabase
+          .from("inventory_sessions")
+          .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
+          .eq("area", area.value)
+          .eq("is_submitted", true)
+          .order("operational_date", { ascending: true })
+          .order("submitted_at", { ascending: true }),
+        supabase
+          .from("inventory_daily_movements")
+          .select("operational_date, area, items, updated_at, updated_by_name")
+          .eq("area", area.value)
+          .order("operational_date", { ascending: true })
+      ]);
+      if (sessionResult.error) throw sessionResult.error;
+      if (movementResult.error) throw movementResult.error;
+      const history = buildInventoryHistoryRecords(
+        sessionResult.data || [],
+        movementResult.data || []
+      );
+      if (request === requestVersion.value) records.value = history;
     }
     if (request === requestVersion.value) pageIndex.value = 0;
   } catch (error) {
@@ -316,23 +293,66 @@ async function loadHistory() {
 
 async function loadCashierOrders() {
   if (!canViewCashierHistory.value) return;
+  const request = ++cashierRequestVersion;
   cashierOrdersPending.value = true;
   cashierOrdersError.value = "";
   try {
     if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
-    const { data, error } = await supabase
-      .from("orders")
-      .select("id, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)")
-      .order("id", { ascending: false })
-      .limit(100);
-    if (error) throw error;
-    cashierOrders.value = data || [];
+    const hasFromDate = Boolean(cashierFromDate.value);
+    const hasToDate = Boolean(cashierToDate.value);
+    if (hasFromDate !== hasToDate) {
+      throw new Error("Isi tanggal awal dan akhir. Untuk satu hari, pilih tanggal yang sama.");
+    }
+
+    const dateRange = hasFromDate
+      ? getBookkeepingDateRange(cashierFromDate.value, cashierToDate.value)
+      : null;
+    const buildQuery = () => {
+      let query = supabase
+        .from("orders")
+        .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)");
+      if (dateRange) {
+        query = query
+          .gte("created_at", dateRange.start)
+          .lt("created_at", dateRange.end);
+      }
+      return query
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
+    };
+
+    const orders = [];
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const query = buildQuery();
+      const { data, error } = dateRange
+        ? await query.range(offset, offset + pageSize - 1)
+        : await query.limit(100);
+      if (error) throw error;
+      orders.push(...(data || []));
+      if (!dateRange || (data || []).length < pageSize) break;
+    }
+    if (request === cashierRequestVersion) {
+      cashierOrders.value = orders.map(order => ({
+        ...order,
+        displayOrderNumber: order.display_order_number ?? order.id
+      }));
+    }
   } catch (error) {
     console.error("Gagal memuat History Kasir di Admin:", error);
-    cashierOrdersError.value = `History Kasir gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+    if (request === cashierRequestVersion) {
+      cashierOrders.value = [];
+      cashierOrdersError.value = `History Kasir gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+    }
   } finally {
-    cashierOrdersPending.value = false;
+    if (request === cashierRequestVersion) cashierOrdersPending.value = false;
   }
+}
+
+function clearCashierDateFilter() {
+  cashierFromDate.value = "";
+  cashierToDate.value = "";
+  void loadCashierOrders();
 }
 
 function changeArea(value) {
@@ -420,97 +440,46 @@ async function getProductionExportRecords(from, to) {
     .order("submitted_at", { ascending: true });
   const movements = supabase
     .from("inventory_daily_movements")
-    .select("operational_date, area, items, updated_at")
+    .select("operational_date, area, items, updated_at, updated_by_name")
     .eq("area", area.value)
     .gte("operational_date", from)
     .lte("operational_date", to)
     .order("operational_date", { ascending: true });
+  const previousAnchorQuery = supabase
+    .from("inventory_sessions")
+    .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
+    .eq("area", area.value)
+    .eq("is_submitted", true)
+    .in("shift", ["Opening", "Closing", "Daily"])
+    .lt("operational_date", from)
+    .order("operational_date", { ascending: false })
+    .order("submitted_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
   const [
     { data: sessionRows, error: sessionError },
-    { data: movementRows, error: movementError }
-  ] = await Promise.all([sessions, movements]);
+    { data: movementRows, error: movementError },
+    { data: previousAnchor, error: previousAnchorError }
+  ] = await Promise.all([sessions, movements, previousAnchorQuery]);
   if (sessionError) throw sessionError;
   if (movementError) throw movementError;
-
-  const byDate = new Map();
-  for (const session of sessionRows || []) {
-    const date = String(session.operational_date || "").slice(0, 10);
-    if (!date) continue;
-    let day = byDate.get(date);
-    if (!day) {
-      day = {
-        type: "daily",
-        area: area.value,
-        date,
-        openingBy: "",
-        openingSubmittedAt: "",
-        openingItems: null,
-        closingBy: "",
-        closingSubmittedAt: "",
-        closingItems: null,
-        dailyBy: "",
-        dailySubmittedAt: "",
-        dailyItems: null,
-        items: []
-      };
-      byDate.set(date, day);
-    }
-    const snapshot = Array.isArray(session.items)
-      ? session.items.map(item => ({ ...item }))
-      : [];
-    day.items = snapshot;
-    if (session.shift === "Opening") {
-      day.openingBy = session.submitted_by_name || "";
-      day.openingSubmittedAt = session.submitted_at || "";
-      day.openingItems = snapshot;
-    } else if (session.shift === "Closing") {
-      day.closingBy = session.submitted_by_name || "";
-      day.closingSubmittedAt = session.submitted_at || "";
-      day.closingItems = snapshot;
-    } else if (session.shift === "Daily") {
-      day.dailyBy = session.submitted_by_name || "";
-      day.dailySubmittedAt = session.submitted_at || "";
-      day.dailyItems = snapshot;
-    }
+  if (previousAnchorError) throw previousAnchorError;
+  let earlierMovementRows = [];
+  if (previousAnchor) {
+    const { data, error } = await supabase
+      .from("inventory_daily_movements")
+      .select("operational_date, area, items, updated_at, updated_by_name")
+      .eq("area", area.value)
+      .gte("operational_date", previousAnchor.operational_date)
+      .lt("operational_date", from)
+      .order("operational_date", { ascending: true });
+    if (error) throw error;
+    earlierMovementRows = data || [];
   }
-
-  for (const movement of movementRows || []) {
-    const date = String(movement.operational_date || "").slice(0, 10);
-    const day = byDate.get(date);
-    if (!day) continue;
-    const movementAfterClosing = !day.closingSubmittedAt ||
-      Date.parse(movement.updated_at || "") > Date.parse(day.closingSubmittedAt);
-    for (const [index, item] of (Array.isArray(movement.items) ? movement.items : []).entries()) {
-      if (!item) continue;
-      let target = item.name
-        ? day.items.find(row => row.name === item.name)
-        : day.items[index];
-      if (day.closingSubmittedAt &&
-        (!movementAfterClosing || !item.recipe_out_unit)) continue;
-      if (!target && item.recipe_out_unit) {
-        target = day.closingSubmittedAt
-          ? { ...item, out: Number(item.kasir_recipe_out) || 0 }
-          : { ...item };
-        day.items.push(target);
-      }
-      if (!target) continue;
-      if (day.closingSubmittedAt) {
-        target.out = (Number(target.out) || 0) + (Number(item.kasir_recipe_out) || 0);
-      } else {
-        for (const field of ["in", "out", "spoiled", "note"]) {
-          if (Object.prototype.hasOwnProperty.call(item, field)) target[field] = item[field];
-        }
-      }
-      if (item.recipe_out_unit) target.recipe_out_unit = item.recipe_out_unit;
-      for (const [field, value] of Object.entries(item)) {
-        if (/^custom_[0-9a-f-]{36}$/i.test(field)) target[field] = value;
-      }
-    }
-  }
-
-  return [...byDate.values()].filter(day =>
-    day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt
-  );
+  return buildInventoryHistoryRecords(
+    [...(previousAnchor ? [previousAnchor] : []), ...(sessionRows || [])],
+    [...earlierMovementRows, ...(movementRows || [])]
+  ).filter(day => day.date >= from && day.date <= to);
 }
 
 const excelBorder = {
@@ -591,6 +560,12 @@ function historyExportCellValue(column, item, day, shift, index, catalogByName, 
   if (column.key === "unit") return catalogByName.get(item.name)?.unit || item.unit || "";
   if (column.key === "opening_by") return day.openingBy ? displayName(day.openingBy) : "";
   if (column.key === "closing_by") return day.closingBy ? displayName(day.closingBy) : "";
+  if (column.key === "movement_source") {
+    return day.movementSnapshotItems?.length &&
+      (!shift || shift === day.movementSource)
+      ? day.movementSource
+      : "";
+  }
   if (column.key === "opening_time") return formatExportTimestamp(day.openingSubmittedAt);
   if (column.key === "closing_time") return formatExportTimestamp(day.closingSubmittedAt);
   if (column.key === "opening_status") return openingMissing ? "OPENING BELUM DIISI" : "LENGKAP";
@@ -655,6 +630,13 @@ function buildHistoryWorkbook(records, catalog, columnLayout, ExcelJS) {
           if (day.dailySubmittedAt && !day.openingSubmittedAt && !day.closingSubmittedAt) {
             shifts.push({ day, shift: "Daily", items: day.dailyItems || day.items });
           }
+          if (day.movementSnapshotItems?.length) {
+            shifts.push({
+              day,
+              shift: day.movementSource || "Pergerakan inventory",
+              items: day.movementSnapshotItems
+            });
+          }
           return shifts;
         })
       : records.map(day => ({
@@ -704,7 +686,7 @@ async function exportCurrentWeek() {
   }
 
   const from = week.monday;
-  const to = addDays(week.monday, 5);
+  const to = addDays(week.monday, 6);
   exporting.value = true;
   try {
     const [catalog, columnLayout, reportRecords] = await Promise.all([
@@ -717,8 +699,7 @@ async function exportCurrentWeek() {
     const filtered = reportRecords.filter(day =>
       day.date >= from &&
       day.date <= to &&
-      !isSunday(day.date) &&
-      (day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt)
+      (day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt || day.hasMovement)
     );
     if (!filtered.length) throw new Error("Tidak ada data pada minggu yang dipilih.");
 
@@ -765,8 +746,7 @@ async function exportHistoryDay(day) {
     ]);
     const filtered = reportRecords.filter(record =>
       record.date === day.date &&
-      !isSunday(record.date) &&
-      (record.openingSubmittedAt || record.closingSubmittedAt || record.dailySubmittedAt)
+      (record.openingSubmittedAt || record.closingSubmittedAt || record.dailySubmittedAt || record.hasMovement)
     );
     if (!filtered.length) throw new Error("Tidak ada data pada tanggal yang dipilih.");
 
@@ -851,7 +831,8 @@ async function confirmDeleteCashierOrder() {
     if (selectedCashierOrder.value?.id === order.id) selectedCashierOrder.value = null;
     deletingCashierOrder.value = null;
     cashierOrders.value = cashierOrders.value.filter(item => item.id !== order.id);
-    cashierOrderMessage.value = `Pesanan #${order.id} dihapus dan stok bahan dikembalikan.`;
+    cashierOrderMessage.value =
+      `Pesanan #${order.displayOrderNumber ?? order.id} dihapus dan stok bahan dikembalikan.`;
   } catch (error) {
     console.error("Gagal menghapus pesanan Kasir dari Admin:", error);
     cashierOrderDeleteError.value = `Gagal menghapus pesanan: ${error.message || "Kesalahan tidak diketahui."}`;
@@ -974,7 +955,7 @@ onUnmounted(() => {
 
     <div v-if="currentWeek" class="panel history-panel">
       <div class="week-toolbar">
-        <strong>Minggu {{ weekLabel(currentWeek.monday) }} · Senin–Sabtu</strong>
+        <strong>Minggu {{ weekLabel(currentWeek.monday) }} · Senin–Minggu</strong>
         <div class="pagination">
           <button
             type="button"
@@ -1124,6 +1105,33 @@ onUnmounted(() => {
         </button>
       </header>
 
+      <form class="cashier-date-filter" @submit.prevent="loadCashierOrders">
+        <label>
+          <span>Dari tanggal</span>
+          <input v-model="cashierFromDate" type="date" :disabled="cashierOrdersPending">
+        </label>
+        <label>
+          <span>Sampai tanggal</span>
+          <input v-model="cashierToDate" type="date" :disabled="cashierOrdersPending">
+        </label>
+        <div class="cashier-date-actions">
+          <button type="submit" class="secondary" :disabled="cashierOrdersPending">
+            {{ cashierOrdersPending ? "Memuat..." : "Filter tanggal" }}
+          </button>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="cashierOrdersPending || (!cashierFromDate && !cashierToDate)"
+            @click="clearCashierDateFilter"
+          >
+            Reset
+          </button>
+        </div>
+        <p class="cashier-date-note">
+          Untuk satu hari, isi tanggal yang sama pada kedua kolom. Tanpa filter, ditampilkan 100 transaksi terbaru.
+        </p>
+      </form>
+
       <div v-if="cashierOrdersError" class="history-error-actions">
         <button type="button" class="secondary" @click="loadCashierOrders">Coba lagi</button>
       </div>
@@ -1151,7 +1159,7 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-for="order in cashierOrders" :key="order.id">
-              <td>#{{ order.id }}</td>
+              <td>#{{ order.displayOrderNumber ?? order.id }}</td>
               <td>{{ order.customer_name || "—" }}</td>
               <td>{{ order.order_type || "—" }}</td>
               <td>{{ formatRupiah(order.total) }}</td>
@@ -1214,7 +1222,7 @@ onUnmounted(() => {
       >
         <h2 id="delete-cashier-order-title">Hapus Pesanan Kasir?</h2>
         <p id="delete-cashier-order-description">
-          Pesanan #{{ deletingCashierOrder.id }} akan dihapus permanen dan Out bahan resepnya dikembalikan.
+          Pesanan #{{ deletingCashierOrder.displayOrderNumber ?? deletingCashierOrder.id }} akan dihapus permanen dan Out bahan resepnya dikembalikan.
         </p>
         <div class="dialog-actions">
           <button type="button" class="secondary" :disabled="cashierOrderDeletePending" @click="cancelDeleteCashierOrder">
@@ -1232,7 +1240,11 @@ onUnmounted(() => {
       </section>
     </div>
 
-    <OrderDetailsDialog :order="selectedCashierOrder" @close="selectedCashierOrder = null" />
+    <OrderDetailsDialog
+      :order="selectedCashierOrder"
+      :can-refund="false"
+      @close="selectedCashierOrder = null"
+    />
   </section>
 </template>
 
@@ -1271,6 +1283,47 @@ onUnmounted(() => {
 
 .cashier-history-heading h2 {
   margin: 0.15rem 0 0.35rem;
+}
+
+.cashier-date-filter {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  padding: 1rem;
+  border: 1px solid #e5ebe7;
+  border-radius: 0.75rem;
+  background: #fff;
+}
+
+.cashier-date-filter label {
+  display: grid;
+  gap: 0.35rem;
+  color: #52635b;
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+
+.cashier-date-filter input {
+  min-height: 2.5rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid #ccd7d0;
+  border-radius: 0.45rem;
+  color: #23332d;
+  font: inherit;
+}
+
+.cashier-date-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cashier-date-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: #66756e;
+  font-size: 0.82rem;
 }
 
 .eyebrow {
@@ -1526,6 +1579,17 @@ onUnmounted(() => {
   .week-toolbar {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .cashier-date-filter {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .cashier-date-filter label,
+  .cashier-date-filter input,
+  .cashier-date-actions {
+    width: 100%;
   }
 
   .pagination {

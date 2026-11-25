@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  assignShiftOrderNumber,
-  getNextShiftOrderNumber
+  getNextShiftOrderNumber,
+  recordShiftOrderNumber
 } from "../src/domain/shiftOrderNumber.js";
 
 test("payment preview uses the next order number for the active shift", () => {
@@ -11,29 +11,23 @@ test("payment preview uses the next order number for the active shift", () => {
   assert.equal(getNextShiftOrderNumber({}), null);
 });
 
-test("order numbers start at one and increase independently for each shift", () => {
+test("server-assigned order numbers update local shift numbering consistently", () => {
   const firstShift = { orderSequence: 0, orderNumbers: {} };
-  const firstOrder = assignShiftOrderNumber(firstShift, 101);
-  const secondOrder = assignShiftOrderNumber(firstOrder.shift, 102);
-  const nextShiftOrder = assignShiftOrderNumber({ orderSequence: 0, orderNumbers: {} }, 103);
+  const firstOrder = recordShiftOrderNumber(firstShift, 101, 2);
+  const secondOrder = recordShiftOrderNumber(firstOrder.shift, 102, 3);
 
-  assert.equal(firstOrder.orderNumber, 1);
-  assert.equal(secondOrder.orderNumber, 2);
-  assert.equal(nextShiftOrder.orderNumber, 1);
+  assert.equal(firstOrder.orderNumber, 2);
+  assert.equal(secondOrder.orderNumber, 3);
+  assert.equal(secondOrder.shift.orderSequence, 3);
 });
 
-test("retrying the same saved order preserves its assigned shift number", () => {
-  const first = assignShiftOrderNumber({ orderSequence: 0, orderNumbers: {} }, 201);
-  const retry = assignShiftOrderNumber(first.shift, 201);
+test("server-assigned numbers replace stale local numbers and retries remain stable", () => {
+  const staleShift = { orderSequence: 2, orderNumbers: { "201": 1 } };
+  const first = recordShiftOrderNumber(staleShift, 201, 3);
+  const retry = recordShiftOrderNumber(first.shift, 201, 3);
 
-  assert.equal(retry.orderNumber, 1);
+  assert.equal(first.orderNumber, 3);
+  assert.equal(retry.orderNumber, 3);
   assert.equal(retry.changed, false);
-  assert.equal(retry.shift.orderSequence, 1);
-});
-
-test("legacy shifts continue after their already-counted orders", () => {
-  const assigned = assignShiftOrderNumber({}, 301, 4);
-
-  assert.equal(assigned.orderNumber, 5);
-  assert.equal(assigned.shift.orderSequence, 5);
+  assert.equal(retry.shift.orderSequence, 3);
 });

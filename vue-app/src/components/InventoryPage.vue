@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import {
   applyInventoryEdit,
+  buildInventoryHistoryRecords,
   calcStockEnding,
   createInventoryItems,
   formatSignedVariance,
@@ -327,12 +328,13 @@ async function loadInventory() {
           .maybeSingle(),
         supabase
           .from("inventory_sessions")
-          .select("items")
+          .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
           .eq("area", props.selectedArea)
-          .eq("shift", "Closing")
           .eq("is_submitted", true)
+          .in("shift", ["Opening", "Closing", "Daily"])
           .lt("operational_date", selectedDate.value)
           .order("operational_date", { ascending: false })
+          .order("submitted_at", { ascending: false })
           .limit(1)
           .maybeSingle()
       ]);
@@ -340,7 +342,21 @@ async function loadInventory() {
       if (queryError) throw queryError;
       remoteSessions = sessionResult.data || [];
       movement = movementResult.data;
-      priorItems = previousResult.data?.items || [];
+      if (previousResult.data) {
+        const { data: previousMovementRows, error: previousMovementError } = await supabase
+          .from("inventory_daily_movements")
+          .select("operational_date, area, items, updated_at, updated_by_name")
+          .eq("area", props.selectedArea)
+          .gte("operational_date", previousResult.data.operational_date)
+          .lt("operational_date", selectedDate.value)
+          .order("operational_date", { ascending: true });
+        if (previousMovementError) throw previousMovementError;
+        const previousHistory = buildInventoryHistoryRecords(
+          [previousResult.data],
+          previousMovementRows || []
+        );
+        priorItems = previousHistory[previousHistory.length - 1]?.nextOpeningItems || [];
+      }
     } else {
       const previousLocalClosing = localDatabase().records
         .filter(record =>
@@ -363,6 +379,24 @@ async function loadInventory() {
       remoteSessions,
       movement,
       local
+    });
+    const carriedOpeningByName = new Map(
+      priorItems.map(item => [item.name, item.ending])
+    );
+    day.items = day.items.map(item => {
+      const hasOpening = item.opening !== "" &&
+        item.opening !== null &&
+        item.opening !== undefined;
+      const carriedOpening = carriedOpeningByName.get(item.name);
+      return {
+        ...item,
+        ...(!day.openingSubmittedAt && !hasOpening && carriedOpening !== undefined
+          ? { opening: carriedOpening }
+          : {}),
+        ...(!day.closingSubmittedAt && !day.dailySubmittedAt
+          ? { ending: "" }
+          : {})
+      };
     });
     if (
       selectedShift.value === "Closing" &&

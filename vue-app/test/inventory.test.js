@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applyInventoryEdit,
   baristaClosingVariance,
+  buildInventoryHistoryRecords,
   buildInventoryStockTrend,
   calcStockEnding,
   createInventoryItems,
@@ -115,6 +116,104 @@ test("inventory rows carry forward closing stock but keep token stock manual", (
   assert.equal(rows[0].opening, 8);
   assert.equal(rows[1].opening, "");
   assert.equal(rows[0].out, 0);
+});
+
+test("checkout movement creates an inventory history record without fake submissions", () => {
+  const [day] = buildInventoryHistoryRecords([], [{
+    operational_date: "2026-11-24",
+    area: "barista",
+    updated_at: "2026-11-24T08:30:00Z",
+    updated_by_name: "Kasir A",
+    items: [{
+      name: "Susu",
+      in: "",
+      out: 2,
+      kasir_recipe_out: 2,
+      recipe_out_unit: "ml"
+    }]
+  }]);
+
+  assert.equal(day.openingSubmittedAt, "");
+  assert.equal(day.closingSubmittedAt, "");
+  assert.equal(day.hasMovement, true);
+  assert.equal(day.hasKasirMovement, true);
+  assert.equal(day.movementSource, "Otomatis dari checkout Kasir");
+  assert.equal(day.movementBy, "Kasir A");
+  assert.equal(day.items[0].opening, "");
+  assert.equal(day.items[0].ending, "");
+  assert.equal(day.items[0].out, 2);
+  assert.equal(day.movementSnapshotItems[0].out, 2);
+});
+
+test("unclosed opening carries In/Out into later opening while leaving ending blank", () => {
+  const records = buildInventoryHistoryRecords(
+    [{
+      operational_date: "2026-11-23",
+      area: "waiter",
+      shift: "Opening",
+      submitted_at: "2026-11-23T02:00:00Z",
+      submitted_by_name: "Staff",
+      is_submitted: true,
+      items: [{ name: "Beans", opening: 10, in: "", out: "", ending: "" }]
+    }],
+    [
+      {
+        operational_date: "2026-11-23",
+        area: "waiter",
+        updated_at: "2026-11-23T05:00:00Z",
+        items: [{ name: "Beans", opening: 10, in: 2, out: 1, kasir_recipe_out: 1 }]
+      },
+      {
+        operational_date: "2026-11-24",
+        area: "waiter",
+        updated_at: "2026-11-24T05:00:00Z",
+        items: [{ name: "Beans", in: "", out: 3, kasir_recipe_out: 3 }]
+      }
+    ]
+  );
+
+  assert.equal(records[0].items[0].opening, 10);
+  assert.equal(records[0].items[0].ending, "");
+  assert.equal(records[0].nextOpeningItems[0].ending, 11);
+  assert.equal(records[1].items[0].opening, 11);
+  assert.equal(records[1].items[0].ending, "");
+  assert.equal(records[1].nextOpeningItems[0].ending, 8);
+});
+
+test("checkout after a submitted Closing is retained separately and deducted next day", () => {
+  const records = buildInventoryHistoryRecords(
+    [{
+      operational_date: "2026-11-23",
+      area: "barista",
+      shift: "Closing",
+      submitted_at: "2026-11-23T11:00:00Z",
+      submitted_by_name: "Staff",
+      is_submitted: true,
+      items: [{ name: "Susu", opening: 10, in: 0, out: 2, ending: 8 }]
+    }],
+    [
+      {
+        operational_date: "2026-11-23",
+        area: "barista",
+        updated_at: "2026-11-23T12:00:00Z",
+        updated_by_name: "Kasir A",
+        items: [{ name: "Susu", opening: 10, in: 0, out: 5, ending: 8, kasir_recipe_out: 3 }]
+      },
+      {
+        operational_date: "2026-11-24",
+        area: "barista",
+        updated_at: "2026-11-24T05:00:00Z",
+        items: [{ name: "Susu", in: "", out: 1, kasir_recipe_out: 1 }]
+      }
+    ]
+  );
+
+  assert.equal(records[0].items[0].ending, 8);
+  assert.equal(records[0].items[0].out, 5);
+  assert.equal(records[0].movementSnapshotItems[0].out, 3);
+  assert.equal(records[0].movementSource, "Otomatis dari checkout Kasir");
+  assert.equal(records[1].items[0].opening, 5);
+  assert.equal(records[1].items[0].ending, "");
 });
 
 test("inventory item names are sorted A-Z, including newly added catalog items", () => {

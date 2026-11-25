@@ -13,7 +13,8 @@ const props = defineProps({
   order: { type: Object, default: null },
   printCopies: { type: Number, default: 1 },
   nativePrinting: { type: Boolean, default: false },
-  refunding: { type: Boolean, default: false }
+  refunding: { type: Boolean, default: false },
+  canRefund: { type: Boolean, default: true }
 });
 const emit = defineEmits(["close", "refund-items", "print-order", "print-refund"]);
 const refundQuantities = ref({});
@@ -101,6 +102,7 @@ function refundedItemAmount(item) {
 }
 
 function setRefundQuantity(item, value) {
+  if (!props.canRefund) return;
   const remaining = Math.max(0, Number(item.quantity) - refundedQuantity(item));
   const requested = Number(value);
   refundQuantities.value = {
@@ -110,6 +112,7 @@ function setRefundQuantity(item, value) {
 }
 
 function selectAllRefundableItems() {
+  if (!props.canRefund) return;
   refundQuantities.value = Object.fromEntries(items.value.map(item => [
     item.id,
     Math.max(0, Number(item.quantity) - refundedQuantity(item))
@@ -117,6 +120,7 @@ function selectAllRefundableItems() {
 }
 
 function submitRefund() {
+  if (!props.canRefund) return;
   const reason = refundReason.value.trim();
   if (selectedRefundItems.value.length && reason) {
     emit("refund-items", { items: selectedRefundItems.value, reason });
@@ -333,7 +337,10 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                   <strong>{{ formatRupiah(item.subtotal) }}</strong>
                 </div>
                 <p v-if="item.notes" class="receipt-item-notes">Catatan: {{ item.notes }}</p>
-                <div v-if="Math.max(0, item.quantity - refundedQuantity(item))" class="receipt-refund-controls">
+                <div
+                  v-if="canRefund && Math.max(0, item.quantity - refundedQuantity(item))"
+                  class="receipt-refund-controls"
+                >
                   <label>
                     Jumlah refund
                     <input
@@ -388,7 +395,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                 <strong>{{ formatRupiah(order.change_due) }}</strong>
               </div>
             </div>
-            <div class="receipt-refund-actions">
+            <div v-if="canRefund" class="receipt-refund-actions">
               <p class="receipt-refund-note">Out bahan inventory pada tanggal transaksi akan dikurangi sesuai pemakaian resep dan jumlah item yang direfund.</p>
               <label class="receipt-refund-reason">
                 Alasan refund

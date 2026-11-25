@@ -12,8 +12,8 @@ import {
   sumShiftRevenueExcludingTax
 } from "../domain/shiftReport.js";
 import {
-  assignShiftOrderNumber,
-  getNextShiftOrderNumber
+  getNextShiftOrderNumber,
+  recordShiftOrderNumber as recordShiftOrderNumberInShift
 } from "../domain/shiftOrderNumber.js";
 import { filterCompletedShiftSessions } from "../domain/shiftHistory.js";
 import {
@@ -703,6 +703,8 @@ function chargeAmount(charge) {
 }
 
 function getOrderDisplayNumber(order) {
+  const savedNumber = Number(order.display_order_number);
+  if (Number.isSafeInteger(savedNumber) && savedNumber > 0) return savedNumber;
   const orderTime = new Date(order.created_at).getTime();
   const shift = shiftSessions.value.find(item => {
     const employeeId = item.employeeId || props.employeeId;
@@ -722,27 +724,11 @@ function openOrderDetails(order) {
   };
 }
 
-async function recordShiftOrderNumber(orderId) {
+function recordShiftOrderNumber(orderId, assignedNumber) {
   const shift = currentShift.value;
   if (!shift) return null;
-  const existingNumber = Number(shift.orderNumbers?.[String(orderId)]);
-  if (Number.isSafeInteger(existingNumber) && existingNumber > 0) return existingNumber;
-
-  let fallbackSequence = 0;
-  if (!Number.isSafeInteger(shift.orderSequence) || shift.orderSequence < 0) {
-    let request = supabase
-      .from("orders")
-      .select("id", { count: "exact", head: true })
-      .gte("created_at", shift.startedAt)
-      .lte("created_at", new Date().toISOString());
-    const employeeId = shift.employeeId || props.employeeId;
-    if (employeeId) request = request.eq("created_by", employeeId);
-    const { count, error } = await request;
-    if (error) throw error;
-    fallbackSequence = Math.max(0, Number(count || 0) - 1);
-  }
-
-  const assignment = assignShiftOrderNumber(shift, orderId, fallbackSequence);
+  const assignment = recordShiftOrderNumberInShift(shift, orderId, assignedNumber);
+  if (!assignment.changed) return assignment.orderNumber;
   const nextShifts = shiftSessions.value.map(item =>
     item.id === shift.id ? assignment.shift : item
   );
@@ -766,7 +752,69 @@ function formatChargePercentage(value) {
     : "";
 }
 
-function loadDeviceData() {
+function applyRemoteCashierShift(remoteShift, previousShift = currentShift.value) {
+  if (!remoteShift || typeof remoteShift.id !== "string") {
+    throw new Error("Respons shift Kasir dari Supabase tidak valid.");
+  }
+  const isClosed = Boolean(remoteShift.ended_at);
+  const matchingLocalShift = shiftSessions.value.find(shift => shift.id === remoteShift.id);
+  const localShift = matchingLocalShift || previousShift;
+  const mappedShift = {
+    id: remoteShift.id,
+    employeeName: String(remoteShift.employee_name || "Kasir"),
+    employeeId: String(remoteShift.cashier_id || props.employeeId),
+    startedAt: remoteShift.started_at || localShift?.startedAt || new Date().toISOString(),
+    endedAt: remoteShift.ended_at || "",
+    openingCash: Number(remoteShift.opening_cash) || 0,
+    closingCash: remoteShift.closing_cash === null || remoteShift.closing_cash === undefined
+      ? null
+      : Number(remoteShift.closing_cash),
+    orderSequence: Number.isSafeInteger(Number(remoteShift.order_sequence))
+      ? Number(remoteShift.order_sequence)
+      : 0,
+    orderNumbers: localShift?.orderNumbers || {},
+    status: isClosed ? "closed" : "open",
+    ...(localShift?.endShiftReport ? { endShiftReport: localShift.endShiftReport } : {})
+  };
+  const nextShifts = [
+    mappedShift,
+    ...shiftSessions.value.filter(shift =>
+      shift.status === "closed" && shift.id !== mappedShift.id
+    )
+  ];
+  if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Sinkronisasi shift Kasir")) return null;
+  shiftSessions.value = nextShifts;
+  selectedShiftId.value = mappedShift.id;
+  return mappedShift;
+}
+
+async function syncSharedCashierShift() {
+  if (!supabase || !props.employeeId) throw new Error("Sesi akun Kasir tidak tersedia.");
+  const localShift = currentShift.value;
+  const { data, error } = localShift
+    ? await supabase.rpc("start_kasir_shift", {
+      p_started_at: localShift.startedAt,
+      p_opening_cash: localShift.openingCash,
+      p_employee_name: localShift.employeeName || props.employeeName || "Kasir"
+    })
+    : await supabase.rpc("get_kasir_current_shift");
+  if (error) throw error;
+  if (!data) return null;
+  if (data.ended_at && !localShift &&
+      !shiftSessions.value.some(shift => shift.id === data.id)) {
+    return null;
+  }
+  const mappedShift = applyRemoteCashierShift(data, localShift);
+  if (!mappedShift) {
+    throw new Error(errorMessage.value || "Shift Kasir gagal disimpan di perangkat.");
+  }
+  if (data.ended_at && localShift) {
+    statusMessage.value = "Shift ini sudah diakhiri dari perangkat lain.";
+  }
+  return mappedShift;
+}
+
+async function loadDeviceData() {
   cashierStartupPhase.value = "loadingShift";
   cashierStartupError.value = "";
   cashierStartupErrorType.value = "";
@@ -819,10 +867,20 @@ function loadDeviceData() {
   } finally {
     if (cashierStartupErrorType.value === "device") {
       cashierStartupPhase.value = "error";
-    } else if (currentShift.value) {
-      void syncCashierStartup();
     } else {
-      cashierStartupPhase.value = "openingCash";
+      try {
+        await syncSharedCashierShift();
+        if (currentShift.value) {
+          void syncCashierStartup();
+        } else {
+          cashierStartupPhase.value = "openingCash";
+        }
+      } catch (error) {
+        console.error("Gagal menyinkronkan shift Kasir:", error);
+        cashierStartupError.value = `Shift Kasir gagal disinkronkan: ${error.message}`;
+        cashierStartupErrorType.value = "sync";
+        cashierStartupPhase.value = "error";
+      }
     }
   }
 }
@@ -874,15 +932,25 @@ async function syncCashierStartup() {
   }
 }
 
-function retryCashierStartup() {
+async function retryCashierStartup() {
   if (cashierStartupErrorType.value === "device") {
-    loadDeviceData();
-  } else if (currentShift.value) {
-    void syncCashierStartup();
-  } else {
+    await loadDeviceData();
+    return;
+  }
+  try {
     cashierStartupError.value = "";
     cashierStartupErrorType.value = "";
-    cashierStartupPhase.value = "openingCash";
+    const shift = await syncSharedCashierShift();
+    if (shift?.status === "open" || currentShift.value) {
+      await syncCashierStartup();
+    } else {
+      cashierStartupPhase.value = "openingCash";
+    }
+  } catch (error) {
+    console.error("Gagal menyinkronkan ulang shift Kasir:", error);
+    cashierStartupError.value = `Shift Kasir gagal disinkronkan: ${error.message}`;
+    cashierStartupErrorType.value = "sync";
+    cashierStartupPhase.value = "error";
   }
 }
 
@@ -1466,7 +1534,7 @@ async function startShift() {
     errorMessage.value = "Shift masih berjalan. Selesaikan shift aktif terlebih dahulu.";
     return;
   }
-  const shift = {
+  const pendingShift = {
     id: crypto.randomUUID(),
     employeeName: props.employeeName.trim() || "Kasir",
     employeeId: props.employeeId,
@@ -1478,18 +1546,37 @@ async function startShift() {
     orderNumbers: {},
     status: "open"
   };
-  const nextShifts = [shift, ...shiftSessions.value];
-  if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Shift kasir")) return;
-  shiftSessions.value = nextShifts;
-  selectedShiftId.value = shift.id;
-  openingCashInput.value = "";
-  endShiftOrders.value = [];
-  endShiftRefunds.value = [];
-  endShiftReportLoaded.value = false;
-  cashierReady.value = false;
-  activeView.value = "menu";
-  if (await syncCashierStartup()) {
-    statusMessage.value = "Shift kasir dimulai.";
+  cashierStartupPhase.value = "syncing";
+  cashierStartupStep.value = "Membuka shift bersama...";
+  try {
+    const { data, error } = await supabase.rpc("start_kasir_shift", {
+      p_started_at: null,
+      p_opening_cash: openingCash,
+      p_employee_name: pendingShift.employeeName
+    });
+    if (error) throw error;
+    if (!data || data.ended_at) throw new Error("Shift Kasir tidak berhasil dibuka.");
+    const shift = applyRemoteCashierShift(data, pendingShift);
+    if (!shift) throw new Error(errorMessage.value || "Shift Kasir gagal disimpan di perangkat.");
+    const startedHere = Math.abs(
+      new Date(data.started_at).getTime() - Date.now()
+    ) < 5000;
+    openingCashInput.value = "";
+    endShiftOrders.value = [];
+    endShiftRefunds.value = [];
+    endShiftReportLoaded.value = false;
+    cashierReady.value = false;
+    activeView.value = "menu";
+    if (await syncCashierStartup()) {
+      statusMessage.value = startedHere
+        ? "Shift Kasir dimulai."
+        : "Shift Kasir yang sudah aktif di perangkat lain disinkronkan.";
+    }
+  } catch (error) {
+    console.error("Gagal memulai shift Kasir:", error);
+    cashierStartupError.value = `Shift Kasir gagal dimulai: ${error.message}`;
+    cashierStartupErrorType.value = "sync";
+    cashierStartupPhase.value = "error";
   }
 }
 
@@ -1519,12 +1606,22 @@ async function endShift() {
       cashVariance: closingCashVariance.value,
       refundTotal: endShiftSummary.value.refundTotal
     };
-    const closedShift = { ...shift, endedAt, closingCash, endShiftReport, status: "closed" };
-    const nextShifts = shiftSessions.value.map(item =>
-      item.id === shift.id ? closedShift : item
-    );
-    if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Shift kasir")) return;
-    shiftSessions.value = nextShifts;
+    const { data, error } = await supabase.rpc("end_kasir_shift", {
+      p_shift_id: shift.id,
+      p_closing_cash: closingCash
+    });
+    if (error) throw error;
+    if (!data || !data.ended_at) throw new Error("Supabase tidak mengonfirmasi penutupan shift.");
+    const closedShift = applyRemoteCashierShift(data, {
+      ...shift,
+      endedAt: data.ended_at || endedAt,
+      closingCash: Number(data.closing_cash ?? closingCash),
+      endShiftReport,
+      status: "closed"
+    });
+    if (!closedShift) {
+      throw new Error(errorMessage.value || "Shift berakhir di server tetapi gagal disimpan di perangkat.");
+    }
     selectedShiftId.value = shift.id;
     closingCashInput.value = "";
     cashierReady.value = false;
@@ -1536,6 +1633,9 @@ async function endShift() {
     if (shiftPrintEnabled.value) {
       await printShiftReceipt(closedShift);
     }
+  } catch (error) {
+    console.error("Gagal mengakhiri shift Kasir:", error);
+    errorMessage.value = `Shift gagal diakhiri: ${error.message}`;
   } finally {
     endingShift.value = false;
   }
@@ -2196,7 +2296,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -2204,6 +2304,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
     completedOrder.value = {
       ...fallbackReceipt,
       orderId: savedOrder.id,
+      displayOrderNumber: Number(savedOrder.display_order_number) || fallbackReceipt.displayOrderNumber,
       customerName: savedOrder.customer_name || "—",
       orderType: savedOrder.order_type || "—",
       paymentMethodTitle: savedOrder.payment_method_title || fallbackReceipt.paymentMethodTitle,
@@ -2317,18 +2418,18 @@ async function confirmPayment() {
     if (error) throw error;
     if (!result?.order_id) throw new Error("Respons checkout Supabase tidak valid.");
 
-    let displayOrderNumber = result.order_id;
-    try {
-      const assignedNumber = await recordShiftOrderNumber(result.order_id);
-      if (assignedNumber === null) {
+    const assignedNumber = Number(result.display_order_number);
+    let displayOrderNumber = Number.isSafeInteger(assignedNumber) && assignedNumber > 0
+      ? assignedNumber
+      : result.order_id;
+    if (Number.isSafeInteger(assignedNumber) && assignedNumber > 0) {
+      const savedNumber = recordShiftOrderNumber(result.order_id, assignedNumber);
+      if (savedNumber === null) {
         receiptWarning.value = "Pembayaran tersimpan, tetapi nomor urut shift tidak dapat disimpan di perangkat.";
-      } else {
-        displayOrderNumber = assignedNumber;
       }
-    } catch (error) {
-      console.error("Nomor pesanan shift gagal disimpan:", error);
+    } else if (role.value === "Kasir") {
       receiptWarning.value =
-        `Pembayaran tersimpan, tetapi nomor urut shift gagal dibuat: ${error.message}`;
+        "Pembayaran tersimpan, tetapi nomor urut shift dari server tidak tersedia. Muat ulang data sebelum transaksi berikutnya.";
     }
 
     const preview = paymentPreview.value;
@@ -2388,7 +2489,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     let request = supabase
       .from("orders")
-      .select("id, created_by, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, display_order_number, created_by, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .order("id", { ascending: false });
     if (activeView.value === "history" && historyDate.value) {
       const start = new Date(`${historyDate.value}T00:00:00`);
@@ -2665,6 +2766,22 @@ function finishCrewPrint() {
 }
 
 function onSharedDataUpdated(event) {
+  if (event.detail?.table === "kasir_shifts") {
+    const hadOpenShift = Boolean(currentShift.value);
+    void syncSharedCashierShift()
+      .then(shift => {
+        if (shift?.status === "open" && !cashierReady.value && !cashierStartupSyncing.value) {
+          void syncCashierStartup();
+        } else if (shift?.status === "closed" && hadOpenShift) {
+          cashierReady.value = false;
+          cashierStartupPhase.value = "openingCash";
+        }
+      })
+      .catch(error => {
+        console.error("Gagal memperbarui shift Kasir:", error);
+        errorMessage.value = `Pembaruan shift Kasir gagal: ${error.message}`;
+      });
+  }
   if (["products", "categories", "barista_recipes_shared"].includes(event.detail?.table)) {
     void loadProducts();
   }

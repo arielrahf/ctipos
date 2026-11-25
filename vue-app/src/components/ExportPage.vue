@@ -5,6 +5,7 @@ import { watchForToast } from "../domain/toast.js";
 import { injectNativeCharts } from "../domain/inventoryExcelCharts.js";
 import {
   baristaClosingVariance,
+  buildInventoryHistoryRecords,
   buildInventoryStockTrend,
   formatSignedVariance,
   inventoryExportColumnDescriptors,
@@ -141,18 +142,19 @@ async function loadProductionRecords(catalogArea) {
     .order("submitted_at", { ascending: true });
   let movements = supabase
     .from("inventory_daily_movements")
-    .select("operational_date, area, items")
+    .select("operational_date, area, items, updated_at, updated_by_name")
     .eq("area", catalogArea)
     .order("operational_date", { ascending: true });
-  const previousClosingQuery = from.value
+  const previousAnchorQuery = from.value
     ? supabase
         .from("inventory_sessions")
         .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
         .eq("area", catalogArea)
-        .eq("shift", "Closing")
         .eq("is_submitted", true)
+        .in("shift", ["Opening", "Closing", "Daily"])
         .lt("operational_date", from.value)
         .order("operational_date", { ascending: false })
+        .order("submitted_at", { ascending: false })
         .limit(1)
         .maybeSingle()
     : Promise.resolve({ data: null, error: null });
@@ -167,73 +169,34 @@ async function loadProductionRecords(catalogArea) {
   const [
     { data: sessionRows, error: sessionError },
     { data: movementRows, error: movementError },
-    { data: previousClosing, error: previousClosingError }
-  ] = await Promise.all([sessions, movements, previousClosingQuery]);
+    { data: previousAnchor, error: previousAnchorError }
+  ] = await Promise.all([sessions, movements, previousAnchorQuery]);
   if (sessionError) throw sessionError;
   if (movementError) throw movementError;
-  if (previousClosingError) throw previousClosingError;
-
-  const byDay = new Map();
-  for (const session of [...(sessionRows || []), ...(previousClosing ? [previousClosing] : [])]) {
-    const date = String(session.operational_date || "").slice(0, 10);
-    if (!date) continue;
-    const key = `${catalogArea}:${date}`;
-    if (!byDay.has(key)) {
-      byDay.set(key, {
-        type: "daily", area: catalogArea, date,
-        openingBy: "", openingSubmittedAt: "", openingItems: null,
-        closingBy: "", closingSubmittedAt: "", closingItems: null,
-        dailyBy: "", dailySubmittedAt: "", dailyItems: null, items: []
-      });
-    }
-    const day = byDay.get(key);
-    const snapshot = Array.isArray(session.items) ? session.items.map(item => ({ ...item })) : [];
-    day.items = snapshot;
-    if (session.shift === "Opening") {
-      day.openingBy = session.submitted_by_name || "";
-      day.openingSubmittedAt = session.submitted_at || "";
-      day.openingItems = snapshot;
-    } else if (session.shift === "Closing") {
-      day.closingBy = session.submitted_by_name || "";
-      day.closingSubmittedAt = session.submitted_at || "";
-      day.closingItems = snapshot;
-    } else if (session.shift === "Daily") {
-      day.dailyBy = session.submitted_by_name || "";
-      day.dailySubmittedAt = session.submitted_at || "";
-      day.dailyItems = snapshot;
-    }
+  if (previousAnchorError) throw previousAnchorError;
+  let earlierMovementRows = [];
+  if (previousAnchor) {
+    const { data, error } = await supabase
+      .from("inventory_daily_movements")
+      .select("operational_date, area, items, updated_at, updated_by_name")
+      .eq("area", catalogArea)
+      .gte("operational_date", previousAnchor.operational_date)
+      .lt("operational_date", from.value)
+      .order("operational_date", { ascending: true });
+    if (error) throw error;
+    earlierMovementRows = data || [];
   }
-
-  for (const movement of movementRows || []) {
-    const date = String(movement.operational_date || "").slice(0, 10);
-    const key = `${catalogArea}:${date}`;
-    if (!date) continue;
-    if (!byDay.has(key)) {
-      byDay.set(key, {
-        type: "daily", area: catalogArea, date,
-        openingBy: "", openingSubmittedAt: "", openingItems: null,
-        closingBy: "", closingSubmittedAt: "", closingItems: null,
-        dailyBy: "", dailySubmittedAt: "", dailyItems: null, items: []
-      });
-    }
-    const day = byDay.get(key);
-    if (day.closingSubmittedAt) continue;
-    const movementItems = Array.isArray(movement.items) ? movement.items : [];
-    for (const [index, movementItem] of movementItems.entries()) {
-      const target = movementItem?.name
-        ? day.items.findIndex(item => item.name === movementItem.name)
-        : index;
-      if (target >= 0 && day.items[target]) day.items[target] = { ...day.items[target], ...movementItem };
-    }
-  }
-  return [...byDay.values()];
+  return buildInventoryHistoryRecords(
+    [...(previousAnchor ? [previousAnchor] : []), ...(sessionRows || [])],
+    [...earlierMovementRows, ...(movementRows || [])]
+  );
 }
 
 function inRange(day) {
   const date = String(day.date || "").slice(0, 10);
   return (!from.value || date >= from.value) &&
     (!to.value || date <= to.value) &&
-    Boolean(day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt);
+    Boolean(day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt || day.hasMovement);
 }
 
 function formatValue(value) {
@@ -426,6 +389,12 @@ function exportCellValue(column, item, day, shift, index, catalogByName, opening
   if (column.key === "unit") return catalogByName.get(item.name)?.unit || item.unit || "";
   if (column.key === "opening_by") return day.openingBy ? displayName(day.openingBy) : "";
   if (column.key === "closing_by") return day.closingBy ? displayName(day.closingBy) : "";
+  if (column.key === "movement_source") {
+    return day.movementSnapshotItems?.length &&
+      (!shift || shift === day.movementSource)
+      ? day.movementSource
+      : "";
+  }
   if (column.key === "opening_time") return timestamp(day.openingSubmittedAt);
   if (column.key === "closing_time") return timestamp(day.closingSubmittedAt);
   if (column.key === "opening_status") return openingMissing ? "OPENING BELUM DIISI" : "LENGKAP";
@@ -463,7 +432,9 @@ function exportWaiter(workbook, records, catalog, layout, fallbackRecords = reco
     items.forEach((item, index) => {
       const previousEnding = previousByName.get(item.name)?.ending ??
         (previous?.closingItems || previous?.items || [])[index]?.ending;
-      const exportItem = openingMissing
+      const hasCarriedOpening =
+        item.opening !== "" && item.opening !== null && item.opening !== undefined;
+      const exportItem = openingMissing && !hasCarriedOpening
         ? { ...item, opening: previousEnding ?? item.opening }
         : item;
       const row = sheet.addRow(descriptors.map(column =>
@@ -499,6 +470,13 @@ function exportDepartment(workbook, records, catalog, catalogArea, layout) {
         if (day.closingSubmittedAt) shifts.push({ day, shift: "Closing", items: day.closingItems || day.items });
         if (day.dailySubmittedAt && !day.openingSubmittedAt && !day.closingSubmittedAt) {
           shifts.push({ day, shift: "Daily", items: day.dailyItems || day.items });
+        }
+        if (day.movementSnapshotItems?.length) {
+          shifts.push({
+            day,
+            shift: day.movementSource || "Pergerakan inventory",
+            items: day.movementSnapshotItems
+          });
         }
         return shifts;
       })

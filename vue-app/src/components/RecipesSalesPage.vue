@@ -26,6 +26,7 @@ import {
   RECIPE_INVENTORY_AREAS,
   resolveRecipeInventoryItem
 } from "../domain/recipes.js";
+import { parseRecipeEditorDraft } from "../domain/recipeEditorDraft.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -41,6 +42,7 @@ const emit = defineEmits(["error", "status", "navigate-inventory"]);
 const RECIPE_SALES_KEY = "diw_v02_testing_recipe_sales";
 const RECIPE_OVERRIDES_KEY = "diw_v02_testing_recipe_overrides";
 const CUSTOM_RECIPES_KEY = "diw_v02_testing_custom_recipes";
+const RECIPE_EDITOR_DRAFT_KEY_PREFIX = "kopinisihub.recipeEditorDraft.v1";
 const TESTING_INVENTORY_KEY = "diw_v02_testing";
 const MAX_KASIR_PRICE = 9999999999.99;
 const MAX_KASIR_MENU_STOCK = 2147483647;
@@ -673,6 +675,57 @@ function formatAmount(value) {
   return Number(value).toLocaleString("id-ID", { maximumFractionDigits: 3 });
 }
 
+function recipeEditorDraftKey(area = sharedRecipeArea.value) {
+  return `${RECIPE_EDITOR_DRAFT_KEY_PREFIX}.${props.user.id}.${area}`;
+}
+
+function isRecipeEditorOpen() {
+  return isCreatingRecipe.value || Boolean(editingRecipeId.value);
+}
+
+function persistRecipeEditorDraft() {
+  if (!props.user?.id || !isRecipeEditorOpen()) {
+    if (props.user?.id) localStorage.removeItem(recipeEditorDraftKey());
+    return;
+  }
+  localStorage.setItem(recipeEditorDraftKey(), JSON.stringify({
+    editingRecipeId: editingRecipeId.value,
+    isCreatingRecipe: isCreatingRecipe.value,
+    recipeDraft: recipeDraft.value,
+    isAddingSubcategory: isAddingSubcategory.value,
+    subcategoryDraft: subcategoryDraft.value
+  }));
+}
+
+function restoreRecipeEditorDraft() {
+  if (!props.user?.id || (!isAdmin() && !isTester())) return;
+  const key = recipeEditorDraftKey();
+  const saved = localStorage.getItem(key);
+  if (!saved) return;
+
+  let draft;
+  try {
+    draft = parseRecipeEditorDraft(saved, recipes.value);
+  } catch (error) {
+    localStorage.removeItem(key);
+    reportError(error);
+    return;
+  }
+
+  editingRecipeId.value = draft.editingRecipeId;
+  isCreatingRecipe.value = draft.isCreatingRecipe;
+  recipeDraft.value = draft.recipeDraft;
+  isAddingSubcategory.value = draft.isAddingSubcategory;
+  subcategoryDraft.value = draft.subcategoryDraft;
+  setStatus(`Draft resep ${recipeDraft.value.name || "baru"} dipulihkan dari penyimpanan perangkat.`, "good");
+}
+
+watch(
+  [editingRecipeId, isCreatingRecipe, recipeDraft, isAddingSubcategory, subcategoryDraft],
+  persistRecipeEditorDraft,
+  { deep: true }
+);
+
 function startEditingRecipe(recipe) {
   if (!isTester() && !isAdmin()) {
     return reportError("Edit resep bersama hanya tersedia untuk akun Admin.");
@@ -1003,6 +1056,7 @@ function changeRecipeIngredientArea(ingredient) {
 
 function closeRecipeEditor(force = false) {
   if (applying.value && !force) return;
+  if (props.user?.id) localStorage.removeItem(recipeEditorDraftKey());
   editingRecipeId.value = "";
   isCreatingRecipe.value = false;
   recipeDraft.value = {
@@ -1934,9 +1988,9 @@ watch(selectedRecipeArea, (recipeArea, previousArea) => {
   category.value = "";
   statusMessage.value = "";
   closeRecipeEditor(true);
-  void loadSharedRecipes().catch(error =>
-    reportError(error, "Gagal memuat ulang resep: ")
-  );
+  void loadSharedRecipes()
+    .then(restoreRecipeEditorDraft)
+    .catch(error => reportError(error, "Gagal memuat ulang resep: "));
 });
 
 onMounted(async () => {
@@ -1965,6 +2019,7 @@ onMounted(async () => {
       loadCatalogs(),
       isSharedRecipeUser() || isTester() ? loadSharedRecipes() : Promise.resolve()
     ]);
+    restoreRecipeEditorDraft();
     if (isTester()) recipeOverrides.value = readRecipeOverrides();
     if (!recipes.value.length && sharedRecipeArea.value !== "kitchen") {
       setStatus("Data resep tidak tersedia. Pastikan resep awal sudah dimasukkan ke Supabase.", "warn");
@@ -2006,6 +2061,7 @@ function onSharedDataUpdated(event) {
 }
 
 onBeforeUnmount(() => {
+  persistRecipeEditorDraft();
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
 });
 </script>

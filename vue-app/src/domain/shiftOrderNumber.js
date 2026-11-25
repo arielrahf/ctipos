@@ -3,22 +3,24 @@ export function getNextShiftOrderNumber(shift) {
   return Number.isSafeInteger(sequence) && sequence >= 0 ? sequence + 1 : null;
 }
 
-export function assignShiftOrderNumber(shift, orderId, fallbackSequence = 0) {
+export function recordShiftOrderNumber(shift, orderId, assignedNumber) {
   const key = String(orderId);
-  const existingNumber = Number(shift?.orderNumbers?.[key]);
-  if (Number.isSafeInteger(existingNumber) && existingNumber > 0) {
-    return { shift, orderNumber: existingNumber, changed: false };
+  const orderNumber = Number(assignedNumber);
+  if (!Number.isSafeInteger(orderNumber) || orderNumber <= 0) {
+    return { shift, orderNumber: null, changed: false };
   }
-
+  const existingNumber = Number(shift?.orderNumbers?.[key]);
   const currentSequence = Number(shift?.orderSequence);
   const sequence = Number.isSafeInteger(currentSequence) && currentSequence >= 0
-    ? currentSequence
-    : fallbackSequence;
-  const orderNumber = sequence + 1;
+    ? Math.max(currentSequence, orderNumber)
+    : orderNumber;
+  if (existingNumber === orderNumber && currentSequence === sequence) {
+    return { shift, orderNumber, changed: false };
+  }
   return {
     shift: {
       ...shift,
-      orderSequence: orderNumber,
+      orderSequence: sequence,
       orderNumbers: { ...(shift.orderNumbers || {}), [key]: orderNumber }
     },
     orderNumber,

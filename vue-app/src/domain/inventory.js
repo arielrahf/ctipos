@@ -256,6 +256,7 @@ export function inventoryExportColumnDescriptors(area, areaLabel, layout) {
   descriptors.push(
     { key: "opening_by", label: `${areaLabel} Opening`, width: 18 },
     { key: "closing_by", label: `${areaLabel} Closing`, width: 18 },
+    { key: "movement_source", label: "Sumber Pergerakan", width: 32 },
     { key: "opening_time", label: "Waktu Opening", width: 23 },
     { key: "closing_time", label: "Waktu Closing", width: 23 },
     { key: "opening_status", label: "Status Opening", width: 23 },
@@ -341,6 +342,267 @@ export function createInventoryItems(catalog, existingItems = [], previousItems 
       order: ""
     };
   });
+}
+
+function inventoryValueOrNull(value) {
+  if (value === "" || value === null || value === undefined) return null;
+  const parsed = Number(String(value).trim().replace(/\s/g, "").replace(",", "."));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function hasInventoryMovement(item) {
+  return ["in", "out", "kasir_recipe_out"].some(key =>
+    inventoryNumber(item?.[key]) !== 0
+  );
+}
+
+function emptyInventoryHistoryDay(area, date) {
+  return {
+    type: "daily",
+    area,
+    date,
+    openingBy: "",
+    openingSubmittedAt: "",
+    openingItems: null,
+    closingBy: "",
+    closingSubmittedAt: "",
+    closingItems: null,
+    dailyBy: "",
+    dailySubmittedAt: "",
+    dailyItems: null,
+    items: [],
+    movementItems: [],
+    movementUpdatedAt: "",
+    movementBy: "",
+    movementSource: "",
+    movementSnapshotItems: [],
+    hasMovement: false,
+    hasKasirMovement: false
+  };
+}
+
+export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []) {
+  const byDate = new Map();
+  const ensureDay = (area, date) => {
+    const key = `${area}:${date}`;
+    if (!byDate.has(key)) byDate.set(key, emptyInventoryHistoryDay(area, date));
+    return byDate.get(key);
+  };
+  const sessions = (Array.isArray(sessionRows) ? sessionRows : [])
+    .filter(session => session && session.operational_date && session.is_submitted !== false)
+    .slice()
+    .sort((left, right) =>
+      String(left.operational_date).localeCompare(String(right.operational_date)) ||
+      String(left.submitted_at || "").localeCompare(String(right.submitted_at || ""))
+    );
+
+  for (const session of sessions) {
+    const date = String(session.operational_date).slice(0, 10);
+    const area = String(session.area || "waiter");
+    const day = ensureDay(area, date);
+    const snapshot = Array.isArray(session.items)
+      ? session.items.map(item => ({ ...item }))
+      : [];
+    if (session.shift === "Opening") {
+      day.openingBy = session.submitted_by_name || "";
+      day.openingSubmittedAt = session.submitted_at || "";
+      day.openingItems = snapshot;
+    } else if (session.shift === "Closing") {
+      day.closingBy = session.submitted_by_name || "";
+      day.closingSubmittedAt = session.submitted_at || "";
+      day.closingItems = snapshot;
+    } else if (session.shift === "Daily") {
+      day.dailyBy = session.submitted_by_name || "";
+      day.dailySubmittedAt = session.submitted_at || "";
+      day.dailyItems = snapshot;
+    }
+    day.items = snapshot;
+  }
+
+  const movements = (Array.isArray(movementRows) ? movementRows : [])
+    .filter(movement => movement && movement.operational_date)
+    .slice()
+    .sort((left, right) =>
+      String(left.operational_date).localeCompare(String(right.operational_date))
+    );
+
+  for (const movement of movements) {
+    const date = String(movement.operational_date).slice(0, 10);
+    const area = String(movement.area || "waiter");
+    const movementItems = Array.isArray(movement.items)
+      ? movement.items.filter(Boolean).map(item => ({ ...item }))
+      : [];
+    const changedItems = movementItems.filter(hasInventoryMovement);
+    const existingDay = byDate.get(`${area}:${date}`);
+    if (!existingDay && !changedItems.length) continue;
+    const day = existingDay || ensureDay(area, date);
+    day.movementItems = movementItems;
+    day.movementUpdatedAt = movement.updated_at || "";
+    day.movementBy = movement.updated_by_name || "";
+    const closeSubmittedAt = day.closingSubmittedAt || day.dailySubmittedAt;
+    const movementAfterClose = !closeSubmittedAt ||
+      Date.parse(day.movementUpdatedAt || "") > Date.parse(closeSubmittedAt);
+    const activeMovementItems = closeSubmittedAt
+      ? movementAfterClose
+        ? changedItems.filter(item => inventoryNumber(item.kasir_recipe_out) > 0)
+        : []
+      : changedItems;
+    day.hasMovement = activeMovementItems.length > 0;
+    day.hasKasirMovement = activeMovementItems.some(item =>
+      inventoryNumber(item.kasir_recipe_out) > 0
+    );
+    day.movementSource = day.hasKasirMovement
+      ? "Otomatis dari checkout Kasir"
+      : day.hasMovement
+        ? "Pergerakan inventory"
+        : "";
+
+    if (closeSubmittedAt) {
+      for (const item of activeMovementItems) {
+        const quantity = inventoryNumber(item.kasir_recipe_out);
+        const target = day.items.find(row => row.name === item.name);
+        if (target) {
+          target.out = inventoryNumber(target.out) + quantity;
+        } else {
+          day.items.push({
+            ...item,
+            opening: "",
+            in: "",
+            out: quantity,
+            ending: ""
+          });
+        }
+      }
+    } else {
+      for (const item of changedItems) {
+        let target = day.items.find(row => row.name === item.name);
+        if (!target) {
+          target = { ...item, opening: "", ending: "" };
+          day.items.push(target);
+        }
+        for (const field of ["in", "out", "spoiled", "note"]) {
+          if (Object.prototype.hasOwnProperty.call(item, field)) target[field] = item[field];
+        }
+        for (const [field, value] of Object.entries(item)) {
+          if (/^custom_[0-9a-f-]{36}$/i.test(field)) target[field] = value;
+        }
+      }
+    }
+
+    day.movementSnapshotItems = activeMovementItems.map(item => {
+      const currentItem = day.items.find(row => row.name === item.name) || item;
+      return closeSubmittedAt
+        ? {
+            ...currentItem,
+            opening: "",
+            in: "",
+            out: inventoryNumber(item.kasir_recipe_out),
+            ending: ""
+          }
+        : {
+            ...currentItem,
+            in: item.in ?? "",
+            out: item.out ?? "",
+            ending: ""
+          };
+    });
+  }
+
+  const records = [...byDate.values()].sort((left, right) =>
+    left.date.localeCompare(right.date) || left.area.localeCompare(right.area)
+  );
+  for (const day of records) {
+    if (!day.closingSubmittedAt && !day.dailySubmittedAt) {
+      day.items = day.items.map(item => ({ ...item, ending: "" }));
+    }
+  }
+  const stockByArea = new Map();
+
+  for (const day of records) {
+    if (!stockByArea.has(day.area)) stockByArea.set(day.area, new Map());
+    const stock = stockByArea.get(day.area);
+
+    if (day.openingSubmittedAt) {
+      stock.clear();
+      for (const item of day.openingItems || []) {
+        const opening = inventoryValueOrNull(item.opening);
+        if (opening !== null && !String(item.name || "").toLowerCase().includes("token")) {
+          stock.set(item.name, Math.max(0, opening));
+        }
+      }
+    }
+
+    day.items = day.items.map(item => {
+      const currentOpening = inventoryValueOrNull(item.opening);
+      if (currentOpening !== null || String(item.name || "").toLowerCase().includes("token")) {
+        return item;
+      }
+      const carriedOpening = stock.get(item.name);
+      return carriedOpening === undefined ? item : { ...item, opening: carriedOpening };
+    });
+    day.movementSnapshotItems = day.movementSnapshotItems.map(item => {
+      if (inventoryValueOrNull(item.opening) !== null ||
+          String(item.name || "").toLowerCase().includes("token")) {
+        return item;
+      }
+      const carriedOpening = stock.get(item.name);
+      return carriedOpening === undefined ? item : { ...item, opening: carriedOpening };
+    });
+
+    const closeItems = day.closingSubmittedAt
+      ? day.closingItems || []
+      : day.dailySubmittedAt
+        ? day.dailyItems || []
+        : null;
+    if (closeItems) {
+      const closeTimestamp = day.closingSubmittedAt || day.dailySubmittedAt;
+      const movementAfterClose = Date.parse(day.movementUpdatedAt || "") >
+        Date.parse(closeTimestamp || "");
+      for (const item of closeItems) {
+        if (!item.name || String(item.name).toLowerCase().includes("token")) continue;
+        const ending = inventoryValueOrNull(item.ending);
+        if (ending !== null) stock.set(item.name, Math.max(0, ending));
+        else if (stock.has(item.name)) {
+          const movementItem = (day.movementItems.length
+            ? day.movementItems
+            : day.openingItems || []
+          ).find(row => row.name === item.name);
+          if (movementItem && !movementAfterClose) {
+            stock.set(item.name, Math.max(0,
+              stock.get(item.name) +
+              inventoryNumber(movementItem.in) -
+              inventoryNumber(movementItem.out)
+            ));
+          }
+        }
+      }
+      if (movementAfterClose) {
+        for (const item of day.movementItems) {
+          const quantity = inventoryNumber(item.kasir_recipe_out);
+          if (quantity > 0 && stock.has(item.name)) {
+            stock.set(item.name, Math.max(0, stock.get(item.name) - quantity));
+          }
+        }
+      }
+    } else {
+      for (const item of day.movementItems.length
+        ? day.movementItems
+        : day.openingItems || []) {
+        if (!item.name || String(item.name).toLowerCase().includes("token") || !stock.has(item.name)) {
+          continue;
+        }
+        stock.set(item.name, Math.max(0,
+          stock.get(item.name) +
+          inventoryNumber(item.in) -
+          inventoryNumber(item.out)
+        ));
+      }
+    }
+
+    day.nextOpeningItems = [...stock.entries()].map(([name, ending]) => ({ name, ending }));
+  }
+
+  return records;
 }
 
 export function calcStockEnding(item) {
