@@ -52,3 +52,11 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+
+android.applicationVariants.all { variant ->
+    if (variant.buildType.name == "debug") {
+        variant.outputs.all {
+            outputFileName = "KoPinisi-Hub.apk"
+        }
+    }
+}
