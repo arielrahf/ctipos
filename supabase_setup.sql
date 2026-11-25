@@ -1120,7 +1120,11 @@ create or replace function public.delete_inventory_day(
   p_operational_date date,
   p_area text
 )
-returns integer language plpgsql as $$
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
 declare
   deleted_sessions integer;
   deleted_movements integer;
@@ -1130,6 +1134,49 @@ begin
   end if;
   if p_area not in ('waiter', 'kitchen', 'barista') then
     raise exception 'Area inventory tidak valid.';
+  end if;
+
+  if exists (
+    select 1
+    from public.orders as order_row
+    where (order_row.created_at at time zone 'Asia/Jakarta')::date = p_operational_date
+      and (
+        exists (
+          select 1
+          from public.order_items as order_item
+          join public.kasir_order_recipe_consumptions as consumption
+            on consumption.order_item_id = order_item.id
+          left join lateral (
+            select coalesce(sum(refund_row.quantity), 0)::numeric as refunded_quantity
+            from public.order_item_refunds as refund_row
+            where refund_row.order_item_id = order_item.id
+          ) as refunds on true
+          where order_item.order_id = order_row.id
+            and consumption.area = p_area
+            and order_item.quantity > refunds.refunded_quantity
+        )
+        or (
+          order_row.checkout_id is null
+          and exists (
+            select 1
+            from public.order_items as order_item
+            join public.barista_recipes_shared as recipe
+              on recipe.is_active
+              and not recipe.is_prep_recipe
+              and recipe.recipe_area = p_area
+              and public.normalize_kasir_recipe_name(recipe.name)
+                = public.normalize_kasir_recipe_name(order_item.product_name)
+            where order_item.order_id = order_row.id
+              and not exists (
+                select 1
+                from public.kasir_order_recipe_consumptions as consumption
+                where consumption.order_item_id = order_item.id
+              )
+          )
+        )
+      )
+  ) then
+    raise exception 'History inventory tidak dapat dihapus: masih ada transaksi Kasir yang bergantung pada pergerakan tanggal/area ini. Refund semua sisa item atau hapus transaksi terkait terlebih dahulu.';
   end if;
 
   delete from public.inventory_sessions
@@ -1143,6 +1190,7 @@ begin
   return deleted_sessions + deleted_movements;
 end;
 $$;
+alter function public.delete_inventory_day(date, text) owner to postgres;
 revoke all on function public.delete_inventory_day(date, text) from public;
 grant execute on function public.delete_inventory_day(date, text) to authenticated;
 
@@ -4481,12 +4529,47 @@ begin
     end loop;
 
     for validation_row in
-      select area, inventory_name, sum(quantity) as quantity,
-             min(unit) as unit, max(unit) as max_unit
-      from public.kasir_order_recipe_consumptions
-      where order_id = any(legacy_order_ids)
-      group by area, inventory_item_id, inventory_name
-      order by area, inventory_item_id
+      select remaining.area,
+             remaining.inventory_name,
+             sum(remaining.remaining_quantity) as quantity,
+             min(remaining.unit) as unit,
+             max(remaining.max_unit) as max_unit
+      from (
+        select
+          consumption.area,
+          consumption.inventory_item_id,
+          consumption.inventory_name,
+          greatest(
+            sum(consumption.quantity)
+              - round(
+                  sum(consumption.quantity)
+                    * least(refunds.refunded_quantity, order_item.quantity::numeric)
+                    / order_item.quantity,
+                  6
+                ),
+            0
+          ) as remaining_quantity,
+          min(consumption.unit) as unit,
+          max(consumption.unit) as max_unit
+        from public.kasir_order_recipe_consumptions as consumption
+        join public.order_items as order_item on order_item.id = consumption.order_item_id
+        left join lateral (
+          select coalesce(sum(refund_row.quantity), 0)::numeric as refunded_quantity
+          from public.order_item_refunds as refund_row
+          where refund_row.order_item_id = order_item.id
+        ) as refunds on true
+        where consumption.order_id = any(legacy_order_ids)
+        group by
+          consumption.area,
+          consumption.inventory_item_id,
+          consumption.inventory_name,
+          consumption.order_item_id,
+          order_item.quantity,
+          refunds.refunded_quantity
+      ) as remaining
+      group by remaining.area, remaining.inventory_item_id, remaining.inventory_name
+      having sum(remaining.remaining_quantity) > 0
+      order by remaining.area, remaining.inventory_item_id
     loop
       if validation_row.unit <> validation_row.max_unit then
         raise exception 'Satuan pemakaian bahan % tidak konsisten; transaksi tetap tersimpan.',
@@ -4569,12 +4652,48 @@ begin
     raise exception 'Sebagian rincian resep transaksi ini tidak tersedia, sehingga pembatalan penuh tidak dapat dipastikan.';
   end if;
   for consumption in
-    select area, inventory_item_id, inventory_name,
-           sum(quantity) as quantity, min(unit) as unit, max(unit) as max_unit
-    from public.kasir_order_recipe_consumptions
-    where order_id = p_order_id
-    group by area, inventory_item_id, inventory_name
-    order by area, inventory_item_id
+    select remaining.area,
+           remaining.inventory_item_id,
+           remaining.inventory_name,
+           sum(remaining.remaining_quantity) as quantity,
+           min(remaining.unit) as unit,
+           max(remaining.max_unit) as max_unit
+    from (
+      select
+        consumption.area,
+        consumption.inventory_item_id,
+        consumption.inventory_name,
+        greatest(
+          sum(consumption.quantity)
+            - round(
+                sum(consumption.quantity)
+                  * least(refunds.refunded_quantity, order_item.quantity::numeric)
+                  / order_item.quantity,
+                6
+              ),
+          0
+        ) as remaining_quantity,
+        min(consumption.unit) as unit,
+        max(consumption.unit) as max_unit
+      from public.kasir_order_recipe_consumptions as consumption
+      join public.order_items as order_item on order_item.id = consumption.order_item_id
+      left join lateral (
+        select coalesce(sum(refund_row.quantity), 0)::numeric as refunded_quantity
+        from public.order_item_refunds as refund_row
+        where refund_row.order_item_id = order_item.id
+      ) as refunds on true
+      where consumption.order_id = p_order_id
+      group by
+        consumption.area,
+        consumption.inventory_item_id,
+        consumption.inventory_name,
+        consumption.order_item_id,
+        order_item.quantity,
+        refunds.refunded_quantity
+    ) as remaining
+    group by remaining.area, remaining.inventory_item_id, remaining.inventory_name
+    having sum(remaining.remaining_quantity) > 0
+    order by remaining.area, remaining.inventory_item_id
   loop
     if consumption.unit <> consumption.max_unit then
       raise exception 'Satuan pemakaian bahan % tidak konsisten; hubungi admin.',

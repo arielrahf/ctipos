@@ -396,7 +396,11 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               </div>
             </div>
             <div v-if="canRefund" class="receipt-refund-actions">
-              <p class="receipt-refund-note">Out bahan inventory pada tanggal transaksi akan dikurangi sesuai pemakaian resep dan jumlah item yang direfund.</p>
+              <p class="receipt-refund-note dependency-warning" role="note">
+                Refund membutuhkan pergerakan inventory pada tanggal transaksi. Jangan hapus History inventory
+                sebelum semua refund selesai. Jika History sudah terhapus, hentikan dan minta admin memulihkan
+                pergerakannya terlebih dahulu.
+              </p>
               <label class="receipt-refund-reason">
                 Alasan refund
                 <textarea
@@ -495,6 +499,14 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 .receipt-print-brand .receipt-print-address { max-width: 100%; font-size: 0.65rem; letter-spacing: normal; line-height: 1.35; }
 .receipt-print-brand .receipt-refund-print-title { color: #23332d; font-size: 1.35rem; font-weight: 900; letter-spacing: 0.12em; }
 .receipt-refund-note { flex: 1 1 100%; margin: 0; color: #64746d; font-size: 0.75rem; }
+.receipt-refund-note.dependency-warning {
+  padding: 0.65rem;
+  border: 1px solid #f0c36d;
+  border-radius: 0.5rem;
+  background: #fff8e6;
+  color: #6b4c00;
+  line-height: 1.45;
+}
 
 .receipt-refund-print-choice {
   display: flex;

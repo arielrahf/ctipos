@@ -1191,12 +1191,19 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-title"
-        aria-describedby="delete-description"
+        :aria-describedby="isTester
+          ? 'delete-description'
+          : 'delete-description delete-dependency-warning'"
       >
         <h2 id="delete-title">Hapus History?</h2>
         <p id="delete-description">
           Hapus semua History {{ areaLabel }} tanggal {{ deletingDate }},
           termasuk Opening dan Closing? Data ini akan hilang dari Export Excel dan tidak dapat dipulihkan.
+        </p>
+        <p v-if="!isTester" id="delete-dependency-warning" class="dependency-warning" role="note">
+          Sebelum menghapus, selesaikan refund yang masih diperlukan atau hapus transaksi Kasir terkait
+          selagi pergerakan inventory tanggal ini masih tersedia. Jika masih ada pemakaian Kasir yang
+          belum direfund, sistem akan menolak penghapusan.
         </p>
         <p v-if="isTester" class="local-note">
           Data Testing hanya dihapus dari penyimpanan lokal browser ini.
@@ -1218,11 +1225,15 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-cashier-order-title"
-        aria-describedby="delete-cashier-order-description"
+        aria-describedby="delete-cashier-order-description delete-cashier-order-warning"
       >
         <h2 id="delete-cashier-order-title">Hapus Pesanan Kasir?</h2>
         <p id="delete-cashier-order-description">
           Pesanan #{{ deletingCashierOrder.displayOrderNumber ?? deletingCashierOrder.id }} akan dihapus permanen dan Out bahan resepnya dikembalikan.
+        </p>
+        <p id="delete-cashier-order-warning" class="dependency-warning" role="note">
+          Pastikan History inventory pada tanggal transaksi masih tersedia. Jangan hapus History inventory
+          terlebih dahulu; jika pergerakannya sudah hilang, pulihkan dulu sebelum menghapus pesanan.
         </p>
         <div class="dialog-actions">
           <button type="button" class="secondary" :disabled="cashierOrderDeletePending" @click="cancelDeleteCashierOrder">
@@ -1561,6 +1572,15 @@ onUnmounted(() => {
 
 .confirmation-dialog p {
   line-height: 1.55;
+}
+
+.dependency-warning {
+  padding: 0.7rem 0.8rem;
+  border-left: 4px solid #b7791f;
+  border-radius: 0.35rem;
+  background: #fff8e6;
+  color: #6b4c00;
+  font-size: 0.88rem;
 }
 
 .local-note {
