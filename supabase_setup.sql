@@ -1682,24 +1682,96 @@ grant execute on function public.get_kasir_recipe_choices(text, text[]) to authe
 
 drop policy if exists "barista users can insert shared recipes" on public.barista_recipes_shared;
 drop policy if exists "admin users can insert shared recipes" on public.barista_recipes_shared;
-create policy "admin users can insert shared recipes"
+drop policy if exists "recipe roles can insert shared recipes" on public.barista_recipes_shared;
+create policy "recipe roles can insert shared recipes"
 on public.barista_recipes_shared for insert
 to authenticated with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
-  and updated_by = auth.uid()
+  updated_by = auth.uid()
+  and (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'barista'
+      and recipe_area = 'barista'
+      and is_prep_recipe
+    )
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'kitchen'
+      and recipe_area = 'kitchen'
+      and is_prep_recipe
+    )
+  )
 );
 
 drop policy if exists "barista users can update shared recipes" on public.barista_recipes_shared;
 drop policy if exists "admin users can update shared recipes" on public.barista_recipes_shared;
-create policy "admin users can update shared recipes"
+drop policy if exists "recipe roles can update shared recipes" on public.barista_recipes_shared;
+create policy "recipe roles can update shared recipes"
 on public.barista_recipes_shared for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  or (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'barista'
+    and recipe_area = 'barista'
+  )
+  or (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'kitchen'
+    and recipe_area = 'kitchen'
+  )
 )
 with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
-  and updated_by = auth.uid()
+  updated_by = auth.uid()
+  and (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'barista'
+      and recipe_area = 'barista'
+    )
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'kitchen'
+      and recipe_area = 'kitchen'
+    )
+  )
 );
+
+create or replace function public.guard_shared_recipe_area_updates()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+begin
+  if auth.uid() is null or actor_role = 'admin' then
+    return new;
+  end if;
+
+  if not (
+    (actor_role = 'barista' and old.recipe_area = 'barista')
+    or (actor_role = 'kitchen' and old.recipe_area = 'kitchen')
+  ) then
+    raise exception 'Role hanya dapat mengubah resep di area sendiri.';
+  end if;
+
+  if new.recipe_area is distinct from old.recipe_area
+    or new.is_prep_recipe is distinct from old.is_prep_recipe
+    or new.is_active is distinct from old.is_active
+    or new.name is distinct from old.name
+    or new.category is distinct from old.category
+    or new.menu_group is distinct from old.menu_group then
+    raise exception 'Barista/Kitchen hanya dapat mengubah bahan dan takaran resep area sendiri.';
+  end if;
+
+  return new;
+end;
+$$;
+alter function public.guard_shared_recipe_area_updates() owner to postgres;
+revoke all on function public.guard_shared_recipe_area_updates() from public, anon, authenticated;
+
+drop trigger if exists trg_guard_shared_recipe_area_updates on public.barista_recipes_shared;
+create trigger trg_guard_shared_recipe_area_updates
+before update on public.barista_recipes_shared
+for each row execute function public.guard_shared_recipe_area_updates();
 
 drop policy if exists "admin users can insert inventory catalog" on public.inventory_catalog_items;
 create policy "admin users can insert inventory catalog"
@@ -2714,6 +2786,10 @@ using (
     coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'barista'
     and recipe_area = 'barista'
   )
+  or (
+    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'kitchen'
+    and recipe_area = 'kitchen'
+  )
 );
 
 insert into storage.buckets (
@@ -2739,7 +2815,7 @@ with check (
   bucket_id = 'kasir-menu-images'
   and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
     = 'admin'
-  and name ~ '^barista/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
+  and name ~ '^(barista|kitchen)/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
 );
 create policy "barista admin delete kasir menu images"
 on storage.objects for delete to authenticated
@@ -2747,7 +2823,7 @@ using (
   bucket_id = 'kasir-menu-images'
   and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
     = 'admin'
-  and name ~ '^barista/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
+  and name ~ '^(barista|kitchen)/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
 );
 
 insert into storage.buckets (
@@ -2925,14 +3001,16 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  target_area text;
 begin
-  if actor_role not in ('barista', 'admin') then
-    raise exception 'Hanya Barista atau admin yang dapat mengatur ketersediaan menu Barista.';
+  if actor_role not in ('barista', 'kitchen', 'admin') then
+    raise exception 'Role ini tidak memiliki akses untuk mengatur ketersediaan menu.';
   end if;
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk tidak valid.';
   end if;
+  target_area := case when actor_role = 'admin' then 'barista' else actor_role end;
 
   if p_action = 'set_stock' then
     if p_stock is null or p_stock < 0 then
@@ -2942,25 +3020,25 @@ begin
     set menu_stock_limit = p_stock,
         menu_stock_remaining = p_stock,
         updated_at = now()
-    where id = p_product_id and recipe_area = 'barista';
+    where id = p_product_id and recipe_area = target_area;
   elsif p_action = 'sold_out' then
     update public.products
     set is_sold_out = true,
         updated_at = now()
-    where id = p_product_id and recipe_area = 'barista';
+    where id = p_product_id and recipe_area = target_area;
   elsif p_action = 'cancel_sold_out' then
     update public.products
     set is_sold_out = false,
         menu_stock_limit = 0,
         menu_stock_remaining = 0,
         updated_at = now()
-    where id = p_product_id and recipe_area = 'barista';
+    where id = p_product_id and recipe_area = target_area;
   else
     raise exception 'Aksi ketersediaan menu tidak valid.';
   end if;
 
   if not found then
-    raise exception 'Menu Barista tidak ditemukan.';
+    raise exception 'Menu tidak ditemukan atau berada di luar area yang dapat dikelola.';
   end if;
 end;
 $$;
@@ -2982,33 +3060,42 @@ set search_path = public, pg_temp
 as $$
 declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  image_area text;
   image_filename text;
 begin
   if lower(actor_role) <> 'admin' then
-    raise exception 'Hanya admin yang dapat mengubah gambar menu Barista.';
+    raise exception 'Hanya admin yang dapat mengubah gambar menu.';
   end if;
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk gambar tidak valid.';
   end if;
 
   if p_image_path is not null then
+    image_area := split_part(p_image_path, '/', 1);
     image_filename := split_part(p_image_path, '/', 3);
     if length(p_image_path) > 160
       or array_length(string_to_array(p_image_path, '/'), 1) <> 3
-      or split_part(p_image_path, '/', 1) <> 'barista'
+      or image_area not in ('barista', 'kitchen')
       or split_part(p_image_path, '/', 2) <> p_product_id::text
       or image_filename !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$' then
       raise exception 'Path gambar menu tidak valid.';
+    end if;
+  else
+    select recipe_area into image_area
+    from public.products
+    where id = p_product_id;
+    if not found then
+      raise exception 'Menu produk tidak ditemukan.';
     end if;
   end if;
 
   update public.products
   set image_url = p_image_path,
       updated_at = now()
-  where id = p_product_id and recipe_area = 'barista';
+  where id = p_product_id and recipe_area = image_area;
 
   if not found then
-    raise exception 'Menu Barista tidak ditemukan.';
+    raise exception 'Menu tidak ditemukan di area gambar yang sesuai.';
   end if;
 end;
 $$;
@@ -5925,6 +6012,57 @@ $$;
 alter function public.enqueue_push_notification(text, uuid, text, text, jsonb) owner to postgres;
 revoke all on function public.enqueue_push_notification(text, uuid, text, text, jsonb)
   from public, anon, authenticated;
+
+create or replace function public.wake_push_notification_worker()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  push_function_url text;
+  push_cron_secret text;
+begin
+  select decrypted_secret
+  into push_function_url
+  from vault.decrypted_secrets
+  where name = 'push_function_url';
+
+  select decrypted_secret
+  into push_cron_secret
+  from vault.decrypted_secrets
+  where name = 'push_cron_secret';
+
+  if nullif(trim(push_function_url), '') is null
+    or nullif(trim(push_cron_secret), '') is null then
+    raise exception 'URL atau secret push worker belum dikonfigurasi di Vault.';
+  end if;
+
+  perform net.http_post(
+    url := push_function_url,
+    headers := jsonb_build_object(
+      'content-type', 'application/json',
+      'x-push-cron-secret', push_cron_secret
+    ),
+    body := '{}'::jsonb
+  );
+  return new;
+end;
+$$;
+alter function public.wake_push_notification_worker() owner to postgres;
+revoke all on function public.wake_push_notification_worker() from public, anon, authenticated;
+
+drop trigger if exists trg_push_notification_outbox_wake_worker
+  on public.push_notification_outbox;
+-- The worker inserts reminder events itself; Cron dispatches those without waking another worker.
+create trigger trg_push_notification_outbox_wake_worker
+after insert on public.push_notification_outbox
+for each row
+when (
+  new.event_key not like 'attendance:%'
+  and new.event_key not like 'inventory:%'
+)
+execute function public.wake_push_notification_worker();
 
 create or replace function public.enqueue_shift_swap_push_notifications()
 returns trigger

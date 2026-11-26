@@ -95,11 +95,11 @@ Push memerlukan Firebase dan Supabase; unit test/build lokal saja belum mengirim
    npx supabase link --project-ref PROJECT_REF
    npx supabase functions deploy push-notifications
    ```
-5. Aktifkan ekstensi `pg_cron`, `pg_net`, dan Vault pada Supabase. Simpan URL `https://PROJECT_REF.supabase.co/functions/v1/push-notifications` dan nilai `PUSH_CRON_SECRET` yang sama di Vault dengan nama `push_function_url` dan `push_cron_secret`. Jadwalkan SQL berikut setiap lima menit:
+5. Aktifkan ekstensi `pg_cron`, `pg_net`, dan Vault pada Supabase. Simpan URL `https://PROJECT_REF.supabase.co/functions/v1/push-notifications` dan nilai `PUSH_CRON_SECRET` yang sama di Vault dengan nama `push_function_url` dan `push_cron_secret`. Trigger pada outbox memanggil worker segera untuk event permintaan; Cron tetap dijadwalkan setiap satu menit untuk reminder dan retry:
    ```sql
    select cron.schedule(
-     'push-notifications-every-five-minutes',
-     '*/5 * * * *',
+     'push-notifications-every-minute',
+     '* * * * *',
      $$
        select net.http_post(
          url := (select decrypted_secret from vault.decrypted_secrets where name = 'push_function_url'),
