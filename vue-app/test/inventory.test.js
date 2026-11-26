@@ -28,6 +28,7 @@ import {
   normalizeRecipeComposition,
   partitionSharedRecipes,
   normalizeRecipeIngredients,
+  normalizeRecipeModifiers,
   normalizeRecipeOverrides,
   normalizeSharedRecipes,
   recipeOutIsLocked,
@@ -39,7 +40,16 @@ test("staff access follows role, shift schedule, time, and Sunday rules", () => 
     getInventoryShiftAccess({
       role: "waiter",
       date: "2026-11-18",
-      minute: 10 * 60,
+      minute: 9 * 60 + 29,
+      scheduledShift: "M"
+    }).shifts,
+    []
+  );
+  assert.deepEqual(
+    getInventoryShiftAccess({
+      role: "waiter",
+      date: "2026-11-18",
+      minute: 9 * 60 + 30,
       scheduledShift: "M"
     }).shifts,
     ["Opening"]
@@ -65,6 +75,40 @@ test("staff access follows role, shift schedule, time, and Sunday rules", () => 
   );
 });
 
+test("staff inventory windows match scheduled M, MD, and E hours", () => {
+  const access = (role, shift, minute) => getInventoryShiftAccess({
+    role,
+    date: "2026-11-18",
+    minute,
+    scheduledShift: shift
+  }).shifts;
+
+  assert.deepEqual(access("waiter", "MD", 14 * 60 - 1), []);
+  assert.deepEqual(access("waiter", "MD", 14 * 60), ["Middle"]);
+  assert.deepEqual(access("barista", "MD", 22 * 60), ["Middle"]);
+  assert.deepEqual(access("barista", "MD", 22 * 60 + 1), []);
+  assert.deepEqual(access("waiter", "E", 16 * 60 - 1), []);
+  assert.deepEqual(access("waiter", "E", 16 * 60), ["Closing"]);
+  assert.deepEqual(access("waiter", "E", 23 * 60 + 59), ["Closing"]);
+  assert.deepEqual(access("waiter", "OFF", 17 * 60), []);
+});
+
+test("Kitchen Opening and Closing access follows its scheduled shift hours", () => {
+  const access = (shift, minute) => getInventoryShiftAccess({
+    role: "kitchen",
+    date: "2026-11-18",
+    minute,
+    scheduledShift: shift
+  }).shifts;
+
+  assert.deepEqual(access("M", 9 * 60 + 29), []);
+  assert.deepEqual(access("M", 9 * 60 + 30), ["Opening", "Closing"]);
+  assert.deepEqual(access("MD", 13 * 60), ["Opening", "Closing"]);
+  assert.deepEqual(access("MD", 21 * 60 + 1), []);
+  assert.deepEqual(access("E", 16 * 60), ["Opening", "Closing"]);
+  assert.deepEqual(access("MS", 20 * 60), []);
+});
+
 test("admin and tester access preserve their different closing behavior", () => {
   assert.deepEqual(
     getInventoryShiftAccess({
@@ -86,11 +130,11 @@ test("admin and tester access preserve their different closing behavior", () => 
   );
 });
 
-test("Evening closing grace applies only until 01:00 for the prior operation date", () => {
+test("Evening closing grace applies at 00:00 for the prior operation date", () => {
   const access = getInventoryShiftAccess({
     role: "barista",
     date: "2026-11-17",
-    minute: 30,
+    minute: 0,
     previousDate: "2026-11-16",
     previousShift: "E"
   });
@@ -99,11 +143,21 @@ test("Evening closing grace applies only until 01:00 for the prior operation dat
     getInventoryShiftAccess({
       role: "barista",
       date: "2026-11-17",
-      minute: 61,
+      minute: 1,
       previousDate: "2026-11-16",
       previousShift: "E"
     }).shifts,
     []
+  );
+  assert.deepEqual(
+    getInventoryShiftAccess({
+      role: "kitchen",
+      date: "2026-11-17",
+      minute: 0,
+      previousDate: "2026-11-16",
+      previousShift: "E"
+    }).shifts,
+    ["Opening", "Closing"]
   );
 });
 
@@ -732,9 +786,9 @@ test("yield-only Kasir racikan modifiers keep recipe inputs fixed per menu", () 
   ), [["Coffee Beans", 36, "g", "barista"]]);
 });
 
-test("Long Shot on a Kasir choice group preserves the selected bean and its stock amount", () => {
+test("text-only and legacy choice Kasir modifiers appear without changing selected inventory", () => {
   const [recipe] = normalizeSharedRecipes([{
-    id: "menu-choice-long-shot",
+    id: "menu-text-long-shot",
     name: "Kopi Susu",
     category: "Coffee",
     recipe_area: "barista",
@@ -747,18 +801,40 @@ test("Long Shot on a Kasir choice group preserves the selected bean and its stoc
         { id: "almond", area: "barista", name: "Almond Biscoti House Blend", amount: 18, unit: "g" }
       ]
     }],
-    kasir_modifiers: [{
-      id: "long-shot",
-      name: "Long Shot",
-      area: "choice",
-      choice_id: "beans-choice",
-      ingredient_name: "Beans",
-      amount: 60,
-      unit: "ml",
-      scale_mode: "yield_only"
-    }]
+    kasir_modifiers: [
+      {
+        id: "long-shot",
+        name: "Long Shot",
+        area: "text",
+        scale_mode: "text"
+      },
+      {
+        id: "legacy-strong",
+        name: "Strong",
+        area: "choice",
+        choice_id: "beans-choice",
+        ingredient_name: "Beans",
+        amount: 60,
+        unit: "ml",
+        scale_mode: "yield_only"
+      }
+    ]
   }]);
 
+  assert.deepEqual(recipe.kasir_modifiers[0], {
+    id: "long-shot",
+    name: "Long Shot",
+    area: "text",
+    ingredient_name: "",
+    scale_mode: "text"
+  });
+  assert.deepEqual(recipe.kasir_modifiers[1], {
+    id: "legacy-strong",
+    name: "Strong",
+    area: "text",
+    ingredient_name: "",
+    scale_mode: "text"
+  });
   assert.deepEqual(expandRecipeIngredients(
     [recipe],
     recipe.id,
@@ -775,14 +851,14 @@ test("Long Shot on a Kasir choice group preserves the selected bean and its stoc
     false,
     ["long-shot"]
   ), [["Almond Biscoti House Blend", 36, "g", "barista"]]);
-  assert.throws(() => expandRecipeIngredients(
-    [recipe],
-    recipe.id,
-    1,
-    [],
-    true,
-    ["long-shot"]
-  ), /Pilih Beans sebelum memilih modifier/);
+  assert.throws(() => normalizeRecipeModifiers([{
+    id: "invalid-text",
+    name: "Strong",
+    area: "text",
+    amount: 60,
+    unit: "ml",
+    scale_mode: "text"
+  }]), /tidak valid/);
 });
 
 test("Kasir menu titles sync even when shared recipe ingredients are incomplete", () => {

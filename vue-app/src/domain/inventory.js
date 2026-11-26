@@ -1,17 +1,29 @@
-export const INVENTORY_SHIFTS = ["Opening", "Closing", "Middle"];
+import { getShiftMinuteRange } from "../../../supabase/functions/_shared/shiftSchedule.js";
 
-const SHIFT_WINDOWS = {
-  Opening: { start: 540, end: 1050, label: "09.00–17.30" },
-  Closing: { start: 1051, end: 1439, label: "17.31–01.00 hari berikutnya" },
-  Middle: { start: 750, end: 1350, label: "12.30–22.30" }
-};
+export const INVENTORY_SHIFTS = ["Opening", "Closing", "Middle"];
 
 const SHIFTS_BY_CODE = {
   M: ["Opening"],
   E: ["Closing"],
   MD: ["Middle"],
-  OFF: INVENTORY_SHIFTS
+  OFF: []
 };
+
+function scheduledShiftWindow(code, role) {
+  const range = getShiftMinuteRange(code, role);
+  if (!range) return null;
+  const end = range.endMinute === 24 * 60 ? 24 * 60 - 1 : range.endMinute;
+  return {
+    start: range.startMinute,
+    end,
+    label: `${formatShiftMinute(range.startMinute)}–${formatShiftMinute(range.endMinute)}`
+  };
+}
+
+function formatShiftMinute(minute) {
+  if (minute === 24 * 60) return "00.00";
+  return `${String(Math.floor(minute / 60)).padStart(2, "0")}.${String(minute % 60).padStart(2, "0")}`;
+}
 
 export function todayJakarta(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en", {
@@ -84,17 +96,7 @@ export function getInventoryShiftAccess({
     };
   }
 
-  if (role === "kitchen") {
-    const shifts = minute >= SHIFT_WINDOWS.Middle.start && minute <= SHIFT_WINDOWS.Middle.end
-      ? ["Opening", "Closing"]
-      : [];
-    return {
-      shifts,
-      message: "Kitchen dapat mengisi Opening atau Closing pukul 12.30–22.30."
-    };
-  }
-
-  if (!["waiter", "barista"].includes(role)) {
+  if (!["waiter", "barista", "kitchen"].includes(role)) {
     return { shifts: [], message: "Role akun ini tidak memiliki akses inventory." };
   }
 
@@ -105,15 +107,31 @@ export function getInventoryShiftAccess({
   const closingGrace =
     (scheduledForGraceDate ||
       (scheduledShift == null && previousDate === graceDate && previousShift === "E")) &&
-    minute <= 60 &&
+    minute === 0 &&
     !isSundayDate(date) &&
     !isSundayDate(graceDate);
   const code = closingGrace ? "E" : scheduledShift;
+  if (!code) {
+    return { shifts: [], message: "Jadwal shift hari ini belum tersedia." };
+  }
+  if (code === "OFF") {
+    return { shifts: [], message: "Shift OFF. Inventory tidak dapat diisi." };
+  }
   if (code === "MS") {
     return { shifts: [], message: "Aturan inventory untuk Morning Split (MS) belum ditentukan." };
   }
-  if (!code) {
-    return { shifts: [], message: "Jadwal shift hari ini belum tersedia." };
+  const window = scheduledShiftWindow(code, role);
+  if (!window) return { shifts: [], message: "Kode shift belum memiliki aturan inventory." };
+  const withinShift = minute >= window.start && minute <= window.end;
+
+  if (role === "kitchen") {
+    const shifts = withinShift || closingGrace ? ["Opening", "Closing"] : [];
+    return {
+      shifts,
+      message: shifts.length
+        ? ""
+        : `Kitchen dapat mengisi Opening atau Closing selama shift ${window.label} WIB.`
+    };
   }
 
   const eligible = [...(SHIFTS_BY_CODE[code] || [])];
@@ -121,16 +139,13 @@ export function getInventoryShiftAccess({
     const middleIndex = eligible.indexOf("Middle");
     if (middleIndex >= 0) eligible.splice(middleIndex, 1);
   }
-  const shifts = eligible.filter(shift =>
-    (minute >= SHIFT_WINDOWS[shift].start && minute <= SHIFT_WINDOWS[shift].end) ||
-    (shift === "Closing" && closingGrace)
-  );
+  const shifts = withinShift || closingGrace ? eligible : [];
   return {
     shifts,
     message: shifts.length
       ? ""
       : eligible.length
-        ? `Waktu pengisian shift ini ${eligible.map(shift => SHIFT_WINDOWS[shift].label).join(", ")} WIB.`
+        ? `Waktu pengisian shift ini ${window.label} WIB.`
         : closingSubmitted
           ? "Middle tidak dapat diubah setelah Closing disubmit."
           : "Kode shift belum memiliki aturan inventory."

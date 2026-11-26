@@ -1214,6 +1214,8 @@ declare
   jakarta_now timestamp without time zone := now() at time zone 'Asia/Jakarta';
   jakarta_date date;
   minute_of_day integer;
+  shift_start_minute integer;
+  shift_end_minute integer;
   is_closing_grace boolean := false;
 begin
   if p_inventory_area not in ('waiter', 'kitchen', 'barista') then
@@ -1222,14 +1224,14 @@ begin
   jakarta_date := jakarta_now::date;
   minute_of_day := extract(hour from jakarta_now)::integer * 60
     + extract(minute from jakarta_now)::integer;
-  is_closing_grace := actor_role in ('waiter', 'barista')
+  is_closing_grace := actor_role in ('waiter', 'barista', 'kitchen')
     and p_inventory_shift = 'Closing'
     and p_operational_date = jakarta_date - 1
-    and minute_of_day <= 60
+    and minute_of_day = 0
     and extract(dow from jakarta_date) <> 0
     and extract(dow from p_operational_date) <> 0;
   if p_operational_date <> jakarta_date and not is_closing_grace then
-    raise exception 'Tanggal operasional hanya boleh tanggal hari ini, kecuali Closing Evening Shift sampai pukul 01.00 hari berikutnya (Asia/Jakarta).';
+    raise exception 'Tanggal operasional hanya boleh hari ini, kecuali Closing Evening sampai pukul 00.00 hari berikutnya (Asia/Jakarta).';
   end if;
   if p_inventory_shift not in ('Opening', 'Closing', 'Middle') then
     raise exception 'Shift inventory tidak valid.';
@@ -1257,50 +1259,65 @@ begin
     raise exception 'Hari Minggu OFF. Role ini hanya dapat melihat data.';
   end if;
 
+  shift_code := public.inventory_schedule_code(actor_role, p_operational_date);
+  if shift_code is null then
+    raise exception 'Jadwal shift hari ini belum tersedia untuk akun ini.';
+  end if;
+  if shift_code = 'OFF' then
+    raise exception 'Shift OFF. Inventory tidak dapat diisi.';
+  end if;
+  if shift_code = 'MS' then
+    raise exception 'Aturan inventory untuk Morning Split (MS) belum ditentukan.';
+  end if;
+  if is_closing_grace and shift_code <> 'E' then
+    raise exception 'Waktu tambahan pukul 00.00 hanya untuk Evening Shift.';
+  end if;
+
   if actor_role = 'kitchen' then
     if p_inventory_shift = 'Middle' then
       raise exception 'Kitchen hanya dapat mengisi Opening atau Closing.';
     end if;
-    if minute_of_day < 750 or minute_of_day > 1350 then
-      raise exception 'Kitchen dapat mengisi Opening atau Closing pukul 12.30–22.30 WIB.';
+    if shift_code = 'M' then
+      shift_start_minute := 570;
+      shift_end_minute := 1050;
+    elsif shift_code = 'MD' then
+      shift_start_minute := 780;
+      shift_end_minute := 1260;
+    elsif shift_code = 'E' then
+      shift_start_minute := 960;
+      shift_end_minute := 1439;
+    else
+      raise exception 'Kode shift belum memiliki aturan inventory.';
     end if;
-    return;
-  end if;
-
-  if extract(dow from p_operational_date) <> 0 then
-    shift_code := public.inventory_schedule_code(actor_role, p_operational_date);
-    if shift_code is null then
-      raise exception 'Jadwal shift hari ini belum tersedia untuk akun ini.';
-    end if;
-
-    if shift_code = 'MS' then
-      raise exception 'Aturan inventory untuk Morning Split (MS) belum ditentukan.';
-    end if;
-
-    if is_closing_grace and shift_code <> 'E' then
-      raise exception 'Waktu tambahan sampai pukul 01.00 hanya untuk Evening Shift.';
-    end if;
-
-    if shift_code <> 'OFF' then
-      if shift_code = 'M' and p_inventory_shift <> 'Opening' then
+  else
+    if shift_code = 'M' then
+      if p_inventory_shift <> 'Opening' then
         raise exception 'Morning Shift hanya dapat mengisi Opening.';
-      elsif shift_code = 'E' and p_inventory_shift <> 'Closing' then
-        raise exception 'Evening Shift hanya dapat mengisi Closing.';
-      elsif shift_code = 'MD' and p_inventory_shift <> 'Middle' then
-        raise exception 'Middle Shift hanya dapat mengisi pergerakan harian.';
-      elsif shift_code not in ('M', 'E', 'MD') then
-        raise exception 'Kode shift belum memiliki aturan inventory.';
       end if;
+      shift_start_minute := 570;
+      shift_end_minute := 1050;
+    elsif shift_code = 'MD' then
+      if p_inventory_shift <> 'Middle' then
+        raise exception 'Middle Shift hanya dapat mengisi pergerakan harian.';
+      end if;
+      shift_start_minute := 840;
+      shift_end_minute := 1320;
+    elsif shift_code = 'E' then
+      if p_inventory_shift <> 'Closing' then
+        raise exception 'Evening Shift hanya dapat mengisi Closing.';
+      end if;
+      shift_start_minute := 960;
+      shift_end_minute := 1439;
+    else
+      raise exception 'Kode shift belum memiliki aturan inventory.';
     end if;
   end if;
 
-  if p_inventory_shift = 'Opening' and (minute_of_day < 540 or minute_of_day > 1050) then
-    raise exception 'Waiter/Barista dapat mengisi Opening pukul 09.00–17.30 WIB.';
-  elsif p_inventory_shift = 'Closing'
-    and not ((minute_of_day >= 1051 and minute_of_day <= 1439) or is_closing_grace) then
-    raise exception 'Waiter/Barista dapat mengisi Closing pukul 17.31–23.59 WIB, atau sampai 01.00 hari berikutnya untuk Evening Shift.';
-  elsif p_inventory_shift = 'Middle' and (minute_of_day < 750 or minute_of_day > 1350) then
-    raise exception 'Waiter/Barista dapat mengisi Middle pukul 12.30–22.30 WIB.';
+  if not (
+    (minute_of_day >= shift_start_minute and minute_of_day <= shift_end_minute)
+    or is_closing_grace
+  ) then
+    raise exception 'Inventory hanya dapat diisi selama jam shift terjadwal.';
   end if;
 end;
 $$;
@@ -3540,7 +3557,6 @@ declare
   modifier_area text;
   modifier_scale_mode text;
   component_recipe_id text;
-  choice_id text;
   ingredient_name text;
   modifier_amount numeric;
   modifier_unit text;
@@ -3587,7 +3603,6 @@ begin
       'proportional'
     );
     component_recipe_id := trim(coalesce(modifier_entry ->> 'component_recipe_id', ''));
-    choice_id := trim(coalesce(modifier_entry ->> 'choice_id', ''));
     ingredient_name := trim(coalesce(modifier_entry ->> 'ingredient_name', ''));
     modifier_unit := public.normalize_kasir_recipe_unit(modifier_entry ->> 'unit');
     begin
@@ -3600,41 +3615,50 @@ begin
       or modifier_name = '' or length(modifier_name) > 80
       or (
         modifier_area not in ('waiter', 'barista', 'kitchen')
-        and modifier_area not in ('racikan', 'choice')
+        and modifier_area not in ('racikan', 'text')
       )
-      or ingredient_name = '' or length(ingredient_name) > 200
+      or (
+        modifier_area <> 'text'
+        and (ingredient_name = '' or length(ingredient_name) > 200)
+      )
       or (
         modifier_area = 'racikan'
         and (component_recipe_id = '' or length(component_recipe_id) > 200)
       )
       or (modifier_area <> 'racikan' and component_recipe_id <> '')
       or (
-        modifier_area = 'choice'
-        and (choice_id = '' or length(choice_id) > 200)
+        modifier_area = 'text'
+        and (
+          component_recipe_id <> ''
+          or modifier_amount is not null
+          or modifier_unit <> ''
+          or modifier_scale_mode <> 'text'
+        )
       )
-      or (modifier_area <> 'choice' and choice_id <> '')
       or (
         modifier_area = 'racikan'
         and modifier_scale_mode not in ('proportional', 'yield_only')
       )
-      or (modifier_area = 'choice' and modifier_scale_mode <> 'yield_only')
       or (
-        modifier_area not in ('racikan', 'choice')
+        modifier_area not in ('racikan', 'text')
         and modifier_scale_mode <> 'proportional'
       )
-      or (modifier_area = 'choice' and modifier_unit not in ('ml', 'l'))
-      or modifier_amount is null or modifier_amount <= 0
-      or modifier_unit = '' then
+      or (
+        modifier_area <> 'text'
+        and (modifier_amount is null or modifier_amount <= 0 or modifier_unit = '')
+      ) then
       raise exception 'Opsi Kasir "%" tidak lengkap atau tidak valid.', modifier_name;
     end if;
 
     target_key := case
       when modifier_area = 'racikan' then 'racikan|' || component_recipe_id
-      when modifier_area = 'choice' then 'choice|' || choice_id
+      when modifier_area = 'text' then 'text|' || modifier_id
       else modifier_area || '|' || public.normalize_kasir_recipe_name(ingredient_name)
     end;
-    label_key := target_key || '|' ||
-      public.normalize_kasir_recipe_name(modifier_name);
+    label_key := case
+      when modifier_area = 'text' then 'text|' || public.normalize_kasir_recipe_name(modifier_name)
+      else target_key || '|' || public.normalize_kasir_recipe_name(modifier_name)
+    end;
     if modifier_id = any(seen_ids) or target_key = any(seen_targets)
       or label_key = any(seen_labels) then
       raise exception 'ID opsi atau bahan target pada opsi Kasir duplikat.';
@@ -3643,7 +3667,9 @@ begin
     seen_targets := array_append(seen_targets, target_key);
     seen_labels := array_append(seen_labels, label_key);
 
-    if modifier_area = 'racikan' then
+    if modifier_area = 'text' then
+      null;
+    elsif modifier_area = 'racikan' then
       select * into component_row
       from public.barista_recipes_shared
       where id = component_recipe_id
@@ -3667,18 +3693,6 @@ begin
         ) is not null;
       if matching_ingredients <> 1 then
         raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu racikan langsung dengan satuan yang cocok.',
-          modifier_name;
-      end if;
-    elsif modifier_area = 'choice' then
-      select count(*) into matching_ingredients
-      from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
-      where jsonb_typeof(ingredient.value) = 'object'
-        and ingredient.value ->> 'type' = 'choice'
-        and ingredient.value ->> 'id' = choice_id
-        and public.normalize_kasir_recipe_name(ingredient.value ->> 'name')
-          = public.normalize_kasir_recipe_name(ingredient_name);
-      if matching_ingredients <> 1 then
-        raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu grup pilihan bahan.',
           modifier_name;
       end if;
     else
@@ -3850,6 +3864,14 @@ begin
       end if;
       selected_modifier_ids := array_append(selected_modifier_ids, selected_modifier_id);
     end loop;
+    for selected_modifier_id in
+      select configured.value ->> 'id'
+      from jsonb_array_elements(recipe_row.kasir_modifiers) as configured(value)
+      where configured.value ->> 'id' = any(selected_modifier_ids)
+        and configured.value ->> 'area' in ('text', 'choice')
+    loop
+      applied_modifier_ids := array_append(applied_modifier_ids, selected_modifier_id);
+    end loop;
   end if;
 
   for ingredient_entry in
@@ -3962,20 +3984,6 @@ begin
           coalesce(nullif(trim(ingredient_entry ->> 'name'), ''), 'bahan'),
           recipe_row.name;
       end if;
-      for modifier_entry in
-        select configured.value
-        from jsonb_array_elements(recipe_row.kasir_modifiers) as configured(value)
-        where configured.value ->> 'id' = any(selected_modifier_ids)
-          and configured.value ->> 'area' = 'choice'
-          and configured.value ->> 'choice_id' = choice_id
-      loop
-        selected_modifier_id := modifier_entry ->> 'id';
-        if selected_modifier_id = any(applied_modifier_ids) then
-          raise exception 'Pilih satu opsi saja untuk pilihan bahan "%" pada menu "%".',
-            ingredient_entry ->> 'name', recipe_row.name;
-        end if;
-        applied_modifier_ids := array_append(applied_modifier_ids, selected_modifier_id);
-      end loop;
       ingredient_entry := selected_choice_option;
     end if;
 
@@ -5770,3 +5778,285 @@ $$;
 alter function public.attendance_clock_out(text) owner to postgres;
 revoke all on function public.attendance_clock_out(text) from public, anon;
 grant execute on function public.attendance_clock_out(text) to authenticated;
+
+create table if not exists public.push_notification_devices (
+  token text primary key check (char_length(token) between 32 and 4096),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  platform text not null default 'android' check (platform = 'android'),
+  updated_at timestamptz not null default now()
+);
+create index if not exists push_notification_devices_user_idx
+  on public.push_notification_devices(user_id);
+alter table public.push_notification_devices enable row level security;
+revoke all on public.push_notification_devices from public, anon, authenticated;
+grant all on public.push_notification_devices to service_role;
+
+create table if not exists public.push_notification_outbox (
+  id uuid primary key default gen_random_uuid(),
+  event_key text not null unique,
+  recipient_user_id uuid not null references auth.users(id) on delete cascade,
+  title text not null,
+  body text not null,
+  data jsonb not null default '{}'::jsonb check (jsonb_typeof(data) = 'object'),
+  status text not null default 'pending'
+    check (status in ('pending', 'processing', 'sent', 'failed')),
+  attempts integer not null default 0 check (attempts >= 0),
+  next_attempt_at timestamptz not null default now(),
+  locked_at timestamptz,
+  last_error text,
+  created_at timestamptz not null default now(),
+  sent_at timestamptz
+);
+alter table public.push_notification_outbox
+  add column if not exists locked_at timestamptz;
+alter table public.push_notification_outbox
+  drop constraint if exists push_notification_outbox_status_check;
+alter table public.push_notification_outbox
+  add constraint push_notification_outbox_status_check
+  check (status in ('pending', 'processing', 'sent', 'failed'));
+create index if not exists push_notification_outbox_pending_idx
+  on public.push_notification_outbox(next_attempt_at, created_at, locked_at)
+  where status in ('pending', 'processing');
+alter table public.push_notification_outbox enable row level security;
+revoke all on public.push_notification_outbox from public, anon, authenticated;
+grant all on public.push_notification_outbox to service_role;
+
+create or replace function public.claim_push_notification_outbox(p_batch_size integer default 100)
+returns setof public.push_notification_outbox
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  with claimable as (
+    select id
+    from public.push_notification_outbox
+    where (status = 'pending' and next_attempt_at <= now())
+       or (status = 'processing' and locked_at < now() - interval '10 minutes')
+    order by created_at
+    limit greatest(1, least(coalesce(p_batch_size, 100), 100))
+    for update skip locked
+  )
+  update public.push_notification_outbox as outbox
+  set status = 'processing',
+      locked_at = now()
+  from claimable
+  where outbox.id = claimable.id
+  returning outbox.*;
+$$;
+alter function public.claim_push_notification_outbox(integer) owner to postgres;
+revoke all on function public.claim_push_notification_outbox(integer) from public, anon, authenticated;
+grant execute on function public.claim_push_notification_outbox(integer) to service_role;
+
+create or replace function public.register_push_notification_device(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+begin
+  if actor_id is null then
+    raise exception 'Login diperlukan untuk mendaftarkan perangkat notifikasi.';
+  end if;
+  if actor_role not in ('admin', 'waiter', 'kitchen', 'barista') then
+    raise exception 'Role akun tidak menerima notifikasi push.';
+  end if;
+  if p_token is null or char_length(trim(p_token)) not between 32 and 4096 then
+    raise exception 'Token perangkat push tidak valid.';
+  end if;
+
+  insert into public.push_notification_devices(token, user_id, platform, updated_at)
+  values (trim(p_token), actor_id, 'android', now())
+  on conflict (token) do update
+  set user_id = excluded.user_id,
+      platform = excluded.platform,
+      updated_at = excluded.updated_at;
+end;
+$$;
+alter function public.register_push_notification_device(text) owner to postgres;
+revoke all on function public.register_push_notification_device(text) from public, anon;
+grant execute on function public.register_push_notification_device(text) to authenticated;
+
+create or replace function public.unregister_push_notification_device(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Login diperlukan untuk menghapus perangkat notifikasi.';
+  end if;
+  if p_token is null or char_length(trim(p_token)) not between 32 and 4096 then
+    raise exception 'Token perangkat push tidak valid.';
+  end if;
+
+  delete from public.push_notification_devices
+  where token = trim(p_token)
+    and user_id = auth.uid();
+end;
+$$;
+alter function public.unregister_push_notification_device(text) owner to postgres;
+revoke all on function public.unregister_push_notification_device(text) from public, anon;
+grant execute on function public.unregister_push_notification_device(text) to authenticated;
+
+create or replace function public.enqueue_push_notification(
+  p_event_key text,
+  p_recipient_user_id uuid,
+  p_title text,
+  p_body text,
+  p_data jsonb
+)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  insert into public.push_notification_outbox(
+    event_key, recipient_user_id, title, body, data
+  )
+  values (
+    p_event_key, p_recipient_user_id, p_title, p_body, coalesce(p_data, '{}'::jsonb)
+  )
+  on conflict (event_key) do nothing;
+$$;
+alter function public.enqueue_push_notification(text, uuid, text, text, jsonb) owner to postgres;
+revoke all on function public.enqueue_push_notification(text, uuid, text, text, jsonb)
+  from public, anon, authenticated;
+
+create or replace function public.enqueue_shift_swap_push_notifications()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  admin_row record;
+  decision_label text;
+begin
+  if tg_op = 'INSERT' and new.status = 'pending' then
+    perform public.enqueue_push_notification(
+      'shift-swap:new:recipient:' || new.id::text,
+      new.recipient_id,
+      'Permintaan tukar shift baru',
+      new.requester_employee_name || ' ingin bertukar shift pada ' || new.shift_date::text || '.',
+      jsonb_build_object(
+        'page', 'schedule',
+        'request_type', 'swap',
+        'request_id', new.id::text
+      )
+    );
+
+    for admin_row in
+      select id
+      from auth.users
+      where raw_app_meta_data ->> 'role' = 'admin'
+    loop
+      perform public.enqueue_push_notification(
+        'shift-swap:new:admin:' || new.id::text || ':' || admin_row.id::text,
+        admin_row.id,
+        'Permintaan tukar shift baru',
+        new.requester_employee_name || ' mengajukan tukar shift pada ' || new.shift_date::text || '.',
+        jsonb_build_object(
+          'page', 'schedule',
+          'request_type', 'swap',
+          'request_id', new.id::text
+        )
+      );
+    end loop;
+  elsif tg_op = 'UPDATE' and new.status is distinct from old.status
+    and new.status in ('accepted', 'rejected') then
+    decision_label := case when new.status = 'accepted' then 'diterima' else 'ditolak' end;
+    perform public.enqueue_push_notification(
+      'shift-swap:decision:requester:' || new.id::text || ':' || new.status,
+      new.requester_id,
+      'Hasil permintaan tukar shift',
+      'Permintaan tukar shift kamu ' || decision_label || '.',
+      jsonb_build_object(
+        'page', 'schedule',
+        'request_type', 'swap',
+        'request_id', new.id::text
+      )
+    );
+    perform public.enqueue_push_notification(
+      'shift-swap:decision:recipient:' || new.id::text || ':' || new.status,
+      new.recipient_id,
+      'Status permintaan tukar shift',
+      'Permintaan tukar shift ' || decision_label || '.',
+      jsonb_build_object(
+        'page', 'schedule',
+        'request_type', 'swap',
+        'request_id', new.id::text
+      )
+    );
+  end if;
+
+  return new;
+end;
+$$;
+alter function public.enqueue_shift_swap_push_notifications() owner to postgres;
+revoke all on function public.enqueue_shift_swap_push_notifications() from public, anon, authenticated;
+
+drop trigger if exists trg_shift_swap_push_notifications
+  on public.schedule_shift_swap_requests;
+create trigger trg_shift_swap_push_notifications
+after insert or update on public.schedule_shift_swap_requests
+for each row execute function public.enqueue_shift_swap_push_notifications();
+
+create or replace function public.enqueue_leave_push_notifications()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  admin_row record;
+  decision_label text;
+begin
+  if tg_op = 'INSERT' and new.status = 'pending' then
+    for admin_row in
+      select id
+      from auth.users
+      where raw_app_meta_data ->> 'role' = 'admin'
+    loop
+      perform public.enqueue_push_notification(
+        'schedule-leave:new:' || new.id::text || ':' || admin_row.id::text,
+        admin_row.id,
+        'Pengajuan izin baru',
+        new.employee_name || ' mengajukan izin pada ' || new.leave_date::text || '.',
+        jsonb_build_object(
+          'page', 'schedule',
+          'request_type', 'leave',
+          'request_id', new.id::text
+        )
+      );
+    end loop;
+  elsif tg_op = 'UPDATE' and new.status is distinct from old.status
+    and new.status in ('approved', 'rejected') then
+    decision_label := case when new.status = 'approved' then 'disetujui' else 'ditolak' end;
+    perform public.enqueue_push_notification(
+      'schedule-leave:decision:' || new.id::text || ':' || new.status,
+      new.requester_id,
+      'Hasil pengajuan izin',
+      'Pengajuan izin kamu ' || decision_label || ' oleh Admin.',
+      jsonb_build_object(
+        'page', 'schedule',
+        'request_type', 'leave',
+        'request_id', new.id::text
+      )
+    );
+  end if;
+
+  return new;
+end;
+$$;
+alter function public.enqueue_leave_push_notifications() owner to postgres;
+revoke all on function public.enqueue_leave_push_notifications() from public, anon, authenticated;
+
+drop trigger if exists trg_schedule_leave_push_notifications
+  on public.schedule_leave_requests;
+create trigger trg_schedule_leave_push_notifications
+after insert or update on public.schedule_leave_requests
+for each row execute function public.enqueue_leave_push_notifications();

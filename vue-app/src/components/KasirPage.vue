@@ -7,6 +7,7 @@ import {
   buildShiftReport,
   calculateShiftCashVariance,
   isShiftTaxCharge,
+  mergeShiftReportOrders,
   summarizeShiftSales,
   sumShiftRevenue,
   sumShiftRevenueExcludingTax
@@ -18,7 +19,8 @@ import {
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
-  getShiftEndReportForRemoteUpdate
+  getShiftEndReportForRemoteUpdate,
+  reconcileCashierShiftHistory
 } from "../domain/shiftHistory.js";
 import {
   bestSellerProductKey,
@@ -72,6 +74,7 @@ const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
 const KASIR_SHIFTS_KEY = "kopinisihub.kasir.shifts.v1";
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
+let cashierShiftHistorySyncRequest = 0;
 
 const props = defineProps({
   employeeName: { type: String, default: "Kasir" },
@@ -505,14 +508,14 @@ const recipeModifierGroups = computed(() => {
   for (const modifier of editingCartProduct.value?.recipe_modifiers || []) {
     const key = modifier.area === "racikan"
       ? `racikan|${modifier.component_recipe_id}`
-      : modifier.area === "choice"
-        ? `choice|${modifier.choice_id}`
+      : modifier.area === "text"
+        ? `text|${modifier.id}`
         : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
     if (!groups.has(key)) {
       groups.set(key, {
         key,
         area: modifier.area,
-        ingredientName: modifier.ingredient_name,
+        ingredientName: modifier.ingredient_name || modifier.name,
         options: []
       });
     }
@@ -833,6 +836,45 @@ async function syncSharedCashierShift() {
   return mappedShift;
 }
 
+async function syncCashierShiftHistory() {
+  if (!supabase || !props.employeeId) {
+    throw new Error("Sesi akun Kasir tidak tersedia untuk menyinkronkan riwayat shift.");
+  }
+  const request = ++cashierShiftHistorySyncRequest;
+  const pageSize = 500;
+  const remoteShifts = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase
+      .from("kasir_shifts")
+      .select("id, cashier_id, employee_name, opening_cash, closing_cash, started_at, ended_at, order_sequence")
+      .eq("cashier_id", props.employeeId)
+      .order("started_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    remoteShifts.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+  }
+  if (request !== cashierShiftHistorySyncRequest) return shiftSessions.value;
+
+  const nextShifts = reconcileCashierShiftHistory(
+    remoteShifts,
+    shiftSessions.value,
+    props.employeeId
+  );
+  if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Sinkronisasi riwayat shift Kasir")) {
+    throw new Error(errorMessage.value || "Riwayat shift Kasir gagal disimpan di perangkat.");
+  }
+  shiftSessions.value = nextShifts;
+  if (!nextShifts.some(shift => shift.id === selectedShiftId.value)) {
+    selectedShiftId.value =
+      currentShift.value?.id ||
+      visibleShiftHistory.value[0]?.id ||
+      "";
+  }
+  return nextShifts;
+}
+
 async function loadDeviceData() {
   cashierStartupPhase.value = "loadingShift";
   cashierStartupError.value = "";
@@ -889,6 +931,7 @@ async function loadDeviceData() {
     } else {
       try {
         await syncSharedCashierShift();
+        await syncCashierShiftHistory();
         if (currentShift.value) {
           void syncCashierStartup();
         } else {
@@ -960,6 +1003,7 @@ async function retryCashierStartup() {
     cashierStartupError.value = "";
     cashierStartupErrorType.value = "";
     const shift = await syncSharedCashierShift();
+    await syncCashierShiftHistory();
     if (shift?.status === "open" || currentShift.value) {
       await syncCashierStartup();
     } else {
@@ -2083,10 +2127,10 @@ function cartItemNotes(item) {
     `${choice.choiceName}: ${choice.optionName}`
   );
   const recipeModifierNotes = (item.recipeModifiers || []).map(modifier =>
-    modifier.scaleMode === "yield_only"
-      ? modifier.choiceId
-        ? `${modifier.name} (${modifier.ingredientName}: ${modifier.amount} ${modifier.unit}, stok mengikuti bahan pilihan)`
-        : `${modifier.name} (${modifier.ingredientName}: ${modifier.amount} ${modifier.unit}, dosis bahan tetap)`
+    modifier.area === "text"
+      ? modifier.name
+      : modifier.scaleMode === "yield_only"
+        ? `${modifier.name} (${modifier.ingredientName}: ${modifier.amount} ${modifier.unit}, dosis bahan tetap)`
       : `${modifier.name} (${modifier.ingredientName})`
   );
   return [
@@ -2110,8 +2154,8 @@ function openCartItemCustomization(item) {
     (item.recipeModifiers || []).map(modifier => [
       modifier.area === "racikan"
         ? `racikan|${modifier.componentRecipeId}`
-        : modifier.area === "choice"
-          ? `choice|${modifier.choiceId}`
+        : modifier.area === "text"
+          ? `text|${modifier.id}`
           : `${modifier.area}|${modifier.ingredientName.toLocaleLowerCase("id-ID")}`,
       modifier.id
     ])
@@ -2154,8 +2198,8 @@ function saveCartItemCustomization() {
       (editingCartProduct.value?.recipe_modifiers || []).find(modifier =>
         (modifier.area === "racikan"
           ? `racikan|${modifier.component_recipe_id}`
-          : modifier.area === "choice"
-            ? `choice|${modifier.choice_id}`
+          : modifier.area === "text"
+            ? `text|${modifier.id}`
             : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`) === targetKey &&
         modifier.id === modifierId
       )
@@ -2165,9 +2209,8 @@ function saveCartItemCustomization() {
       id: modifier.id,
       name: modifier.name,
       area: modifier.area,
-      ingredientName: modifier.ingredient_name,
+      ingredientName: modifier.ingredient_name || modifier.name,
       componentRecipeId: modifier.component_recipe_id || "",
-      choiceId: modifier.choice_id || "",
       amount: modifier.amount,
       unit: modifier.unit,
       scaleMode: modifier.scale_mode || "proportional"
@@ -2589,12 +2632,18 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
     const reportEndedAt = shift.status === "open"
       ? new Date().toISOString()
       : shift.endedAt || new Date().toISOString();
+    const orderFields = "id, kasir_shift_id, payment_method_title, total, created_at, order_items(product_name, quantity, price, subtotal), order_charges(charge_type, charge_title, percentage, amount)";
     const ordersRequest = supabase
       .from("orders")
-      .select("id, payment_method_title, total, created_at, order_items(product_name, quantity, price, subtotal), order_charges(charge_type, charge_title, percentage, amount)")
+      .select(orderFields)
       .eq("created_by", employeeId)
       .gte("created_at", shift.startedAt)
       .lte("created_at", reportEndedAt)
+      .order("created_at", { ascending: true });
+    const linkedOrdersRequest = supabase
+      .from("orders")
+      .select(orderFields)
+      .eq("kasir_shift_id", shift.id)
       .order("created_at", { ascending: true });
     const refundsRequest = supabase
       .from("order_item_refunds")
@@ -2604,30 +2653,23 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       .lte("created_at", reportEndedAt)
       .order("created_at", { ascending: true });
 
-    const [loadedOrders, loadedRefundRows] = await Promise.all([
-      (async () => {
-        const rows = [];
-        for (let offset = 0; ; offset += 500) {
-          const { data, error } = await ordersRequest.range(offset, offset + 499);
-          if (error) throw error;
-          const page = data || [];
-          rows.push(...page);
-          if (page.length < 500) break;
-        }
-        return rows;
-      })(),
-      (async () => {
-        const rows = [];
-        for (let offset = 0; ; offset += 500) {
-          const { data, error } = await refundsRequest.range(offset, offset + 499);
-          if (error) throw error;
-          const page = data || [];
-          rows.push(...page);
-          if (page.length < 500) break;
-        }
-        return rows;
-      })()
+    const loadAllPages = async request => {
+      const rows = [];
+      for (let offset = 0; ; offset += 500) {
+        const { data, error } = await request.range(offset, offset + 499);
+        if (error) throw error;
+        const page = data || [];
+        rows.push(...page);
+        if (page.length < 500) break;
+      }
+      return rows;
+    };
+    const [timeBasedOrders, linkedOrders, loadedRefundRows] = await Promise.all([
+      loadAllPages(ordersRequest),
+      loadAllPages(linkedOrdersRequest),
+      loadAllPages(refundsRequest)
     ]);
+    const loadedOrders = mergeShiftReportOrders(timeBasedOrders, linkedOrders);
 
     const orderIds = [...new Set(loadedRefundRows.map(row => {
       const item = Array.isArray(row.order_item) ? row.order_item[0] : row.order_item;
@@ -2806,7 +2848,8 @@ function onSharedDataUpdated(event) {
   if (event.detail?.table === "kasir_shifts") {
     const hadOpenShift = Boolean(currentShift.value);
     void syncSharedCashierShift()
-      .then(shift => {
+      .then(async shift => {
+        await syncCashierShiftHistory();
         if (shift?.status === "open" && !cashierReady.value && !cashierStartupSyncing.value) {
           void syncCashierStartup();
         } else if (shift?.status === "closed" && hadOpenShift) {
@@ -2855,6 +2898,12 @@ watch(activeView, view => {
   statusMessage.value = "";
   menuDrawerOpen.value = false;
   if (view === "settings" && nativeBluetoothPrinting) void loadBluetoothPrinters();
+  if (view === "shift") {
+    void syncCashierShiftHistory().catch(error => {
+      console.error("Gagal menyinkronkan riwayat shift Kasir:", error);
+      errorMessage.value = `Riwayat shift Kasir gagal disinkronkan: ${error.message}`;
+    });
+  }
   const reportShift = currentShift.value || selectedShift.value;
   if (view === "settings" && reportShift) {
     const savedItemSales = reportShift.endShiftReport?.itemSales;
@@ -4253,18 +4302,30 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               v-for="group in recipeModifierGroups"
               :key="group.key"
               class="kasir-customization-note"
+              :class="{ 'kasir-text-option': group.area === 'text' }"
             >
-              {{ group.ingredientName }} · {{ group.area === "choice" ? "Pilihan bahan" : group.area === "racikan" ? "Racikan" : group.area }}
-              <select v-model="draftRecipeModifierSelections[group.key]">
-                <option value="">Normal</option>
-                <option
-                  v-for="modifier in group.options"
-                  :key="modifier.id"
-                  :value="modifier.id"
-                >
-                  {{ modifier.name }} · {{ modifier.amount }} {{ modifier.unit }}{{ modifier.scale_mode === "yield_only" ? (group.area === "choice" ? " · stok ikut " + group.ingredientName : " · dosis bahan tetap") : "" }}
-                </option>
-              </select>
+              <template v-if="group.area === 'text'">
+                <input
+                  type="checkbox"
+                  :checked="draftRecipeModifierSelections[group.key] === group.options[0]?.id"
+                  :aria-label="group.ingredientName"
+                  @change="draftRecipeModifierSelections[group.key] = $event.target.checked ? group.options[0].id : ''"
+                />
+                {{ group.ingredientName }}
+              </template>
+              <template v-else>
+                {{ group.ingredientName }} · {{ group.area === "racikan" ? "Racikan" : group.area }}
+                <select v-model="draftRecipeModifierSelections[group.key]">
+                  <option value="">Normal</option>
+                  <option
+                    v-for="modifier in group.options"
+                    :key="modifier.id"
+                    :value="modifier.id"
+                  >
+                    {{ modifier.name }} · {{ modifier.amount }} {{ modifier.unit }}{{ modifier.scale_mode === "yield_only" ? " · dosis bahan tetap" : "" }}
+                  </option>
+                </select>
+              </template>
             </label>
             <p v-if="recipeChoiceError" class="kasir-choice-error" role="alert">
               {{ recipeChoiceError }}
@@ -4669,6 +4730,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-customization-option input { width: 18px; height: 18px; accent-color: var(--kasir-primary); }
 .kasir-customization-note { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
 .kasir-customization-note input, .kasir-customization-note select { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; font: inherit; font-weight: 400; }
+.kasir-text-option { display: flex; align-items: center; gap: 8px; }
+.kasir-text-option input[type="checkbox"] { width: 18px; min-height: 18px; padding: 0; }
 .kasir-customization-note textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; }
 .kasir-choice-error { color: #b42318 !important; }
 .kasir-customer-order-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

@@ -7,6 +7,14 @@ export function isShiftTaxCharge(charge) {
     normalizedTitle(charge?.charge_title || charge?.title) === "tax service";
 }
 
+export function mergeShiftReportOrders(timeBasedOrders, linkedOrders) {
+  const ordersById = new Map();
+  for (const order of [...(timeBasedOrders || []), ...(linkedOrders || [])]) {
+    ordersById.set(String(order.id), order);
+  }
+  return [...ordersById.values()];
+}
+
 export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
   const paymentTotals = new Map();
   const ensurePaymentMethod = title => {

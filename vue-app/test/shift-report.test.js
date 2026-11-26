@@ -3,10 +3,36 @@ import { test } from "node:test";
 import {
   buildShiftReport,
   calculateShiftCashVariance,
+  mergeShiftReportOrders,
   summarizeShiftSales,
   sumShiftRevenue,
   sumShiftRevenueExcludingTax
 } from "../src/domain/shiftReport.js";
+
+test("shift report includes shift-linked orders missing from the time-based query without duplicates", () => {
+  const timeBasedOrder = {
+    id: 1,
+    payment_method_title: "Tunai",
+    total: 10000,
+    order_items: [{ product_name: "Kopi", quantity: 1, subtotal: 10000 }]
+  };
+  const linkedOrder = {
+    id: 2,
+    payment_method_title: "QRIS",
+    total: 15000,
+    order_items: [{ product_name: "Teh", quantity: 1, subtotal: 15000 }]
+  };
+  const mergedOrders = mergeShiftReportOrders(
+    [timeBasedOrder],
+    [timeBasedOrder, linkedOrder]
+  );
+  const report = buildShiftReport(mergedOrders);
+
+  assert.equal(mergedOrders.length, 2);
+  assert.equal(report.paymentTotals.find(payment => payment.title === "Tunai").grossAmount, 10000);
+  assert.equal(report.paymentTotals.find(payment => payment.title === "QRIS").grossAmount, 15000);
+  assert.deepEqual(report.itemSales.map(item => item.name), ["Kopi", "Teh"]);
+});
 
 test("shift report groups payments and calculates per-product prices and refund totals", () => {
   const report = buildShiftReport([

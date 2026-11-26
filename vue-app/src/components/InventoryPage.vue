@@ -36,6 +36,7 @@ const selectedDate = ref(
     ? localStorage.getItem("diw_v02_inventory_operational_date") || todayJakarta()
     : todayJakarta()
 );
+const currentMinute = ref(jakartaMinuteOfDay());
 const selectedShift = ref("Opening");
 const catalog = ref([]);
 const items = ref([]);
@@ -55,11 +56,12 @@ const statusMessage = ref("");
 const loadError = ref("");
 watchForToast(loadError);
 let loadRequestId = 0;
+let shiftWindowTimer;
 
 const shiftsAccess = computed(() => getInventoryShiftAccess({
   role: props.role,
   date: selectedDate.value,
-  minute: jakartaMinuteOfDay(),
+  minute: currentMinute.value,
   scheduledShift: scheduleByDate.value[selectedDate.value] || null,
   previousDate: previousISODate(selectedDate.value),
   previousShift: scheduleByDate.value[previousISODate(selectedDate.value)] || null,
@@ -85,9 +87,9 @@ const isOperationalDate = computed(() => {
   const today = todayJakarta();
   if (selectedDate.value === today) return true;
   return selectedDate.value === previousISODate(today) &&
-    ["waiter", "barista"].includes(props.role) &&
+    ["waiter", "barista", "kitchen"].includes(props.role) &&
     scheduleByDate.value[selectedDate.value] === "E" &&
-    jakartaMinuteOfDay() <= 60;
+    currentMinute.value === 0;
 });
 const canSubmit = computed(() =>
   !isReadOnly.value &&
@@ -276,6 +278,7 @@ function findCurrentUserShift(scheduleRow, date) {
 
 async function loadInventory() {
   const requestId = ++loadRequestId;
+  currentMinute.value = jakartaMinuteOfDay();
   pending.value = true;
   loadError.value = "";
   statusMessage.value = "";
@@ -298,11 +301,10 @@ async function loadInventory() {
     const graceDate = previousISODate(currentDate);
     if (
       !props.isTester &&
-      ["waiter", "barista"].includes(props.role) &&
+      ["waiter", "barista", "kitchen"].includes(props.role) &&
       selectedDate.value === currentDate &&
       scheduleByDate.value[graceDate] === "E" &&
-      jakartaMinuteOfDay() <= 60 &&
-      scheduleByDate.value[currentDate] !== "OFF"
+      currentMinute.value === 0
     ) {
       selectedDate.value = graceDate;
       await loadSchedules(graceDate);
@@ -753,11 +755,15 @@ watch(selectedShift, () => {
 
 onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  shiftWindowTimer = window.setInterval(() => {
+    currentMinute.value = jakartaMinuteOfDay();
+  }, 15_000);
   void loadInventory();
 });
 
 onUnmounted(() => {
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  if (shiftWindowTimer) window.clearInterval(shiftWindowTimer);
 });
 </script>
 

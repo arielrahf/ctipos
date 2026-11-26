@@ -79,3 +79,32 @@ export function getShiftEndReportForRemoteUpdate(remoteShiftId, matchingShift, p
   }
   return null;
 }
+
+export function reconcileCashierShiftHistory(remoteShifts, localShifts, fallbackEmployeeId = "") {
+  const localShiftsById = new Map(localShifts.map(shift => [shift.id, shift]));
+  return remoteShifts.map(remoteShift => {
+    const localShift = localShiftsById.get(remoteShift.id);
+    const endShiftReport = getShiftEndReportForRemoteUpdate(
+      remoteShift.id,
+      localShift,
+      localShift
+    );
+    return {
+      id: remoteShift.id,
+      employeeName: String(remoteShift.employee_name || "Kasir"),
+      employeeId: String(remoteShift.cashier_id || fallbackEmployeeId),
+      startedAt: remoteShift.started_at || localShift?.startedAt || "",
+      endedAt: remoteShift.ended_at || "",
+      openingCash: Number(remoteShift.opening_cash) || 0,
+      closingCash: remoteShift.closing_cash === null || remoteShift.closing_cash === undefined
+        ? null
+        : Number(remoteShift.closing_cash),
+      orderSequence: Number.isSafeInteger(Number(remoteShift.order_sequence))
+        ? Number(remoteShift.order_sequence)
+        : 0,
+      orderNumbers: localShift?.orderNumbers || {},
+      status: remoteShift.ended_at ? "closed" : "open",
+      ...(endShiftReport ? { endShiftReport } : {})
+    };
+  });
+}

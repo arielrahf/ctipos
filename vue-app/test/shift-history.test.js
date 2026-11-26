@@ -3,7 +3,8 @@ import { test } from "node:test";
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
-  getShiftEndReportForRemoteUpdate
+  getShiftEndReportForRemoteUpdate,
+  reconcileCashierShiftHistory
 } from "../src/domain/shiftHistory.js";
 
 const now = new Date(2025, 5, 23, 12);
@@ -71,4 +72,34 @@ test("remote shift updates preserve the matching previous End Shift report", () 
     ),
     null
   );
+});
+
+test("remote cashier shift history removes deleted local shifts and preserves local reports", () => {
+  const endShiftReport = { paymentTotals: [{ title: "Tunai", amount: 10000 }] };
+  const localShifts = [
+    {
+      id: "kept",
+      status: "closed",
+      orderNumbers: { "123": 4 },
+      endShiftReport
+    },
+    { id: "deleted", status: "closed" }
+  ];
+  const remoteShifts = [{
+    id: "kept",
+    cashier_id: "cashier-1",
+    employee_name: "Ariel",
+    opening_cash: 50000,
+    closing_cash: 70000,
+    started_at: "2025-06-23T08:00:00Z",
+    ended_at: "2025-06-23T16:00:00Z",
+    order_sequence: 4
+  }];
+
+  const reconciled = reconcileCashierShiftHistory(remoteShifts, localShifts);
+
+  assert.deepEqual(reconciled.map(shift => shift.id), ["kept"]);
+  assert.equal(reconciled[0].employeeId, "cashier-1");
+  assert.deepEqual(reconciled[0].orderNumbers, { "123": 4 });
+  assert.equal(reconciled[0].endShiftReport, endShiftReport);
 });

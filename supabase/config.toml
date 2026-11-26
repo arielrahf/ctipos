@@ -1,2 +1,5 @@
 [functions.manage-users]
 verify_jwt = true
+
+[functions.push-notifications]
+verify_jwt = false

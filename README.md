@@ -21,8 +21,8 @@
 - Role Kasir membuka POS Kasir secara otomatis setelah login; data POS memakai PostgreSQL Supabase dengan RLS dan fungsi checkout transaksional.
 - Tombol aktivasi admin pertama hanya muncul untuk UUID bootstrap saat belum ada admin.
 - Role Waiter, Kitchen, dan Barista melihat katalog inventory masing-masing dan mengisi sesuai izin shift.
-- Waiter/Barista mengikuti shift dan jam Jakarta: Morning→Opening (09.00–17.30), Evening→Closing (17.31–23.59, dengan kelonggaran sampai 01.00 hari berikutnya), Middle→pergerakan harian (12.30–22.30). Kelonggaran Closing hanya untuk jadwal Evening, dicatat ke tanggal operasional sebelumnya, dan tidak berlaku melewati hari Minggu yang tetap read-only. Middle mengganti total pergerakan harian sebelumnya, tersimpan bersama data hari itu, dan tidak menambah baris History tersendiri. Barista tetap hanya memiliki kolom In/Out pada Middle.
-- Kitchen dapat mengisi Opening atau Closing pukul 12.30–22.30. Admin dan Testing bebas dari batas shift/jam. Pada hari Minggu, Waiter/Kitchen/Barista hanya dapat melihat data, termasuk menu Request Order; dashboard menampilkan `Hari ini: OFF`. Opening hari Senin mengambil stok awal dari Closing terakhir sebelum Minggu (biasanya Sabtu).
+- Waiter/Barista mengikuti shift dan jam Jakarta: Morning→Opening (09.30–17.30), Evening→Closing (16.00–00.00, dicatat ke tanggal operasional sebelumnya tepat pada pukul 00.00), Middle→pergerakan harian (Server/Barista 14.00–22.00). Kitchen dapat mengisi Opening dan Closing selama jam jadwal M (09.30–17.30), MD (13.00–21.00), atau E (16.00–00.00). Kode OFF dan MS tidak dapat mengisi inventory. Middle mengganti total pergerakan harian sebelumnya, tersimpan bersama data hari itu, dan tidak menambah baris History tersendiri. Barista tetap hanya memiliki kolom In/Out pada Middle.
+- Admin dan Testing bebas dari batas shift/jam. Pada hari Minggu, Waiter/Kitchen/Barista hanya dapat melihat data, termasuk menu Request Order; dashboard menampilkan `Hari ini: OFF`. Opening hari Senin mengambil stok awal dari Closing terakhir sebelum Minggu (biasanya Sabtu).
 - Aturan inventory untuk kode Morning Split (MS) belum ditentukan; Waiter/Barista dengan kode MS belum dapat mengisi inventory.
 - Role Testing memiliki akses inventory semua area, History, dan Export tanpa Kelola akun, serta tetap dapat mengubah inventory lokal setelah Closing disubmit. Data Testing tersimpan di browser terpisah dari data Supabase, dan tanggal operasionalnya bebas dipilih.
 - Halaman Resep tersedia untuk Admin, Barista, Kitchen, dan Testing. Admin memilih area Barista atau Kitchen untuk menambah/mengedit takaran resep, mengarsipkan menu, dan mengatur harga Kasir. Barista dan Kitchen hanya dapat melihat judul, kategori, dan takaran resep pada area masing-masing. Resep bersama disimpan di Supabase `barista_recipes_shared` dengan pembeda `recipe_area`; harga dan area produk disimpan di `products`, lalu diperbarui ke Kasir melalui Realtime. Kebijakan RLS membatasi pembuatan/perubahan resep bersama dan harga Kasir ke Admin. Resep bawaan Barista yang belum tersimpan disinkronkan oleh Admin saat membuka halaman Resep. Menu baru mulai dengan harga dan stok 0; Admin dapat mengatur harga di halaman Resep dan stok melalui tab Stok Kasir. Pengarsipan menyembunyikan menu dari Resep aktif dan Kasir tanpa menghapus transaksi lama. Checkout tetap diproses meski resep tidak ditemukan atau sebagian bahannya belum cocok. Bahan yang cocok tetap dihitung dan dicatat ke Out secara atomik; bagian yang tidak cocok dilewati dan jumlahnya ditampilkan sebagai peringatan. Pembatalan membalikkan Out yang benar-benar tersimpan untuk resep Barista maupun Kitchen.
@@ -84,6 +84,37 @@
 12. Sapaan akun dan nama pengisi memakai `user_metadata.full_name` (atau `user_metadata.name`). Atur nama yang diinginkan di Supabase **Authentication → Users → pilih akun → User Metadata**, misalnya `{"full_name":"Ariel"}`. Untuk jadwal shift, nama dicocokkan dengan kolom **Nama** pada file Excel; alias yang didukung saat ini: Risky=RIKI, Candra=CHANDRA, Rizky B=RIZKI, dan Hazriel=Ariel. Nama lain dicocokkan tanpa membedakan kapitalisasi dan spasi berlebih. Role Waiter, Barista, dan Kitchen juga dicocokkan dengan divisinya; akun Admin dicocokkan berdasarkan nama tanpa membatasi divisi. Jika nama belum diisi, aplikasi menampilkan "Pengguna", bukan mengambil nama dari email. Catatan lama yang menyimpan email sebagai nama akan memakai display name akun yang sedang login bila cocok; email akun lain ditampilkan sebagai "Pengguna". SQL membatasi pembacaan inventory pada area akun (admin dapat membaca semua area) dan menolak tanggal operasional selain hari ini di zona waktu Asia/Jakarta.
 13. Akun Testing memakai autentikasi Supabase. Katalog, jadwal shift, tata kolom inventory, dan resep dasar Barista dibaca dari konfigurasi bersama Supabase secara hanya-baca. Submit, draft, History, dan Export inventory Testing tetap memakai data lokal browser (`diw_v02_testing`); perubahan resep memakai `diw_v02_testing_recipe_overrides`, dan simulasi/Upload Penjualan memakai `diw_v02_testing_recipe_sales`. Data tersebut tidak dikirim ke Supabase atau dicampur ke laporan Admin. Upload penjualan menerima Excel CafeKu `.xlsx` dengan kolom `Item Name`, `Total Sold`, dan `Total Refunded`, memakai tanggal dari nama file atau tanggal yang dikoreksi manual, lalu menampilkan preview sebelum konfirmasi. Hanya item yang namanya cocok dengan resep dihitung; item lain dan takaran yang tidak lengkap ditampilkan untuk ditinjau, tidak dihitung ke Out. Hasil masuk ke draft Out lokal dan tidak mengurangi stok produksi atau terhubung langsung ke CafeKu/Hitachi. Schema Supabase yang diperlukan harus sudah diterapkan untuk membaca konfigurasi bersama.
 14. Admin dapat membuka **Jadwal Shift**, lalu memilih atau drag-and-drop file `.xlsx` dengan kolom **Nama**, **Divisi**, dan tanggal **Senin–Minggu**. Kode shift yang dibaca: `M` (Morning), `MD` (Middle), `E` (Evening), `MS` (Morning Split), dan `OFF`. Upload jadwal baru dengan tanggal mulai yang sama akan menggantikan jadwal sebelumnya.
+
+## Push notification Android
+Push memerlukan Firebase dan Supabase; unit test/build lokal saja belum mengirim notifikasi ke perangkat.
+1. Terapkan `supabase_setup.sql` terbaru di SQL Editor. Skrip ini membuat tabel token/outbox, trigger permintaan tukar shift/izin, serta RPC untuk registrasi perangkat dan pengambilan outbox.
+2. Buat Firebase project, tambahkan aplikasi Android dengan package ID `com.kopinisihub.app`, aktifkan Firebase Cloud Messaging, lalu simpan `google-services.json` di `vue-app/android/app/google-services.json`. Jangan commit file konfigurasi itu.
+3. Buat service account Google Cloud dengan izin pengiriman Firebase Cloud Messaging (FCM HTTP v1). Di **Supabase → Edge Functions → Secrets**, set `FCM_SERVICE_ACCOUNT_JSON` ke seluruh isi JSON service account, dan set `PUSH_CRON_SECRET` ke rahasia acak yang panjang. Jangan menaruh kedua nilai rahasia di frontend atau repository.
+4. Deploy worker dari root repository:
+   ```sh
+   npx supabase link --project-ref PROJECT_REF
+   npx supabase functions deploy push-notifications
+   ```
+5. Aktifkan ekstensi `pg_cron`, `pg_net`, dan Vault pada Supabase. Simpan URL `https://PROJECT_REF.supabase.co/functions/v1/push-notifications` dan nilai `PUSH_CRON_SECRET` yang sama di Vault dengan nama `push_function_url` dan `push_cron_secret`. Jadwalkan SQL berikut setiap lima menit:
+   ```sql
+   select cron.schedule(
+     'push-notifications-every-five-minutes',
+     '*/5 * * * *',
+     $$
+       select net.http_post(
+         url := (select decrypted_secret from vault.decrypted_secrets where name = 'push_function_url'),
+         headers := jsonb_build_object(
+           'content-type', 'application/json',
+           'x-push-cron-secret',
+           (select decrypted_secret from vault.decrypted_secrets where name = 'push_cron_secret')
+         ),
+         body := '{}'::jsonb
+       );
+     $$
+   );
+   ```
+   Pastikan hanya ada satu job aktif dengan nama tersebut. Worker mengirim outbox tukar shift/izin serta reminder absensi dan inventory; reminder dijadwalkan ulang tiap 30 menit selama kondisi yang disepakati masih terpenuhi.
+6. Build ulang dan pasang aplikasi Android setelah file Firebase tersedia. Saat role Admin/Waiter/Barista/Kitchen login di Android, aplikasi meminta izin notifikasi dan mendaftarkan token. Role Kasir dan Testing tidak didaftarkan.
 
 ## Batasan yang belum selesai
 Inventory yang disubmit kini memakai tabel Supabase bersama. Perubahan role dan migrasi SQL harus diterapkan di project Supabase sebelum digunakan. Skema POS Kasir juga tersedia di `supabase_setup.sql`, tetapi data lama dari MySQL Kasir belum dipindahkan; pastikan backup sumber tersedia dan lakukan migrasi data sebelum operasional. File SQL MySQL lama hanya berisi perintah inspeksi, bukan ekspor data. Draft yang belum disubmit tetap tersimpan lokal di browser dan tidak dibagikan antar perangkat. Data localStorage lama sebelum sambungan remote disalin ke key `diw_v02_before_supabase` sebelum diganti tampilan remote; data historis lokal tersebut belum otomatis diimpor ke Supabase. Katalog Kitchen berisi 108 barang dan Barista 70 barang dari workbook yang dilampirkan. Ekspor Kitchen/Barista menambahkan kolom pengisi dan waktu submit Opening/Closing serta status Opening; ekspor Barista memisahkan data Opening dan Closing. Tata letak visual, paraf, dan metadata harga/periode workbook sumber tidak disalin seluruhnya.

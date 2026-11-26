@@ -5,6 +5,7 @@ import { isScheduleEmployeeRow } from "../domain/scheduleExcel.js";
 import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdentity.js";
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
 import { watchForToast } from "../domain/toast.js";
+import { SHIFT_HOURS_DESCRIPTION } from "../../../supabase/functions/_shared/shiftSchedule.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -901,6 +902,7 @@ onUnmounted(() => {
         <p class="eyebrow">PENJADWALAN TIM</p>
         <h1>Jadwal Shift</h1>
         <p class="muted">Lihat jadwal shift mingguan.</p>
+        <p class="muted shift-hours-description">{{ SHIFT_HOURS_DESCRIPTION }}</p>
       </div>
       <button
         class="secondary-button"

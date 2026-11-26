@@ -9,6 +9,11 @@ import {
   LOGIN_SESSION_WARNING_MS
 } from "./domain/loginSession.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
+import {
+  connectPushNotifications,
+  disconnectPushNotifications,
+  initializePushNotificationListeners
+} from "./domain/pushNotifications.js";
 import { showToast, watchForToast } from "./domain/toast.js";
 import { setCashierLandscapeLock } from "./screenOrientation.js";
 import ConfirmationHost from "./components/ConfirmationHost.vue";
@@ -146,6 +151,7 @@ let loginWarningTimer;
 let lastLoginActivityAt = 0;
 let lastLoginActivityPersistedAt = 0;
 let lastPointerMoveAt = 0;
+let pendingPushNavigation = null;
 
 const LOGIN_LAST_ACTIVITY_KEY = "kopinisihub.loginLastActivityAt.v1";
 const LOGIN_STARTED_AT_KEY = "kopinisihub.loginStartedAt";
@@ -603,6 +609,11 @@ async function expireLoginSession(userId) {
   sessionWarningVisible.value = false;
 
   try {
+    try {
+      await disconnectPushNotifications();
+    } catch (pushError) {
+      console.error("Gagal menghapus registrasi push saat sesi berakhir:", pushError);
+    }
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
     clearLoginExpiry();
@@ -746,8 +757,17 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     return;
   }
   if (!await configureLoginExpiry(nextUser, freshLogin)) return;
+  void connectPushNotifications(supabase, nextUser).catch(error => {
+    console.error("Registrasi push notification gagal:", error);
+    pageError.value = `Notifikasi push gagal diaktifkan: ${error.message}`;
+  });
   activePage.value = nextRole === "Kasir" ? "kasir" : "dashboard";
   selectedArea.value = canSelectArea.value ? "waiter" : role.value;
+  if (pendingPushNavigation) {
+    const detail = pendingPushNavigation;
+    pendingPushNavigation = null;
+    onPushNotificationOpen({ detail });
+  }
   void refreshBootstrapAvailability();
   void loadPendingShiftSwapNotifications();
   void loadPendingLeaveNotifications();
@@ -798,6 +818,12 @@ async function login() {
 async function logout() {
   if (!supabase) return;
   pageError.value = "";
+  try {
+    await disconnectPushNotifications();
+  } catch (error) {
+    console.error("Gagal menghapus registrasi push saat logout:", error);
+    pageError.value = `Registrasi perangkat push gagal dihapus: ${error.message}`;
+  }
   const { error } = await supabase.auth.signOut();
   if (error) {
     console.error("Logout Supabase gagal:", error);
@@ -817,6 +843,36 @@ function navigateTo(pageId) {
   if (activePage.value === pageId) return;
   activePage.value = pageId;
   void loadActivePage();
+}
+
+function onPushNotificationOpen(event) {
+  const data = event.detail || {};
+  if (!user.value) {
+    pendingPushNavigation = data;
+    return;
+  }
+
+  if (data.page === "schedule") {
+    if (data.request_type === "swap" && data.request_id) {
+      shiftSwapFocusRequestId.value = data.request_id;
+    } else if (data.request_type === "leave" && data.request_id) {
+      leaveFocusRequestId.value = data.request_id;
+    }
+    navigateTo("schedule");
+  } else if (data.page === "attendance" || data.page === "inventory") {
+    navigateTo(data.page);
+  }
+}
+
+function onPushNotificationReceived(event) {
+  const notification = event.detail || {};
+  if (notification.body) showToast(notification.body);
+}
+
+function onPushNotificationError(event) {
+  const message = event.detail?.message || "Terjadi kesalahan registrasi push.";
+  console.error("Push notification:", message);
+  pageError.value = `Notifikasi push: ${message}`;
 }
 
 async function edgeFunctionErrorMessage(error) {
@@ -1457,6 +1513,9 @@ async function saveCatalog() {
 }
 
 onMounted(async () => {
+  window.addEventListener("kopinisihub:push-open", onPushNotificationOpen);
+  window.addEventListener("kopinisihub:push-received", onPushNotificationReceived);
+  window.addEventListener("kopinisihub:push-error", onPushNotificationError);
   window.addEventListener("resize", updateOpenNavigationDropdowns);
   window.addEventListener("scroll", updateOpenNavigationDropdowns, true);
   for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
@@ -1464,11 +1523,20 @@ onMounted(async () => {
   }
   window.addEventListener("storage", onLoginActivityStorage);
   document.addEventListener("visibilitychange", onLoginVisibilityChange);
+  try {
+    await initializePushNotificationListeners();
+  } catch (error) {
+    console.error("Inisialisasi listener push gagal:", error);
+    pageError.value = `Listener push gagal diaktifkan: ${error.message}`;
+  }
   await restoreSession();
   if (!supabase) return;
 
   const { data } = supabase.auth.onAuthStateChange((_event, session) => {
     if (!session?.user) {
+      void disconnectPushNotifications().catch(error => {
+        console.error("Gagal menghapus registrasi push setelah sesi berakhir:", error);
+      });
       clearLoginExpiry();
       user.value = null;
       pendingShiftSwapNotices.value = [];
@@ -1488,6 +1556,12 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener("kopinisihub:push-open", onPushNotificationOpen);
+  window.removeEventListener("kopinisihub:push-received", onPushNotificationReceived);
+  window.removeEventListener("kopinisihub:push-error", onPushNotificationError);
+  void disconnectPushNotifications().catch(error => {
+    console.error("Gagal menghapus registrasi push saat aplikasi dilepas:", error);
+  });
   window.removeEventListener("resize", updateOpenNavigationDropdowns);
   window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
   for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
@@ -1675,7 +1749,7 @@ onUnmounted(() => {
           :class="{ active: activePage === page.id }"
           @click="navigateTo(page.id)"
         >
-          {{ page.label }}
+          <span>{{ page.label }}</span>
         </button>
         <details
           v-if="managementPages.length"
