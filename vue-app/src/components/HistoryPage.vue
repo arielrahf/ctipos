@@ -35,6 +35,9 @@ const cashierShiftsError = ref("");
 const cashierRefunds = ref([]);
 const cashierRefundsPending = ref(false);
 const cashierRefundsError = ref("");
+const cashierReservations = ref([]);
+const cashierReservationsPending = ref(false);
+const cashierReservationsError = ref("");
 const cashierHistoryTab = ref("orders");
 const cashierFromDate = ref("");
 const cashierToDate = ref("");
@@ -47,6 +50,10 @@ const cashierShiftMessage = ref("");
 const deletingCashierShift = ref(null);
 const cashierShiftDeletePending = ref(false);
 const cashierShiftDeleteError = ref("");
+const cashierReservationMessage = ref("");
+const deletingCashierReservation = ref(null);
+const cashierReservationDeletePending = ref(false);
+const cashierReservationDeleteError = ref("");
 const pageIndex = ref(0);
 const expandedDates = ref(new Set());
 const deletingDate = ref("");
@@ -60,13 +67,16 @@ const exportMessage = ref("");
 let cashierRequestVersion = 0;
 let cashierShiftRequestVersion = 0;
 let cashierRefundRequestVersion = 0;
+let cashierReservationRequestVersion = 0;
 
 watchForToast(loadError);
 watchForToast(cashierOrdersError);
 watchForToast(cashierShiftsError);
 watchForToast(cashierRefundsError);
+watchForToast(cashierReservationsError);
 watchForToast(cashierOrderDeleteError);
 watchForToast(cashierShiftDeleteError);
+watchForToast(cashierReservationDeleteError);
 watchForToast(deleteError);
 watchForToast(exportError);
 
@@ -114,6 +124,9 @@ const cashierHistoryPending = computed(() => {
     return cashierShiftsPending.value || cashierShiftDeletePending.value;
   }
   if (cashierHistoryTab.value === "refunds") return cashierRefundsPending.value;
+  if (cashierHistoryTab.value === "reservations") {
+    return cashierReservationsPending.value || cashierReservationDeletePending.value;
+  }
   return cashierOrdersPending.value;
 });
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
@@ -206,6 +219,15 @@ function formatRupiah(value) {
     currency: "IDR",
     maximumFractionDigits: 0
   }).format(Number(value) || 0);
+}
+
+function reservationStatusTitle(status) {
+  return {
+    booked: "Terjadwal",
+    in_progress: "Berlangsung",
+    completed: "Selesai",
+    cancelled: "Dibatalkan"
+  }[status] || status || "—";
 }
 
 function valueForCell(item, column, shift) {
@@ -447,11 +469,52 @@ async function loadCashierRefunds() {
   }
 }
 
+async function loadCashierReservations() {
+  if (!canViewCashierHistory.value) return;
+  const request = ++cashierReservationRequestVersion;
+  cashierReservationsPending.value = true;
+  cashierReservationsError.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const dateRange = getCashierHistoryDateRange();
+    const buildQuery = () => {
+      let query = supabase
+        .from("kasir_reservations")
+        .select("id, customer_name, reserved_at, party_size, room_name, minimum_order, deposit_received_total, deposit_balance, status, created_at");
+      if (dateRange) {
+        query = query
+          .gte("reserved_at", dateRange.start)
+          .lt("reserved_at", dateRange.end);
+      }
+      return query
+        .order("reserved_at", { ascending: false })
+        .order("id", { ascending: false });
+    };
+    const reservations = await fetchCashierHistoryRows(buildQuery, dateRange);
+    if (request === cashierReservationRequestVersion) {
+      cashierReservations.value = reservations;
+    }
+  } catch (error) {
+    console.error("Gagal memuat History Reservasi di Admin:", error);
+    if (request === cashierReservationRequestVersion) {
+      cashierReservations.value = [];
+      cashierReservationsError.value =
+        `History Reservasi gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+    }
+  } finally {
+    if (request === cashierReservationRequestVersion) {
+      cashierReservationsPending.value = false;
+    }
+  }
+}
+
 function loadActiveCashierHistory() {
   if (cashierHistoryTab.value === "shifts") {
     void loadCashierShifts();
   } else if (cashierHistoryTab.value === "refunds") {
     void loadCashierRefunds();
+  } else if (cashierHistoryTab.value === "reservations") {
+    void loadCashierReservations();
   } else {
     void loadCashierOrders();
   }
@@ -888,7 +951,8 @@ function onSharedDataUpdated(event) {
   if (
     canViewCashierHistory.value &&
     !cashierOrderDeletePending.value &&
-    !cashierShiftDeletePending.value
+    !cashierShiftDeletePending.value &&
+    !cashierReservationDeletePending.value
   ) {
     if (table === "orders" && cashierHistoryTab.value === "orders") {
       void loadCashierOrders();
@@ -898,6 +962,12 @@ function onSharedDataUpdated(event) {
       void loadCashierShifts();
     } else if (table === "order_item_refunds" && cashierHistoryTab.value === "refunds") {
       void loadCashierRefunds();
+    } else if (
+      cashierHistoryTab.value === "reservations" &&
+      ["kasir_reservations", "reservation_deposits", "orders", "order_item_refunds"]
+        .includes(table)
+    ) {
+      void loadCashierReservations();
     }
   }
   if (
@@ -1000,6 +1070,49 @@ async function confirmDeleteCashierShift() {
       `Gagal menghapus riwayat shift: ${error.message || "Kesalahan tidak diketahui."}`;
   } finally {
     cashierShiftDeletePending.value = false;
+  }
+}
+
+function startDeleteCashierReservation(reservation) {
+  if (!canViewCashierHistory.value || cashierReservationDeletePending.value) return;
+  cashierReservationDeleteError.value = "";
+  deletingCashierReservation.value = reservation;
+}
+
+function cancelDeleteCashierReservation() {
+  if (cashierReservationDeletePending.value) return;
+  deletingCashierReservation.value = null;
+  cashierReservationDeleteError.value = "";
+}
+
+async function confirmDeleteCashierReservation() {
+  const reservation = deletingCashierReservation.value;
+  if (!reservation || !canViewCashierHistory.value || cashierReservationDeletePending.value) return;
+  cashierReservationDeleteError.value = "";
+  cashierReservationDeletePending.value = true;
+
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const { data, error } = await supabase.rpc("delete_kasir_reservation_history", {
+      p_reservation_id: reservation.id
+    });
+    if (error) throw error;
+    if (
+      !data ||
+      String(data.reservation_id || "").toLowerCase() !== String(reservation.id).toLowerCase()
+    ) {
+      throw new Error("Respons penghapusan reservasi tidak valid.");
+    }
+    cashierReservations.value = cashierReservations.value.filter(item => item.id !== reservation.id);
+    cashierReservationMessage.value =
+      `Reservasi ${reservation.customer_name} dihapus bersama ${Number(data.orders_deleted) || 0} transaksi dan ${Number(data.deposits_deleted) || 0} catatan DP; stok menu dan Out bahan terkait dikembalikan.`;
+    deletingCashierReservation.value = null;
+  } catch (error) {
+    console.error("Gagal menghapus History Reservasi Kasir:", error);
+    cashierReservationDeleteError.value =
+      `Gagal menghapus riwayat reservasi: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    cashierReservationDeletePending.value = false;
   }
 }
 
@@ -1255,7 +1368,7 @@ onUnmounted(() => {
         <div>
           <p class="eyebrow">RIWAYAT POS</p>
           <h2>History Kasir</h2>
-          <p class="intro">Riwayat transaksi, shift, dan refund Kasir.</p>
+          <p class="intro">Riwayat transaksi, shift, refund, dan reservasi Kasir.</p>
         </div>
         <button
           type="button"
@@ -1291,6 +1404,14 @@ onUnmounted(() => {
           @click="cashierHistoryTab = 'refunds'"
         >
           Refund
+        </button>
+        <button
+          type="button"
+          :class="{ active: cashierHistoryTab === 'reservations' }"
+          :aria-pressed="cashierHistoryTab === 'reservations'"
+          @click="cashierHistoryTab = 'reservations'"
+        >
+          Reservasi
         </button>
       </div>
 
@@ -1414,6 +1535,71 @@ onUnmounted(() => {
                     :disabled="cashierShiftDeletePending"
                     :aria-label="`Hapus riwayat shift ${shift.employee_name || 'Kasir'} ${formatTimestamp(shift.ended_at)}`"
                     @click="startDeleteCashierShift(shift)"
+                  >
+                    Hapus
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <template v-else-if="cashierHistoryTab === 'reservations'">
+        <div v-if="cashierReservationsError" class="history-error-actions">
+          <button type="button" class="secondary" @click="loadCashierReservations">Coba lagi</button>
+        </div>
+        <p v-if="cashierReservationMessage" class="notice success" role="status">
+          {{ cashierReservationMessage }}
+        </p>
+        <div
+          v-if="cashierReservationsPending && !cashierReservations.length"
+          class="panel state-message"
+          role="status"
+        >
+          Memuat History Reservasi…
+        </div>
+        <div
+          v-else-if="!cashierReservationsPending && !cashierReservationsError && !cashierReservations.length"
+          class="panel state-message"
+        >
+          Belum ada riwayat reservasi.
+        </div>
+        <div v-else-if="cashierReservations.length" class="panel table-scroll">
+          <table class="history-table cashier-reservations-table">
+            <thead>
+              <tr>
+                <th>Nama Reservasi</th>
+                <th>Waktu Reservasi</th>
+                <th>Jumlah</th>
+                <th>Area</th>
+                <th>Minimal Order</th>
+                <th>DP Diterima</th>
+                <th>Status</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="reservation in cashierReservations" :key="reservation.id">
+                <td>{{ reservation.customer_name }}</td>
+                <td>{{ formatTimestamp(reservation.reserved_at) }}</td>
+                <td>{{ reservation.party_size }} orang</td>
+                <td>{{ reservation.room_name }}</td>
+                <td>{{ formatRupiah(reservation.minimum_order) }}</td>
+                <td>
+                  {{ formatRupiah(reservation.deposit_received_total) }}
+                  <small v-if="Number(reservation.deposit_balance) > 0">
+                    (sisa {{ formatRupiah(reservation.deposit_balance) }})
+                  </small>
+                </td>
+                <td>{{ reservationStatusTitle(reservation.status) }}</td>
+                <td>
+                  <button
+                    type="button"
+                    class="delete-button"
+                    :disabled="cashierReservationDeletePending"
+                    :aria-label="`Hapus reservasi ${reservation.customer_name}`"
+                    @click="startDeleteCashierReservation(reservation)"
                   >
                     Hapus
                   </button>
@@ -1561,6 +1747,45 @@ onUnmounted(() => {
             @click="confirmDeleteCashierShift"
           >
             {{ cashierShiftDeletePending ? "Menghapus…" : "Hapus permanen" }}
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="deletingCashierReservation" class="confirmation-backdrop" role="presentation">
+      <section
+        class="confirmation-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-cashier-reservation-title"
+        aria-describedby="delete-cashier-reservation-description delete-cashier-reservation-warning"
+      >
+        <h2 id="delete-cashier-reservation-title">Hapus Reservasi Permanen?</h2>
+        <p id="delete-cashier-reservation-description">
+          Reservasi {{ deletingCashierReservation.customer_name }} beserta transaksi dan refund terkait,
+          serta seluruh catatan DP, akan dihapus permanen.
+        </p>
+        <p id="delete-cashier-reservation-warning" class="dependency-warning" role="note">
+          Nilai transaksi dan DP akan hilang dari laporan shift. Pemakaian Out bahan resep dan stok menu
+          yang direservasi akan dibalikkan. Jika sistem tidak dapat memverifikasi pemakaian inventory,
+          seluruh penghapusan akan dibatalkan.
+        </p>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            class="secondary"
+            :disabled="cashierReservationDeletePending"
+            @click="cancelDeleteCashierReservation"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            class="delete-button"
+            :disabled="cashierReservationDeletePending"
+            @click="confirmDeleteCashierReservation"
+          >
+            {{ cashierReservationDeletePending ? "Menghapus…" : "Hapus permanen" }}
           </button>
         </div>
       </section>
@@ -1801,6 +2026,10 @@ onUnmounted(() => {
 
 .cashier-refunds-table {
   min-width: 920px;
+}
+
+.cashier-reservations-table {
+  min-width: 1120px;
 }
 
 .history-table th,

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   buildShiftReport,
   calculateShiftCashVariance,
+  createClosedShiftReportSnapshot,
   mergeShiftReportOrders,
   summarizeShiftSales,
   sumShiftRevenue,
@@ -217,10 +218,49 @@ test("shift report groups refunded tax amounts by item without mixing them into 
   }]);
 });
 
+test("shift report records reservation DP separately from full checkout payment", () => {
+  const report = buildShiftReport([{
+    payment_method_title: "QRIS",
+    total: 250_000,
+    deposit_applied: 0,
+    order_items: [{ product_name: "Paket", quantity: 1, price: 250_000, subtotal: 250_000 }]
+  }], [{ title: "Tunai" }, { title: "QRIS" }], [], [{
+    payment_method_title: "Tunai",
+    amount: 100_000
+  }]);
+
+  assert.equal(report.paymentTotals.find(payment => payment.title === "Tunai").amount, 100_000);
+  assert.equal(report.paymentTotals.find(payment => payment.title === "QRIS").amount, 250_000);
+  assert.equal(report.cashTotal, 100_000);
+  assert.equal(report.refundTotal, 0);
+});
+
 test("shift cash variance compares actual cash to opening cash plus cash sales", () => {
   assert.equal(calculateShiftCashVariance(10000, 2000, 11000), -1000);
   assert.equal(calculateShiftCashVariance(10000, 2000, 12000), 0);
   assert.equal(calculateShiftCashVariance(10000, 2000, 12500), 500);
+});
+
+test("closed shift snapshots can be rebuilt from remote sales and cash values", () => {
+  const snapshot = createClosedShiftReportSnapshot({
+    openingCash: 10000,
+    closingCash: 12500
+  }, {
+    cashTotal: 2000,
+    paymentTotals: [{ title: "Tunai", amount: 2000 }],
+    itemSales: [{ name: "Kopi", quantity: 1 }],
+    chargeTotals: [],
+    refundTotal: 500
+  });
+
+  assert.deepEqual(snapshot, {
+    paymentTotals: [{ title: "Tunai", amount: 2000 }],
+    itemSales: [{ name: "Kopi", quantity: 1 }],
+    chargeTotals: [],
+    expectedClosingCash: 12000,
+    cashVariance: 500,
+    refundTotal: 500
+  });
 });
 
 test("shift sales summary counts orders and all sold item quantities", () => {

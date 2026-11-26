@@ -51,7 +51,11 @@ public class BluetoothPrinterPlugin extends Plugin {
         UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final long DISCOVERY_TIMEOUT_MS = 20000L;
     private static final int MAX_RECEIPT_BYTES = 1024 * 1024;
-    private static final int PRINTER_WRITE_CHUNK_BYTES = 256;
+    private static final int PRINTER_WRITE_CHUNK_BYTES = 128;
+    private static final long PRINTER_WRITE_DELAY_MS = 20L;
+    private static final long PRINTER_MINIMUM_DRAIN_DELAY_MS = 1500L;
+    private static final long PRINTER_MILLISECONDS_PER_TEXT_LINE = 45L;
+    private static final long PRINTER_MILLISECONDS_PER_RASTER_ROW = 3L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, BluetoothDevice> discoveredDevices = new LinkedHashMap<>();
     private BroadcastReceiver discoveryReceiver;
@@ -519,6 +523,7 @@ public class BluetoothPrinterPlugin extends Plugin {
                     output.write('\n');
                     output.write(feedPaper);
                     output.flush();
+                    Thread.sleep(estimatePrinterDrainDelayMs(receipt));
                 }
                 call.resolve();
             } catch (InterruptedException error) {
@@ -546,9 +551,40 @@ public class BluetoothPrinterPlugin extends Plugin {
             output.write(receipt, offset, length);
             output.flush();
             if (offset + length < receipt.length) {
-                Thread.sleep(8L);
+                Thread.sleep(PRINTER_WRITE_DELAY_MS);
             }
         }
+    }
+
+    private long estimatePrinterDrainDelayMs(byte[] receipt) {
+        // SPP printers do not provide a reliable physical-print-complete acknowledgement.
+        long textLines = 4;
+        long rasterRows = 0;
+        int offset = 0;
+        while (offset < receipt.length) {
+            if (offset + 8 <= receipt.length
+                && (receipt[offset] & 0xFF) == 0x1D
+                && (receipt[offset + 1] & 0xFF) == 0x76
+                && (receipt[offset + 2] & 0xFF) == 0x30) {
+                int widthBytes = (receipt[offset + 4] & 0xFF)
+                    | ((receipt[offset + 5] & 0xFF) << 8);
+                int height = (receipt[offset + 6] & 0xFF)
+                    | ((receipt[offset + 7] & 0xFF) << 8);
+                long rasterDataLength = (long) widthBytes * height;
+                if (rasterDataLength <= receipt.length - offset - 8L) {
+                    rasterRows += height;
+                    offset += 8 + (int) rasterDataLength;
+                    continue;
+                }
+            }
+            if ((receipt[offset] & 0xFF) == 0x0A) textLines += 1;
+            offset += 1;
+        }
+
+        long estimatedDelay =
+            textLines * PRINTER_MILLISECONDS_PER_TEXT_LINE
+                + rasterRows * PRINTER_MILLISECONDS_PER_RASTER_ROW;
+        return Math.max(PRINTER_MINIMUM_DRAIN_DELAY_MS, estimatedDelay);
     }
 
     private BluetoothSocket connectToPrinter(BluetoothDevice device) throws IOException {

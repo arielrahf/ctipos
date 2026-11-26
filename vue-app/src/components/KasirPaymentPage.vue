@@ -1,8 +1,10 @@
 <script setup>
 import { computed } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
+import qrScanImage from "../../../qrscan.jpeg";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
+  formatReceiptCustomerName,
   formatReceiptDate,
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
@@ -12,6 +14,8 @@ const props = defineProps({
   paymentMethods: { type: Array, required: true },
   selectedPaymentMethodId: { type: [Number, String], default: null },
   cashReceived: { type: String, default: "" },
+  amountDue: { type: Number, default: 0 },
+  depositApplied: { type: Number, default: 0 },
   methodsLoading: { type: Boolean, default: false },
   methodsError: { type: String, default: "" },
   processing: { type: Boolean, default: false },
@@ -38,10 +42,10 @@ const cashReceivedAmount = computed(() => {
 });
 const cashChangeDue = computed(() => props.completed
   ? Number(props.receipt.changeDue) || 0
-  : Math.max(0, cashReceivedAmount.value - (Number(props.receipt.total) || 0))
+  : Math.max(0, cashReceivedAmount.value - props.amountDue)
 );
 const cashShortfall = computed(() =>
-  Math.max(0, (Number(props.receipt.total) || 0) - cashReceivedAmount.value)
+  Math.max(0, props.amountDue - cashReceivedAmount.value)
 );
 
 function formatRupiah(value) {
@@ -72,7 +76,7 @@ function formatRupiah(value) {
         <dl class="kasir-payment-customer">
           <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(receipt.createdAt) }}</dd></div>
           <div><dt>Waktu</dt><dd>{{ formatReceiptTime(receipt.createdAt) }}</dd></div>
-          <div><dt>Pelanggan</dt><dd>{{ receipt.customerName || "—" }}</dd></div>
+          <div><dt>Pelanggan</dt><dd>{{ formatReceiptCustomerName(receipt) || "—" }}</dd></div>
           <div><dt>Jenis pesanan</dt><dd>{{ receipt.orderType || "—" }}</dd></div>
         </dl>
 
@@ -97,6 +101,14 @@ function formatRupiah(value) {
             <span>Total</span>
             <strong>{{ formatRupiah(receipt.total) }}</strong>
           </div>
+          <div v-if="receipt.depositApplied > 0">
+            <span>DP reservasi dipakai</span>
+            <strong>−{{ formatRupiah(receipt.depositApplied) }}</strong>
+          </div>
+          <div v-if="receipt.depositApplied > 0">
+            <span>Perlu dibayar</span>
+            <strong>{{ formatRupiah(receipt.amountDue) }}</strong>
+          </div>
           <div class="kasir-payment-selected-method">
             <span>Metode</span>
             <strong>{{ receipt.paymentMethodTitle || "Pilih metode" }}</strong>
@@ -113,6 +125,15 @@ function formatRupiah(value) {
         <footer class="kasir-payment-receipt-footer">
           <span>Wifi Password: bugis510</span>
           <span>Instagram: kopinisijogja</span>
+          <img
+            class="kasir-payment-receipt-qr"
+            :src="qrScanImage"
+            alt="QR code Saran & Kritik KoPinisi"
+          />
+          <strong class="kasir-payment-receipt-feedback-title">Saran &amp; Kritik</strong>
+          <p class="kasir-payment-receipt-feedback-copy">
+            Pendapat anda sangat berarti bagi kami ^_^
+          </p>
           <strong>**SUCCESS**</strong>
         </footer>
       </article>
@@ -125,7 +146,10 @@ function formatRupiah(value) {
           <p class="kasir-payment-eyebrow">TRANSAKSI TERSIMPAN</p>
           <h1 id="kasir-payment-title">Pembayaran berhasil</h1>
           <p>Pesanan #{{ receipt.displayOrderNumber ?? receipt.orderId }} dicatat dengan metode {{ receipt.paymentMethodTitle }}.</p>
-          <strong class="kasir-payment-due">{{ formatRupiah(receipt.total) }}</strong>
+          <p v-if="receipt.depositApplied > 0">
+            Total {{ formatRupiah(receipt.total) }} · DP dipakai {{ formatRupiah(receipt.depositApplied) }}
+          </p>
+          <strong class="kasir-payment-due">{{ formatRupiah(receipt.amountDue) }}</strong>
           <button
             v-if="nativePrinting"
             class="kasir-checkout"
@@ -142,12 +166,19 @@ function formatRupiah(value) {
         <div>
           <p class="kasir-payment-eyebrow">LANGKAH PEMBAYARAN</p>
           <h1 id="kasir-payment-title">Pilih metode pembayaran</h1>
-          <p class="kasir-payment-hint">Pilih metode yang digunakan pelanggan, lalu konfirmasi pembayaran.</p>
+          <p class="kasir-payment-hint">
+            {{ depositApplied > 0
+              ? `DP reservasi ${formatRupiah(depositApplied)} otomatis dipakai. Pilih metode untuk sisa pembayaran.`
+              : "Pilih metode yang digunakan pelanggan, lalu konfirmasi pembayaran." }}
+          </p>
         </div>
 
         <p v-if="methodsLoading" class="kasir-payment-state" role="status">Memuat metode pembayaran...</p>
         <div v-else-if="methodsError" class="kasir-payment-error">
           <button type="button" :disabled="processing" @click="emit('retry')">Coba lagi</button>
+        </div>
+        <div v-else-if="amountDue <= 0" class="kasir-payment-state">
+          Saldo DP reservasi menutup seluruh pembayaran. Konfirmasi untuk menyimpan pesanan.
         </div>
         <div v-else-if="!paymentMethods.length" class="kasir-payment-state">
           Belum ada metode pembayaran aktif. Minta Admin menambahkan metode pembayaran.
@@ -172,7 +203,7 @@ function formatRupiah(value) {
 
         <section v-if="isCashMethod" class="kasir-cash-entry" aria-label="Masukkan nominal tunai">
           <div class="kasir-cash-display">
-            <span>Nominal yang diberikan pelanggan</span>
+            <span>Nominal untuk sisa pembayaran</span>
             <output>{{ formatRupiah(cashReceivedAmount) }}</output>
           </div>
           <div class="kasir-cash-keypad" role="group" aria-label="Numpad tunai">
@@ -217,10 +248,10 @@ function formatRupiah(value) {
           <button
             class="kasir-checkout"
             type="button"
-            :disabled="!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError) || processing || (isCashMethod && cashShortfall > 0)"
+            :disabled="(amountDue > 0 && (!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError))) || processing || (isCashMethod && cashShortfall > 0)"
             @click="emit('confirm')"
           >
-            {{ processing ? "Menyimpan pesanan..." : `Konfirmasi · ${formatRupiah(receipt.total)}` }}
+            {{ processing ? "Menyimpan pesanan..." : `Konfirmasi · ${formatRupiah(amountDue)}` }}
           </button>
         </div>
       </template>
@@ -306,6 +337,9 @@ function formatRupiah(value) {
 .kasir-payment-selected-method { color: #52635b; }
 .kasir-payment-receipt-footer { display: grid; justify-items: center; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #b8c5bd; color: #64746d; font-size: 10px; font-weight: 700; text-align: center; }
 .kasir-payment-receipt-footer strong { margin-top: 16px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; }
+.kasir-payment-receipt-qr { display: block; width: min(100%, 148px); aspect-ratio: 1; margin: 4px 0 0; object-fit: contain; }
+.kasir-payment-receipt-footer strong.kasir-payment-receipt-feedback-title { margin-top: 0; font-size: 11px; letter-spacing: normal; }
+.kasir-payment-receipt-feedback-copy { margin: 0; color: #64746d; line-height: 1.4; }
 .kasir-payment-warning { width: min(100%, 310px); margin: 0; color: #9f3430; font-size: 12px; }
 
 .kasir-payment-panel {

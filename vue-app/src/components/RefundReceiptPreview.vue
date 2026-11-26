@@ -3,6 +3,7 @@ import { computed } from "vue";
 import logoUrl from "../../../logo nota.webp";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
+  formatReceiptCustomerName,
   formatReceiptDate,
   formatReceiptTime,
   getRefundReceiptItems,
@@ -21,6 +22,17 @@ const totalRefund = computed(() => items.value.reduce(
   (total, item) => total + item.amount,
   0
 ));
+const depositCreditRestored = computed(() =>
+  (Array.isArray(props.order.order_items) ? props.order.order_items : [])
+    .reduce((total, item) => total + (
+      Array.isArray(item.order_item_refunds)
+        ? item.order_item_refunds.reduce(
+          (itemTotal, refund) => itemTotal + (Number(refund.reservation_deposit_refund) || 0),
+          0
+        )
+        : 0
+    ), 0)
+);
 const reason = computed(() => getRefundReceiptReason(props.order));
 const refundDate = computed(() => items.value
   .map(item => item.createdAt)
@@ -43,7 +55,7 @@ const refundDate = computed(() => items.value
     <section class="kasir-refund-receipt-meta">
       <div><span>Tanggal</span><strong>{{ formatReceiptDate(refundDate) }}</strong></div>
       <div><span>Waktu</span><strong>{{ formatReceiptTime(refundDate) }}</strong></div>
-      <div><span>Pelanggan</span><strong>{{ props.order.customer_name || "—" }}</strong></div>
+      <div><span>Pelanggan</span><strong>{{ formatReceiptCustomerName(props.order) || "—" }}</strong></div>
       <div><span>Jenis pesanan</span><strong>{{ props.order.order_type || "—" }}</strong></div>
       <div v-if="reason" class="kasir-refund-receipt-reason">
         <span>Alasan</span>
@@ -68,6 +80,9 @@ const refundDate = computed(() => items.value
       <strong>Total Refund</strong>
       <strong>{{ props.formatRupiah(totalRefund) }}</strong>
     </footer>
+    <p v-if="depositCreditRestored > 0" class="kasir-refund-deposit-credit">
+      DP kembali ke saldo reservasi: {{ props.formatRupiah(depositCreditRestored) }}
+    </p>
   </article>
 </template>
 
@@ -90,4 +105,5 @@ const refundDate = computed(() => items.value
 .kasir-refund-receipt-item-charges { display: grid; gap: 2px; padding-left: 8px; }
 .kasir-refund-receipt-items small { color: #64746d; overflow-wrap: anywhere; }
 .kasir-refund-receipt-preview > footer { padding-top: 8px; border-top: 1px solid #7b8982; }
+.kasir-refund-deposit-credit { margin: 0; padding-top: 7px; border-top: 1px dashed #7b8982; text-align: center; }
 </style>

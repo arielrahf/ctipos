@@ -768,7 +768,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="page-section">
+  <section class="page-section inventory-page">
     <div class="section-heading">
       <div>
         <p class="eyebrow">OPERASIONAL HARIAN</p>

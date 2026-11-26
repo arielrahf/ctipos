@@ -117,10 +117,40 @@ function field(order, camelCase, snakeCase) {
   return order?.[camelCase] ?? order?.[snakeCase];
 }
 
+export function formatReceiptCustomerName(order) {
+  const reservationName = String(
+    field(order, "reservationName", "reservation_name") || ""
+  ).trim();
+  const customerName = String(
+    field(order, "customerName", "customer_name") || ""
+  ).trim();
+  if (reservationName && customerName &&
+    reservationName.toLocaleLowerCase("id-ID") === customerName.toLocaleLowerCase("id-ID")) {
+    return reservationName;
+  }
+  if (reservationName) return `${reservationName} - ${customerName || "—"}`;
+  return customerName;
+}
+
 function isCashPayment(order) {
   return String(field(order, "paymentMethodTitle", "payment_method_title") || "")
     .trim()
     .toLocaleLowerCase("id-ID") === "tunai";
+}
+
+function receiptDepositSummary(order) {
+  const total = Math.max(0, Number(order?.total) || 0);
+  const depositApplied = Math.min(
+    total,
+    Math.max(0, Number(field(order, "depositApplied", "deposit_applied")) || 0)
+  );
+  const savedAmountDue = field(order, "amountDue", "amount_due");
+  return {
+    depositApplied,
+    amountDue: savedAmountDue === null || savedAmountDue === undefined
+      ? total - depositApplied
+      : Math.max(0, Number(savedAmountDue) || 0)
+  };
 }
 
 function itemName(item) {
@@ -263,6 +293,7 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
+  const { depositApplied, amountDue } = receiptDepositSummary(order);
   const lines = [
     centerText("KoPinisi Coffee & Eatery", columns),
     ...wrapText(CUSTOMER_RECEIPT_ADDRESS, columns).map(line => centerText(line, columns)),
@@ -274,7 +305,7 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
     "-".repeat(columns)
   ];
 
-  addWrapped(lines, `Pelanggan: ${field(order, "customerName", "customer_name") || "—"}`, columns);
+  addWrapped(lines, `Pelanggan: ${formatReceiptCustomerName(order) || "—"}`, columns);
   addWrapped(lines, `Jenis: ${field(order, "orderType", "order_type") || "—"}`, columns);
   addWrapped(lines, `Metode: ${field(order, "paymentMethodTitle", "payment_method_title") || "—"}`, columns);
   lines.push("-".repeat(columns));
@@ -298,6 +329,10 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
     if (Number(order.additional_fee)) addAmount(lines, "Biaya tambahan", order.additional_fee, columns);
   }
   addAmount(lines, "TOTAL", order.total, columns);
+  if (depositApplied > 0) {
+    addAmount(lines, "DP reservasi dipakai", depositApplied, columns);
+    addAmount(lines, "Perlu dibayar", amountDue, columns);
+  }
   if (totalRefunded) {
     addAmount(lines, "Sudah direfund", totalRefunded, columns);
     addAmount(lines, "Sisa setelah refund", Math.max(0, Number(order.total) - totalRefunded), columns);
@@ -326,7 +361,7 @@ export function formatCrewTicket(order, paperWidthMm = 58) {
     ...pairLines("Nomor Pesanan", `#${orderNumber}`, columns),
     ...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns),
     ...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")), columns),
-    ...pairLines("Pelanggan", field(order, "customerName", "customer_name") || "Pelanggan", columns),
+    ...pairLines("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan", columns),
     ...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—", columns),
     "-".repeat(columns)
   ];
@@ -521,7 +556,13 @@ export async function rasterizeReceiptImage(
 
 export const rasterizeReceiptLogo = rasterizeReceiptImage;
 
-export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58, qrRaster = null) {
+export function formatCustomerReceiptEscPos(
+  order,
+  logoRaster,
+  paperWidthMm = 58,
+  qrRaster = null,
+  includeFeedback = true
+) {
   const { columns } = getThermalPaperFormat(paperWidthMm);
   const items = Array.isArray(order?.order_items)
     ? order.order_items
@@ -532,6 +573,7 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
+  const { depositApplied, amountDue } = receiptDepositSummary(order);
   const builder = new EscPosReceiptBuilder(columns);
 
   builder.raster(logoRaster);
@@ -544,7 +586,7 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
   builder.line("", { font: 1 });
   builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
   builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
-  builder.pair("Pelanggan", field(order, "customerName", "customer_name") || "—");
+  builder.pair("Pelanggan", formatReceiptCustomerName(order) || "—");
   builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   builder.divider();
   builder.line("", { font: 1 });
@@ -567,6 +609,10 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
   builder.line("_".repeat(columns));
   builder.line("", { font: 1 });
   builder.pair("Total", formatPreviewCurrency(order.total), { labelBold: true, valueBold: true });
+  if (depositApplied > 0) {
+    builder.pair("DP reservasi dipakai", formatPreviewCurrency(depositApplied));
+    builder.pair("Perlu dibayar", formatPreviewCurrency(amountDue));
+  }
   if (totalRefunded) {
     builder.pair("Sudah direfund", formatPreviewCurrency(totalRefunded));
     builder.pair("Sisa setelah refund", formatPreviewCurrency(Math.max(0, Number(order.total) - totalRefunded)));
@@ -580,12 +626,14 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
   builder.line("", { font: 1 });
   builder.line("Wifi Password: bugis510", { align: 1, font: 1 });
   builder.line("Instagram: kopinisijogja", { align: 1, font: 1 });
-  builder.raster(qrRaster);
-  builder.line("Saran & Kritik", { align: 1, bold: true, font: 1 });
-  builder.lines(
-    wrapThermalText("Pendapat anda sangat berarti bagi kami ^_^", columns),
-    { align: 1, font: 1 }
-  );
+  if (includeFeedback) {
+    builder.raster(qrRaster);
+    builder.line("Saran & Kritik", { align: 1, bold: true, font: 1 });
+    builder.lines(
+      wrapThermalText("Pendapat anda sangat berarti bagi kami ^_^", columns),
+      { align: 1, font: 1 }
+    );
+  }
   builder.line("**SUCCESS**", { align: 1, bold: true });
   return builder.finish();
 }
@@ -594,6 +642,15 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) 
   const { columns } = getThermalPaperFormat(paperWidthMm);
   const items = getRefundReceiptItems(order);
   const totalRefund = items.reduce((total, item) => total + item.amount, 0);
+  const depositCreditRestored = (Array.isArray(order?.order_items) ? order.order_items : [])
+    .reduce((total, item) => total + (
+      Array.isArray(item?.order_item_refunds)
+        ? item.order_item_refunds.reduce(
+          (itemTotal, refund) => itemTotal + (Number(refund.reservation_deposit_refund) || 0),
+          0
+        )
+        : 0
+    ), 0);
   const latestRefundAt = items
     .map(item => item.createdAt)
     .filter(value => !Number.isNaN(Date.parse(value)))
@@ -612,7 +669,7 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) 
   builder.divider();
   builder.pair("Tanggal", formatReceiptDate(latestRefundAt));
   builder.pair("Waktu", formatReceiptTime(latestRefundAt));
-  builder.pair("Pelanggan", field(order, "customerName", "customer_name") || "—");
+  builder.pair("Pelanggan", formatReceiptCustomerName(order) || "—");
   builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   const reason = getRefundReceiptReason(order);
   if (reason) builder.pair("Alasan", reason);
@@ -638,6 +695,12 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) 
     labelBold: true,
     valueBold: true
   });
+  if (depositCreditRestored > 0) {
+    builder.lines(wrapThermalText(
+      `DP kembali ke saldo reservasi: ${formatPreviewCurrency(depositCreditRestored)}`,
+      columns
+    ), { align: 1, font: 1 });
+  }
   return builder.finish();
 }
 
@@ -651,7 +714,7 @@ export function formatCrewTicketEscPos(order, paperWidthMm = 58) {
   builder.pair("Nomor Pesanan", `#${orderNumber}`);
   builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
   builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
-  builder.pair("Pelanggan", field(order, "customerName", "customer_name") || "Pelanggan");
+  builder.pair("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan");
   builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   builder.divider();
 

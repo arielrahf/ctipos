@@ -75,6 +75,7 @@ const pages = [
 ];
 const email = ref("");
 const password = ref("");
+const rememberMe = ref(false);
 const user = ref(null);
 const activePage = ref("dashboard");
 const loginPending = ref(false);
@@ -155,8 +156,48 @@ let pendingPushNavigation = null;
 
 const LOGIN_LAST_ACTIVITY_KEY = "kopinisihub.loginLastActivityAt.v1";
 const LOGIN_STARTED_AT_KEY = "kopinisihub.loginStartedAt";
+const REMEMBERED_LOGIN_EMAIL_KEY = "kopinisihub.rememberedLoginEmail.v1";
 const LOGIN_ACTIVITY_PERSIST_INTERVAL_MS = 15_000;
 const sessionWarningVisible = ref(false);
+
+function restoreRememberedLogin() {
+  try {
+    const savedEmail = localStorage.getItem(REMEMBERED_LOGIN_EMAIL_KEY);
+    if (!savedEmail) return;
+    email.value = savedEmail;
+    rememberMe.value = true;
+  } catch (error) {
+    console.error("Email remember me gagal dibaca:", error);
+    loginError.value = `Pengaturan remember me gagal dibaca: ${error.message}`;
+  }
+}
+
+function persistRememberedLogin() {
+  try {
+    if (rememberMe.value && email.value.trim()) {
+      localStorage.setItem(REMEMBERED_LOGIN_EMAIL_KEY, email.value.trim());
+    } else if (!rememberMe.value) {
+      localStorage.removeItem(REMEMBERED_LOGIN_EMAIL_KEY);
+    }
+  } catch (error) {
+    console.error("Email remember me gagal disimpan:", error);
+    loginError.value = `Pengaturan remember me gagal disimpan: ${error.message}`;
+  }
+}
+
+function updateRememberMe() {
+  persistRememberedLogin();
+  if (!rememberMe.value) password.value = "";
+}
+
+function clearLoginCredentialsWhenNotRemembered() {
+  if (rememberMe.value) {
+    persistRememberedLogin();
+    return;
+  }
+  email.value = "";
+  password.value = "";
+}
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
 const activeScheduleNotice = computed(() => [
@@ -617,6 +658,7 @@ async function expireLoginSession(userId) {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
     clearLoginExpiry();
+    clearLoginCredentialsWhenNotRemembered();
     user.value = null;
     loginError.value = "Sesi login berakhir setelah 8 jam tanpa aktivitas. Silakan masuk kembali.";
   } catch (error) {
@@ -736,6 +778,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   user.value = nextUser;
   if (!nextUser) {
     clearLoginExpiry();
+    clearLoginCredentialsWhenNotRemembered();
     activePage.value = "dashboard";
     dashboardRows.value = [];
     catalogRows.value = [];
@@ -752,6 +795,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   if (nextRole && !Object.hasOwn(roleLabels, nextRole)) {
     clearLoginExpiry();
     await supabase.auth.signOut();
+    clearLoginCredentialsWhenNotRemembered();
     user.value = null;
     loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
     return;
@@ -802,6 +846,7 @@ async function login() {
       password: password.value
     });
     if (error) throw error;
+    if (rememberMe.value) persistRememberedLogin();
     await setAuthenticatedUser(data.user, true);
     if (user.value && activePage.value !== "kasir") void loadActivePage();
   } catch (error) {
@@ -831,6 +876,7 @@ async function logout() {
     return;
   }
   clearLoginExpiry();
+  clearLoginCredentialsWhenNotRemembered();
   user.value = null;
 }
 
@@ -1236,21 +1282,25 @@ function startRealtime() {
       });
   }
 
+  if (role.value === "admin" || role.value === "Kasir") {
+    channel = channel
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "orders"
+      }, () => {
+        dispatchRealtimeDataUpdated("orders");
+        if (role.value === "admin") scheduleDashboardSalesRefresh();
+      });
+  }
+
   if (role.value === "admin") {
-      channel = channel
-        .on("postgres_changes", {
-          event: "*",
-          schema: "public",
-          table: "orders"
-          }, () => {
-            dispatchRealtimeDataUpdated("orders");
-            scheduleDashboardSalesRefresh();
-          })
-        .on("postgres_changes", {
-          event: "*",
-          schema: "public",
-          table: "order_items"
-        }, scheduleDashboardSalesRefresh);
+    channel = channel
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "order_items"
+      }, scheduleDashboardSalesRefresh);
   }
 
   if (role.value === "admin" || role.value === "Kasir") {
@@ -1284,6 +1334,20 @@ function startRealtime() {
       table: "kasir_shifts"
     }, () => {
       dispatchRealtimeDataUpdated("kasir_shifts");
+    });
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "kasir_reservations"
+    }, () => {
+      dispatchRealtimeDataUpdated("kasir_reservations");
+    });
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "reservation_deposits"
+    }, () => {
+      dispatchRealtimeDataUpdated("reservation_deposits");
     });
   }
 
@@ -1513,6 +1577,7 @@ async function saveCatalog() {
 }
 
 onMounted(async () => {
+  restoreRememberedLogin();
   window.addEventListener("kopinisihub:push-open", onPushNotificationOpen);
   window.addEventListener("kopinisihub:push-received", onPushNotificationReceived);
   window.addEventListener("kopinisihub:push-error", onPushNotificationError);
@@ -1538,6 +1603,7 @@ onMounted(async () => {
         console.error("Gagal menghapus registrasi push setelah sesi berakhir:", error);
       });
       clearLoginExpiry();
+      clearLoginCredentialsWhenNotRemembered();
       user.value = null;
       pendingShiftSwapNotices.value = [];
       shiftSwapFocusRequestId.value = "";
@@ -1656,11 +1722,12 @@ onUnmounted(() => {
         Supabase belum dikonfigurasi. Salin `.env.example` ke `.env.local`, lalu isi URL dan publishable key Supabase.
       </div>
 
-      <form class="login-form" @submit.prevent="login">
+      <form class="login-form" autocomplete="on" @submit.prevent="login">
         <label>
           Email akun
           <input
             v-model="email"
+            name="username"
             type="email"
             autocomplete="username"
             placeholder="nama@restoran.com"
@@ -1672,12 +1739,17 @@ onUnmounted(() => {
           Password
           <input
             v-model="password"
+            name="password"
             type="password"
             autocomplete="current-password"
             placeholder="Password akun"
             required
             :disabled="!supabase || sessionPending"
           />
+        </label>
+        <label class="login-remember">
+          <input v-model="rememberMe" type="checkbox" @change="updateRememberMe" />
+          <span>Ingat saya di perangkat ini</span>
         </label>
         <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
           {{ sessionPending ? "Memeriksa sesi..." : loginPending ? "Memproses..." : "Masuk" }}

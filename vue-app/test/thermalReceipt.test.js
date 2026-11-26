@@ -84,6 +84,72 @@ test("customer thermal receipt includes payment totals and wraps long item names
   assert.ok(receipt.split("\n").every(line => line.length <= 32));
 });
 
+test("customer receipts show reservation deposit applied and remaining payment", () => {
+  const order = {
+    displayOrderNumber: 20,
+    customerName: "Ariel",
+    reservationName: "UII",
+    orderType: "Dine In",
+    paymentMethodTitle: "QRIS",
+    subtotal: 500_000,
+    total: 500_000,
+    depositApplied: 100_000,
+    amountDue: 400_000,
+    items: [{ name: "Paket", quantity: 1, subtotal: 500_000 }]
+  };
+
+  const textReceipt = formatCustomerReceipt(order);
+  const thermalReceipt = printableText(formatCustomerReceiptEscPos(order));
+
+  assert.match(textReceipt, /Pelanggan: UII - Ariel/);
+  assert.match(textReceipt, /DP reservasi dipakai: Rp100\.000/);
+  assert.match(textReceipt, /Perlu dibayar: Rp400\.000/);
+  assert.ok(textReceipt.indexOf("**SUCCESS**") > textReceipt.indexOf("Perlu dibayar: Rp400.000"));
+  assert.match(thermalReceipt, /Pelanggan\s+UII - Ariel/);
+  assert.match(thermalReceipt, /DP reservasi dipakai\s+Rp 100\.000/);
+  assert.match(thermalReceipt, /Perlu dibayar\s+Rp 400\.000/);
+  assert.ok(thermalReceipt.indexOf("**SUCCESS**") > thermalReceipt.indexOf("Perlu dibayar"));
+});
+
+test("customer copy can omit feedback QR while keeping the main receipt footer", () => {
+  const order = {
+    displayOrderNumber: 21,
+    customerName: "Ariel",
+    orderType: "Dine In",
+    subtotal: 25_000,
+    total: 25_000,
+    paymentMethodTitle: "QRIS",
+    depositApplied: 5_000,
+    amountDue: 20_000,
+    items: [{ name: "Kopi", quantity: 1, subtotal: 25_000 }]
+  };
+  const qrRaster = {
+    widthBytes: 1,
+    height: 8,
+    data: new Uint8Array(8).fill(0xff)
+  };
+  const completeCopy = formatCustomerReceiptEscPos(order, null, 58, qrRaster, true);
+  const simpleCopy = formatCustomerReceiptEscPos(order, null, 58, qrRaster, false);
+  const completeText = printableText(completeCopy);
+  const simpleText = printableText(simpleCopy);
+
+  assert.equal(countByteSequence(completeCopy, [0x1d, 0x76, 0x30, 0]), 1);
+  assert.equal(countByteSequence(simpleCopy, [0x1d, 0x76, 0x30, 0]), 0);
+  assert.match(completeText, /Saran & Kritik/);
+  assert.match(completeText, /DP reservasi dipakai\s+Rp 5\.000/);
+  assert.ok(completeText.trimEnd().endsWith("**SUCCESS**"));
+  assert.match(simpleText, /Nomor Pesanan: #21/);
+  assert.match(simpleText, /Pelanggan\s+Ariel/);
+  assert.match(simpleText, /Total\s+Rp 25\.000/);
+  assert.match(simpleText, /DP reservasi dipakai\s+Rp 5\.000/);
+  assert.match(simpleText, /Perlu dibayar\s+Rp 20\.000/);
+  assert.doesNotMatch(simpleText, /Saran & Kritik|Pendapat anda sangat berarti/);
+  assert.match(simpleText, /Wifi Password: bugis510/);
+  assert.match(simpleText, /Instagram: kopinisijogja/);
+  assert.ok(simpleText.indexOf("**SUCCESS**") > simpleText.indexOf("Instagram: kopinisijogja"));
+  assert.ok(simpleText.trimEnd().endsWith("**SUCCESS**"));
+});
+
 test("crew ticket prints order notes without customer receipt prices", () => {
   const order = {
     displayOrderNumber: 8,
@@ -102,6 +168,33 @@ test("crew ticket prints order notes without customer receipt prices", () => {
   assert.match(ticket, /Catatan: Less ice, no sugar\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
   assert.doesNotMatch(ticket, /Catatan: Catatan:/);
   assert.doesNotMatch(ticket, /Rp18\.000/);
+});
+
+test("reservation receipts combine reservation and customer names", () => {
+  const order = {
+    display_order_number: 14,
+    reservation_name: "UII",
+    customer_name: "Ariel",
+    order_type: "Dine In",
+    items: [{ name: "Americano", quantity: 1 }],
+    order_items: [{
+      id: 21,
+      product_name: "Americano",
+      order_item_refunds: [{
+        id: 31,
+        quantity: 1,
+        amount: 18000,
+        reason: "Pesanan salah",
+        created_at: "2026-11-22T04:45:00.000Z"
+      }]
+    }]
+  };
+
+  assert.match(formatCustomerReceipt(order), /Pelanggan: UII - Ariel/);
+  assert.match(printableText(formatCustomerReceiptEscPos(order)), /Pelanggan\s+UII - Ariel/);
+  assert.match(formatCrewTicket(order), /Pelanggan\s+UII - Ariel/);
+  assert.match(printableText(formatCrewTicketEscPos(order)), /Pelanggan\s+UII - Ariel/);
+  assert.match(printableText(formatRefundReceiptEscPos(order)), /Pelanggan\s+UII - Ariel/);
 });
 
 test("customer receipt includes centered address and charge percentages", () => {

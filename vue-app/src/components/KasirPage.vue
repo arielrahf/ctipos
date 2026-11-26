@@ -6,6 +6,7 @@ import { formatCashInput as formatCashInputValue, parseCashInput } from "../doma
 import {
   buildShiftReport,
   calculateShiftCashVariance,
+  createClosedShiftReportSnapshot,
   isShiftTaxCharge,
   mergeShiftReportOrders,
   summarizeShiftSales,
@@ -16,6 +17,17 @@ import {
   getNextShiftOrderNumber,
   recordShiftOrderNumber as recordShiftOrderNumberInShift
 } from "../domain/shiftOrderNumber.js";
+import { getOrderItemsForCrewPrint } from "../domain/orderPrint.js";
+import {
+  getReservationPaymentAllocation,
+  getReservationProgress
+} from "../domain/reservations.js";
+import {
+  CUSTOMER_RECEIPT_COPY_FORMATS,
+  createDefaultCustomerReceiptCopyFormats,
+  isValidCustomerReceiptCopyFormats,
+  normalizeCustomerReceiptCopyFormats
+} from "../domain/customerReceiptCopies.js";
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
@@ -46,6 +58,7 @@ import {
   formatCustomerReceiptEscPos,
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
+  formatReceiptCustomerName,
   getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime,
@@ -64,6 +77,7 @@ import logoUrl from "../../../Kopinis Hub trans.webp";
 import receiptLogoUrl from "../../../logo nota.webp";
 import qrScanImage from "../../../qrscan.jpeg";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
+import ReservationsPage from "./ReservationsPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 import RefundReceiptPreview from "./RefundReceiptPreview.vue";
 import ShiftReceiptPreview from "./ShiftReceiptPreview.vue";
@@ -83,6 +97,7 @@ const props = defineProps({
 const emit = defineEmits(["logout"]);
 
 const activeView = ref("menu");
+const activeReservation = ref(null);
 const menuDrawerOpen = ref(false);
 const searchQuery = ref("");
 const selectedMenuGroup = ref("Semua");
@@ -139,6 +154,7 @@ const cashierStartupErrorType = ref("");
 const cashierStartupSyncing = ref(false);
 const endShiftOrders = ref([]);
 const endShiftRefunds = ref([]);
+const endShiftDeposits = ref([]);
 const endShiftReportLoading = ref(false);
 const endShiftReportLoaded = ref(false);
 const endShiftReportError = ref("");
@@ -160,6 +176,7 @@ const printerConfigDraft = ref({
   paperWidth: 58,
   copies: 1,
   printTo: "customer",
+  customerCopyFormats: createDefaultCustomerReceiptCopyFormats(),
   copyDelays: createDefaultPrinterCopyDelays(),
   copyDelayEnabled: false,
   copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
@@ -427,6 +444,15 @@ const additionalFeeTotal = computed(() => additionalFeeCharges.value.reduce(
   0
 ));
 const grandTotal = computed(() => subtotal.value + taxTotal.value + additionalFeeTotal.value);
+const reservationPayment = computed(() =>
+  getReservationPaymentAllocation(
+    grandTotal.value,
+    activeReservation.value?.deposit_balance
+  )
+);
+const activeReservationProgress = computed(() =>
+  getReservationProgress(activeReservation.value, activeReservation.value?.orders || [])
+);
 const selectedPaymentMethod = computed(() => paymentMethods.value.find(
   method => String(method.id) === String(selectedPaymentMethodId.value)
 ) || null);
@@ -437,13 +463,16 @@ const cashReceivedAmount = computed(() => {
   const amount = Number(cashReceivedInput.value);
   return Number.isSafeInteger(amount) && amount > 0 ? amount : 0;
 });
-const cashChangeDue = computed(() => Math.max(0, cashReceivedAmount.value - grandTotal.value));
+const cashChangeDue = computed(() =>
+  Math.max(0, cashReceivedAmount.value - reservationPayment.value.amountDue)
+);
 const paymentPreview = computed(() => completedOrder.value || {
   orderId: null,
   displayOrderNumber: getNextShiftOrderNumber(
     shiftSessions.value.find(item => item.status === "open")
   ),
   customerName: customerName.value,
+  reservationName: activeReservation.value?.customer_name || "",
   orderType: orderType.value,
   createdAt: checkoutPreviewCreatedAt.value,
   items: cart.value.map(item => ({
@@ -470,6 +499,8 @@ const paymentPreview = computed(() => completedOrder.value || {
   ],
   subtotal: subtotal.value,
   total: grandTotal.value,
+  depositApplied: reservationPayment.value.depositApplied,
+  amountDue: reservationPayment.value.amountDue,
   cashReceived: cashReceivedAmount.value,
   changeDue: cashChangeDue.value,
   paymentMethodTitle: selectedPaymentMethod.value?.title || ""
@@ -501,7 +532,12 @@ const visibleShiftHistory = computed(() =>
   )
 );
 const endShiftSummary = computed(() =>
-  buildShiftReport(endShiftOrders.value, paymentMethods.value, endShiftRefunds.value)
+  buildShiftReport(
+    endShiftOrders.value,
+    paymentMethods.value,
+    endShiftRefunds.value,
+    endShiftDeposits.value
+  )
 );
 const recipeModifierGroups = computed(() => {
   const groups = new Map();
@@ -1159,6 +1195,7 @@ function normalizePrinterConfigurations(settings) {
       paperWidth: [58, 75, 80].includes(paperWidth) ? paperWidth : 58,
       copies: Number.isInteger(copies) && copies >= 1 && copies <= 5 ? copies : 1,
       printTo,
+      customerCopyFormats: normalizeCustomerReceiptCopyFormats(saved.customerCopyFormats),
       copyDelays,
       copyDelayEnabled: selectedCopyDelay.enabled,
       copyDelaySeconds: selectedCopyDelay.seconds,
@@ -1195,6 +1232,7 @@ function getPrinterConfiguration(address) {
     paperWidth: 58,
     copies: 1,
     printTo,
+    customerCopyFormats: createDefaultCustomerReceiptCopyFormats(),
     copyDelays: createDefaultPrinterCopyDelays(),
     copyDelayEnabled: false,
     copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
@@ -1227,7 +1265,11 @@ function anotherPrinterHasRefundPrintEnabled(address) {
 
 function openPrinterSettings(printer) {
   selectedPrinter.value = printer;
-  printerConfigDraft.value = { ...getPrinterConfiguration(printer.address) };
+  const config = getPrinterConfiguration(printer.address);
+  printerConfigDraft.value = {
+    ...config,
+    customerCopyFormats: [...config.customerCopyFormats]
+  };
   printerSettingsOpen.value = true;
 }
 
@@ -1237,6 +1279,7 @@ function savePrinterConfiguration() {
   const paperWidth = Number(printerConfigDraft.value.paperWidth);
   const copies = Number(printerConfigDraft.value.copies);
   const printTo = printerConfigDraft.value.printTo;
+  const customerCopyFormats = printerConfigDraft.value.customerCopyFormats;
   const copyDelays = printerConfigDraft.value.copyDelays;
   const shiftPrintCopies = Number(printerConfigDraft.value.shiftPrintCopies);
   const shiftPrintPaperWidth = Number(printerConfigDraft.value.shiftPrintPaperWidth);
@@ -1247,6 +1290,7 @@ function savePrinterConfiguration() {
     !Number.isInteger(copies) ||
     copies < 1 ||
     copies > 5 ||
+    !isValidCustomerReceiptCopyFormats(customerCopyFormats) ||
     !isValidPrinterCopyDelays(copyDelays) ||
     !Number.isInteger(shiftPrintCopies) ||
     shiftPrintCopies < 1 ||
@@ -1297,6 +1341,7 @@ function savePrinterConfiguration() {
       paperWidth,
       copies,
       printTo,
+      customerCopyFormats,
       copyDelays,
       copyDelayEnabled: copyDelays[printTo].enabled,
       copyDelaySeconds: copyDelays[printTo].seconds,
@@ -1464,20 +1509,43 @@ async function printToBluetooth(type, order) {
   try {
     for (const { address, config } of printers) {
       const { widthDots } = getThermalPaperFormat(config.paperWidth);
-      const receipt = isCrew
-        ? formatCrewTicketEscPos(order, config.paperWidth)
-        : formatCustomerReceiptEscPos(
-          order,
-          await rasterizeReceiptLogo(receiptLogoUrl, Math.round(widthDots * 184 / 384), widthDots),
-          config.paperWidth,
-          await rasterizeReceiptImage(qrScanImage, 220, widthDots)
+      const copyDelaySeconds = getPrinterCopyDelaySeconds(config, type);
+      if (isCrew) {
+        await printBluetoothBytes(
+          address,
+          formatCrewTicketEscPos(order, config.paperWidth),
+          config.copies,
+          copyDelaySeconds
         );
-      await printBluetoothBytes(
-        address,
-        receipt,
-        config.copies,
-        getPrinterCopyDelaySeconds(config, type)
+        continue;
+      }
+
+      const logoRaster = await rasterizeReceiptLogo(
+        receiptLogoUrl,
+        Math.round(widthDots * 184 / 384),
+        widthDots
       );
+      const customerCopyFormats = normalizeCustomerReceiptCopyFormats(config.customerCopyFormats);
+      const feedbackQrRaster = customerCopyFormats
+        .slice(0, config.copies)
+        .includes(CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK)
+        ? await rasterizeReceiptImage(qrScanImage, 220, widthDots)
+        : null;
+      for (let copyIndex = 0; copyIndex < config.copies; copyIndex += 1) {
+        if (copyIndex > 0 && copyDelaySeconds > 0) {
+          await new Promise(resolve => setTimeout(resolve, copyDelaySeconds * 1000));
+        }
+        const includeFeedback =
+          customerCopyFormats[copyIndex] === CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK;
+        const receipt = formatCustomerReceiptEscPos(
+          order,
+          logoRaster,
+          config.paperWidth,
+          feedbackQrRaster,
+          includeFeedback
+        );
+        await printBluetoothBytes(address, receipt, 1, 0);
+      }
     }
     statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke ${printers.length} printer.`;
     return true;
@@ -1507,8 +1575,34 @@ async function printShiftReceipt(shift) {
   errorMessage.value = "";
   let printedCount = 0;
   try {
+    let shiftToPrint = shift;
+    if (!shiftToPrint.endShiftReport) {
+      if (shiftToPrint.status !== "closed") {
+        throw new Error("Rekap hanya dapat dicetak ulang untuk shift yang sudah selesai.");
+      }
+      selectedShiftId.value = shiftToPrint.id;
+      if (!(await loadEndShiftReport(shiftToPrint))) {
+        throw new Error(endShiftReportError.value || "Rekap End Shift gagal dimuat.");
+      }
+
+      shiftToPrint = {
+        ...shiftToPrint,
+        endShiftReport: createClosedShiftReportSnapshot(
+          shiftToPrint,
+          endShiftSummary.value
+        )
+      };
+      const nextShifts = shiftSessions.value.map(item =>
+        item.id === shiftToPrint.id ? shiftToPrint : item
+      );
+      if (!saveDeviceData(KASIR_SHIFTS_KEY, nextShifts, "Rekap End Shift")) {
+        return false;
+      }
+      shiftSessions.value = nextShifts;
+    }
+
     for (const { address, config } of printers) {
-      const receipt = formatShiftReceiptEscPos(shift, config.shiftPrintPaperWidth);
+      const receipt = formatShiftReceiptEscPos(shiftToPrint, config.shiftPrintPaperWidth);
       await printBluetoothBytes(
         address,
         receipt,
@@ -1628,6 +1722,7 @@ async function startShift() {
     openingCashInput.value = "";
     endShiftOrders.value = [];
     endShiftRefunds.value = [];
+    endShiftDeposits.value = [];
     endShiftReportLoaded.value = false;
     cashierReady.value = false;
     activeView.value = "menu";
@@ -1714,10 +1809,33 @@ function saveOpenOrders(nextOrders) {
 function clearCurrentOrder() {
   cart.value = [];
   customerName.value = "";
-  orderType.value = "";
+  orderType.value = activeReservation.value ? "Dine In" : "";
   activeDraftOrderId.value = "";
   checkoutRequestId.value = "";
   cashReceivedInput.value = "";
+}
+
+function selectReservation(reservation) {
+  if (cart.value.length || activeDraftOrderId.value) {
+    activeView.value = "menu";
+    errorMessage.value = "Selesaikan atau simpan order berjalan sebelum memilih reservasi.";
+    return;
+  }
+  activeReservation.value = {
+    ...reservation,
+    deposit_balance: Number(reservation.deposit_balance) || 0
+  };
+  customerName.value = "";
+  orderType.value = "Dine In";
+  activeView.value = "menu";
+  statusMessage.value = `Keranjang terhubung ke reservasi ${reservation.customer_name}.`;
+}
+
+function clearReservation() {
+  activeReservation.value = null;
+  customerName.value = "";
+  orderType.value = "";
+  statusMessage.value = "Reservasi dilepas dari keranjang.";
 }
 
 function parkCurrentOrder() {
@@ -2290,6 +2408,11 @@ function continueToOrderType() {
   }
   customerNameDraft.value = name;
   customerDialogError.value = "";
+  if (activeReservation.value) {
+    draftOrderType.value = "Dine In";
+    saveCustomerDetails();
+    return;
+  }
   customerDialogStep.value = "orderType";
 }
 
@@ -2333,9 +2456,17 @@ function checkout() {
   checkoutPreviewCreatedAt.value = new Date().toISOString();
   cashReceivedInput.value = "";
   activeView.value = "payment";
-  if (!paymentMethods.value.length && !paymentMethodsLoading.value) {
+  if (
+    reservationPayment.value.amountDue > 0 &&
+    !paymentMethods.value.length &&
+    !paymentMethodsLoading.value
+  ) {
     void loadPaymentMethods();
-  } else if (!selectedPaymentMethodId.value && paymentMethods.value.length) {
+  } else if (
+    reservationPayment.value.amountDue > 0 &&
+    !selectedPaymentMethodId.value &&
+    paymentMethods.value.length
+  ) {
     selectedPaymentMethodId.value = paymentMethods.value[0].id;
   }
 }
@@ -2376,7 +2507,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -2391,6 +2522,9 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
       createdAt: savedOrder.created_at || fallbackReceipt.createdAt,
       subtotal: Number(savedOrder.subtotal),
       total: Number(savedOrder.total),
+      reservationName: savedOrder.reservation_name || "",
+      depositApplied: Number(savedOrder.deposit_applied) || 0,
+      amountDue: Math.max(0, Number(savedOrder.total) - (Number(savedOrder.deposit_applied) || 0)),
       cashReceived: Number(savedOrder.cash_received),
       changeDue: Number(savedOrder.change_due),
       items: (savedOrder.order_items || []).map(item => ({
@@ -2422,8 +2556,8 @@ async function confirmPayment() {
   if (
     !cart.value.length ||
     checkingOut.value ||
-    !paymentMethods.value.length ||
-    !selectedPaymentMethod.value
+    (reservationPayment.value.amountDue > 0 &&
+      (!paymentMethods.value.length || !selectedPaymentMethod.value))
   ) return;
   const invalidChoiceItem = cart.value.find(item => {
     const product = products.value.find(menuItem => menuItem.id === item.id);
@@ -2464,8 +2598,12 @@ async function confirmPayment() {
     openCartItemCustomization(invalidModifierItem);
     return;
   }
-  if (isCashSelected.value && cashReceivedAmount.value < grandTotal.value) {
-    errorMessage.value = `Nominal tunai kurang ${formatRupiah(grandTotal.value - cashReceivedAmount.value)}.`;
+  if (
+    isCashSelected.value &&
+    cashReceivedAmount.value < reservationPayment.value.amountDue
+  ) {
+    errorMessage.value =
+      `Nominal tunai kurang ${formatRupiah(reservationPayment.value.amountDue - cashReceivedAmount.value)}.`;
     return;
   }
   checkingOut.value = true;
@@ -2474,7 +2612,7 @@ async function confirmPayment() {
   try {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     if (!checkoutRequestId.value) checkoutRequestId.value = crypto.randomUUID();
-    const { data: result, error } = await supabase.rpc("checkout_kasir_order", {
+    const checkoutArguments = {
       p_checkout_id: checkoutRequestId.value,
       p_customer_name: customerName.value,
       p_order_type: orderType.value,
@@ -2492,9 +2630,19 @@ async function confirmPayment() {
           }))
         ]
       })),
-      p_payment_method_id: selectedPaymentMethod.value.id,
-      p_cash_received: isCashSelected.value ? cashReceivedAmount.value : null
-    });
+      p_payment_method_id: reservationPayment.value.amountDue > 0
+        ? selectedPaymentMethod.value.id
+        : null,
+      p_cash_received: reservationPayment.value.amountDue > 0 && isCashSelected.value
+        ? cashReceivedAmount.value
+        : null
+    };
+    const { data: result, error } = activeReservation.value
+      ? await supabase.rpc("checkout_kasir_reservation_order", {
+        ...checkoutArguments,
+        p_reservation_id: activeReservation.value.id
+      })
+      : await supabase.rpc("checkout_kasir_order", checkoutArguments);
     if (error) throw error;
     if (!result?.order_id) throw new Error("Respons checkout Supabase tidak valid.");
 
@@ -2518,15 +2666,31 @@ async function confirmPayment() {
       orderId: result.order_id,
       displayOrderNumber,
       customerName: result.customer_name || customerName.value,
+      reservationName: result.reservation_name || activeReservation.value?.customer_name || "",
       orderType: result.order_type || orderType.value,
       createdAt: result.created_at || new Date().toISOString(),
       subtotal: Number(result.subtotal ?? subtotal.value),
       total: Number(result.total ?? grandTotal.value),
+      depositApplied: Number(result.deposit_applied ?? reservationPayment.value.depositApplied),
+      amountDue: Number(result.amount_due ?? reservationPayment.value.amountDue),
       cashReceived: Number(result.cash_received ?? cashReceivedAmount.value),
       changeDue: Number(result.change_due ?? cashChangeDue.value),
-      paymentMethodTitle: result.payment_method_title || selectedPaymentMethod.value.title,
+      paymentMethodTitle: result.payment_method_title ||
+        selectedPaymentMethod.value?.title ||
+        "DP Reservasi",
       recipeMismatchCount: Number(result.recipe_mismatch_count) || 0
     };
+    if (activeReservation.value && result.reservation_id === activeReservation.value.id) {
+      activeReservation.value = {
+        ...activeReservation.value,
+        deposit_balance: Number(result.deposit_remaining) || 0,
+        status: result.reservation_status || activeReservation.value.status,
+        orders: [
+          ...(activeReservation.value.orders || []),
+          { total: Number(result.total) || 0, order_items: [] }
+        ]
+      };
+    }
     if (fallbackReceipt.recipeMismatchCount > 0) {
       receiptWarning.value = [
         receiptWarning.value,
@@ -2569,7 +2733,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     let request = supabase
       .from("orders")
-      .select("id, display_order_number, created_by, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
       .order("id", { ascending: false });
     if (activeView.value === "history" && historyDate.value) {
       const start = new Date(`${historyDate.value}T00:00:00`);
@@ -2615,6 +2779,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
   endShiftReportShiftId.value = "";
   endShiftOrders.value = [];
   endShiftRefunds.value = [];
+  endShiftDeposits.value = [];
   endShiftReportError.value = "";
   if (!shift) {
     endShiftReportLoading.value = false;
@@ -2632,7 +2797,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
     const reportEndedAt = shift.status === "open"
       ? new Date().toISOString()
       : shift.endedAt || new Date().toISOString();
-    const orderFields = "id, kasir_shift_id, payment_method_title, total, created_at, order_items(product_name, quantity, price, subtotal), order_charges(charge_type, charge_title, percentage, amount)";
+    const orderFields = "id, kasir_shift_id, payment_method_title, total, deposit_applied, created_at, order_items(product_name, quantity, price, subtotal), order_charges(charge_type, charge_title, percentage, amount)";
     const ordersRequest = supabase
       .from("orders")
       .select(orderFields)
@@ -2647,10 +2812,15 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       .order("created_at", { ascending: true });
     const refundsRequest = supabase
       .from("order_item_refunds")
-      .select("quantity, amount, order_item:order_items!inner(product_name, order_id, price)")
+      .select("quantity, amount, reservation_deposit_refund, order_item:order_items!inner(product_name, order_id, price)")
       .eq("refunded_by", employeeId)
       .gte("created_at", shift.startedAt)
       .lte("created_at", reportEndedAt)
+      .order("created_at", { ascending: true });
+    const depositsRequest = supabase
+      .from("reservation_deposits")
+      .select("amount, payment_method_title")
+      .eq("kasir_shift_id", shift.id)
       .order("created_at", { ascending: true });
 
     const loadAllPages = async request => {
@@ -2664,10 +2834,11 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       }
       return rows;
     };
-    const [timeBasedOrders, linkedOrders, loadedRefundRows] = await Promise.all([
+    const [timeBasedOrders, linkedOrders, loadedRefundRows, loadedDeposits] = await Promise.all([
       loadAllPages(ordersRequest),
       loadAllPages(linkedOrdersRequest),
-      loadAllPages(refundsRequest)
+      loadAllPages(refundsRequest),
+      loadAllPages(depositsRequest)
     ]);
     const loadedOrders = mergeShiftReportOrders(timeBasedOrders, linkedOrders);
 
@@ -2705,6 +2876,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       return {
         quantity: row.quantity,
         amount: row.amount,
+        deposit_refund_amount: row.reservation_deposit_refund,
         product_name: item.product_name,
         payment_method_title: order.payment_method_title,
         chargeRefunds: (order.order_charges || [])
@@ -2721,6 +2893,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
     if (requestId !== endShiftReportRequestId || !reportShiftIsStillSelected) return false;
     endShiftOrders.value = loadedOrders;
     endShiftRefunds.value = refunds;
+    endShiftDeposits.value = loadedDeposits || [];
     endShiftReportLoaded.value = true;
     endShiftReportShiftId.value = shift.id;
     return true;
@@ -2767,7 +2940,9 @@ async function refundSelectedItems(payload) {
     });
     if (error) throw error;
     if (!data || !Array.isArray(data.items)) throw new Error("Respons refund Supabase tidak valid.");
-    statusMessage.value = `Refund tercatat sebesar ${formatRupiah(data.total_amount)}.`;
+    statusMessage.value = data.deposit_credit_restored > 0
+      ? `Refund tercatat sebesar ${formatRupiah(data.total_amount)}. DP ${formatRupiah(data.deposit_credit_restored)} kembali ke saldo reservasi.`
+      : `Refund tercatat sebesar ${formatRupiah(data.total_amount)}.`;
     const selectedId = selectedOrder.value.id;
     await loadOrders();
     const refreshedOrder = orders.value.find(order => order.id === selectedId);
@@ -2809,12 +2984,28 @@ async function syncKasirData() {
 
 async function printCrewOrder() {
   if (!cart.value.length) return;
+  const savedOrder = activeDraftOrderId.value
+    ? openOrders.value.find(order => order.id === activeDraftOrderId.value)
+    : null;
+  if (activeDraftOrderId.value && !savedOrder) {
+    errorMessage.value = "Order tersimpan yang sedang dibuka tidak ditemukan.";
+    return;
+  }
+  const itemsToPrint = getOrderItemsForCrewPrint(
+    cart.value,
+    savedOrder?.items
+  );
+  if (!itemsToPrint.length) {
+    statusMessage.value = "Tidak ada item baru untuk dicetak. Item order ini sudah tersimpan.";
+    return;
+  }
   const crewOrder = {
     displayOrderNumber: getNextShiftOrderNumber(currentShift.value),
     customerName: customerName.value,
+    reservationName: activeReservation.value?.customer_name || "",
     orderType: orderType.value,
     createdAt: new Date().toISOString(),
-    items: cart.value.map(item => ({
+    items: itemsToPrint.map(item => ({
       name: item.name,
       quantity: item.quantity,
       notes: cartItemNotes(item).replace(/^Catatan:\s*/i, "")
@@ -3098,7 +3289,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           type="button"
           aria-label="Buka menu kasir"
           :aria-expanded="menuDrawerOpen"
-          :disabled="activeView === 'payment' && (checkingOut || Boolean(completedOrder))"
+          :disabled="activeView === 'payment'"
           @click="menuDrawerOpen = !menuDrawerOpen"
         >
           <span :class="{ open: menuDrawerOpen }"></span>
@@ -3118,6 +3309,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <nav class="kasir-drawer" aria-label="Navigasi Kasir">
             <p class="kasir-drawer-title">Menu Kasir</p>
             <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">☕ Menu</button>
+            <button type="button" :class="{ active: activeView === 'reservations' }" @click="activeView = 'reservations'">▣ Reservasi</button>
             <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">▤ Transaksi</button>
             <button type="button" :class="{ active: activeView === 'shift' }" @click="activeView = 'shift'">◷ Shift karyawan</button>
             <button type="button" :class="{ active: activeView === 'settings' }" @click="activeView = 'settings'">⚙ Pengaturan</button>
@@ -3140,6 +3332,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       :payment-methods="paymentMethods"
       :selected-payment-method-id="selectedPaymentMethodId"
       :cash-received="cashReceivedInput"
+      :amount-due="paymentPreview.amountDue"
+      :deposit-applied="paymentPreview.depositApplied"
       :methods-loading="paymentMethodsLoading"
       :methods-error="paymentMethodsError"
       :processing="checkingOut"
@@ -3155,6 +3349,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       @finish="finishPayment"
       @print="printCompletedCustomerOrder"
       @retry="loadPaymentMethods"
+    />
+
+    <ReservationsPage
+      v-else-if="activeView === 'reservations'"
+      :shift-id="currentShift?.id || ''"
+      @select="selectReservation"
     />
 
     <div v-else-if="activeView === 'menu'" class="kasir-layout">
@@ -3274,6 +3474,20 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       <aside class="kasir-cart" aria-label="Keranjang">
         <div class="kasir-cart-actions">
           <button
+            v-if="activeReservation"
+            class="kasir-customer-trigger"
+            type="button"
+            :aria-label="customerName
+              ? `Ubah nama pelanggan ${customerName} untuk reservasi ${activeReservation.customer_name}`
+              : `Isi nama pelanggan untuk reservasi ${activeReservation.customer_name}`"
+            @click="openCustomerDialog"
+          >
+            {{ customerName
+              ? `${activeReservation.customer_name} - ${customerName}`
+              : `Reservasi · ${activeReservation.customer_name} · + Nama pelanggan` }}
+          </button>
+          <button
+            v-else
             class="kasir-customer-trigger"
             type="button"
             :aria-label="customerName ? `Ubah pelanggan ${customerName}` : 'Tambah pelanggan'"
@@ -3282,12 +3496,33 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             {{ customerName ? `${customerName} · ${orderType}` : "+ Pelanggan" }}
           </button>
           <button
+            v-if="activeReservation"
+            class="kasir-orders-trigger"
+            type="button"
+            :disabled="Boolean(cart.length || activeDraftOrderId)"
+            @click="clearReservation"
+          >
+            Lepas
+          </button>
+          <button
+            v-else
             class="kasir-orders-trigger"
             type="button"
             @click="showOpenOrders = true"
           >
             Order
           </button>
+        </div>
+        <div v-if="activeReservation" class="kasir-reservation-context">
+          <strong>{{ activeReservation.room_name }} · {{ activeReservation.party_size }} orang</strong>
+          <span>
+            Minimal {{ formatRupiah(activeReservationProgress.minimumOrder) }} ·
+            {{ formatRupiah(activeReservationProgress.orderValue) }} terpakai ·
+            kurang {{ formatRupiah(activeReservationProgress.remaining) }}
+          </span>
+          <span v-if="Number(activeReservation.deposit_balance) > 0">
+            Saldo DP {{ formatRupiah(activeReservation.deposit_balance) }} akan dipakai untuk mengurangi tagihan checkout.
+          </span>
         </div>
         <div class="kasir-cart-items">
           <p v-if="!cart.length" class="kasir-empty">Belum ada menu dipilih.</p>
@@ -3421,7 +3656,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   </span>
                 </label>
                 <button
-                  v-if="shift.endShiftReport"
+                  v-if="shift.status === 'closed'"
                   class="kasir-shift-reprint"
                   type="button"
                   :aria-label="`Cetak ulang rekap End Shift ${shift.employeeName || 'Kasir'} ${formatTimestamp(shift.endedAt)}`"
@@ -3849,6 +4084,26 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     <option value="customer">Customer</option>
                   </select>
                 </label>
+                <section
+                  v-if="printerConfigDraft.printTo === 'customer'"
+                  class="kasir-printer-copy-formats"
+                >
+                  <div>
+                    <h3>Format struk per salinan</h3>
+                    <p>Atur apakah tiap salinan Customer menyertakan QR kritik & saran.</p>
+                  </div>
+                  <label v-for="copyIndex in printerConfigDraft.copies" :key="copyIndex">
+                    Salinan {{ copyIndex }}
+                    <select v-model="printerConfigDraft.customerCopyFormats[copyIndex - 1]">
+                      <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK">
+                        Lengkap + QR kritik &amp; saran
+                      </option>
+                      <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.SIMPLE">
+                        Ringkas tanpa QR
+                      </option>
+                    </select>
+                  </label>
+                </section>
               </div>
               <div class="kasir-printer-settings-preview">
                 <h3>Preview {{ printerPreviewType === "crew" ? "Karyawan" : "Customer" }}</h3>
@@ -4176,7 +4431,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </div>
           <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div>
           <div><dt>Waktu</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div>
-          <div><dt>Pelanggan</dt><dd>{{ crewOrderForPrint.customerName || "Pelanggan" }}</dd></div>
+          <div><dt>Pelanggan</dt><dd>{{ formatReceiptCustomerName(crewOrderForPrint) || "Pelanggan" }}</dd></div>
           <div><dt>Jenis pesanan</dt><dd>{{ crewOrderForPrint.orderType || "Jenis belum dipilih" }}</dd></div>
         </dl>
         <hr />
@@ -4205,8 +4460,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :aria-labelledby="customerDialogStep === 'name' ? 'kasir-customer-name-title' : 'kasir-order-type-title'"
           >
             <template v-if="customerDialogStep === 'name'">
-              <h2 id="kasir-customer-name-title">Tambah Pelanggan</h2>
-              <p>Tulis nama pelanggan untuk transaksi ini.</p>
+              <h2 id="kasir-customer-name-title">{{ activeReservation ? "Nama Pelanggan" : "Tambah Pelanggan" }}</h2>
+              <p v-if="activeReservation">
+                Reservasi {{ activeReservation.customer_name }}. Masukkan nama pelanggan yang dicetak di struk.
+              </p>
+              <p v-else>Tulis nama pelanggan untuk transaksi ini.</p>
               <label class="kasir-customization-note">
                 Nama pelanggan
                 <input
@@ -4244,7 +4502,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <div class="kasir-customization-actions">
               <template v-if="customerDialogStep === 'name'">
                 <button type="button" @click="customerDialogStep = ''">Batal</button>
-                <button class="kasir-checkout" type="button" @click="continueToOrderType">Lanjut</button>
+                <button class="kasir-checkout" type="button" @click="continueToOrderType">
+                  {{ activeReservation ? "Simpan nama" : "Lanjut" }}
+                </button>
               </template>
               <template v-else>
                 <button type="button" @click="customerDialogStep = 'name'">Kembali</button>
@@ -4516,6 +4776,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-cart-item-customize small { color: var(--kasir-primary-dark); }
 .kasir-cart-item-customize span { color: var(--kasir-muted); font-size: 11px; }
 .kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 78px; gap: 8px; margin-bottom: 10px; }
+.kasir-reservation-context { display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #c5e1d6; border-radius: 10px; background: #eff8f3; color: #275b48; font-size: 12px; }
+.kasir-reservation-context span { color: #4a6b60; line-height: 1.4; }
 .kasir-customer-trigger { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .kasir-customer-trigger:hover { background: #d7eee6; }
 .kasir-orders-trigger { min-height: 40px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-weight: 750; }
@@ -4644,6 +4906,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-printer-settings-fields label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
 .kasir-printer-settings-fields input, .kasir-printer-settings-fields select { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
 .kasir-printer-settings-fields input:disabled { background: #f3f6f4; color: var(--kasir-muted); }
+.kasir-printer-copy-formats { display: grid; gap: 9px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--kasir-border); }
+.kasir-printer-copy-formats h3, .kasir-printer-copy-formats p { margin: 0; }
+.kasir-printer-copy-formats h3 { font-size: 13px; }
+.kasir-printer-copy-formats p { color: var(--kasir-muted); font-size: 12px; }
 .kasir-printer-settings-preview { min-width: 0; }
 .kasir-printer-settings-preview h3 { margin: 0 0 10px; font-size: 14px; }
 .kasir-printer-settings-preview .kasir-printer-preview-paper { max-width: 100%; margin: 0 auto; }
@@ -4785,7 +5051,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-page.kasir-menu-view .kasir-layout {
     flex: 1 1 auto;
     min-height: 0;
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) clamp(330px, 35vw, 390px);
   }
 
   .kasir-page.kasir-menu-view .kasir-menu {
@@ -4814,7 +5080,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   }
 
   .kasir-page.kasir-menu-view .kasir-cart-items {
-    min-height: 0;
+    min-height: 110px;
+    flex: 1 1 0;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -4826,13 +5093,40 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   }
 
   .kasir-page.kasir-menu-view .kasir-layout {
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) clamp(320px, 35vw, 380px);
     gap: 8px;
   }
 
   .kasir-page.kasir-menu-view .kasir-menu,
   .kasir-page.kasir-menu-view .kasir-cart {
     padding: 10px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-reservation-context {
+    gap: 3px;
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-summary {
+    max-height: 45%;
+    margin-top: 8px;
+    padding: 10px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-summary-row {
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-summary-row.total {
+    margin-bottom: 10px;
+    padding-top: 9px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-cart-items {
+    min-height: 110px;
   }
 
   .kasir-page.kasir-menu-view .kasir-products {

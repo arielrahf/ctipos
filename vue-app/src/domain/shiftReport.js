@@ -15,7 +15,7 @@ export function mergeShiftReportOrders(timeBasedOrders, linkedOrders) {
   return [...ordersById.values()];
 }
 
-export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
+export function buildShiftReport(orders, paymentMethods = [], refunds = [], deposits = []) {
   const paymentTotals = new Map();
   const ensurePaymentMethod = title => {
     const label = String(title || "").trim() || "Metode tidak diketahui";
@@ -58,7 +58,9 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
   };
   for (const order of orders || []) {
     const payment = ensurePaymentMethod(order.payment_method_title);
-    payment.grossAmount += Number(order.total) || 0;
+    const total = Math.max(0, Number(order.total) || 0);
+    const depositApplied = Math.min(total, Math.max(0, Number(order.deposit_applied) || 0));
+    payment.grossAmount += total - depositApplied;
 
     for (const charge of order.order_charges || []) {
       if (!isShiftTaxCharge(charge)) continue;
@@ -82,9 +84,10 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
   let refundTotal = 0;
   for (const refund of refunds || []) {
     const amount = Math.max(0, Number(refund.amount) || 0);
+    const depositRefund = Math.min(amount, Math.max(0, Number(refund.deposit_refund_amount) || 0));
     const quantity = Math.max(0, Number(refund.quantity) || 0);
     const payment = ensurePaymentMethod(refund.payment_method_title);
-    payment.refundAmount += amount;
+    payment.refundAmount += amount - depositRefund;
     refundTotal += amount;
 
     for (const charge of refund.chargeRefunds || []) {
@@ -114,6 +117,11 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
         });
       }
     }
+  }
+
+  for (const deposit of deposits || []) {
+    const payment = ensurePaymentMethod(deposit.payment_method_title);
+    payment.grossAmount += Math.max(0, Number(deposit.amount) || 0);
   }
 
   const paymentSummary = [...paymentTotals.values()].map(payment => ({
@@ -148,6 +156,24 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = []) {
 
 export function calculateShiftCashVariance(openingCash, cashSales, closingCash) {
   return Number(closingCash) - (Number(openingCash) + Number(cashSales));
+}
+
+export function createClosedShiftReportSnapshot(shift, report) {
+  const expectedClosingCash =
+    (Number(shift?.openingCash) || 0) + (Number(report?.cashTotal) || 0);
+  const closingCash = shift?.closingCash === null || shift?.closingCash === undefined
+    ? null
+    : Number(shift.closingCash);
+  return {
+    paymentTotals: Array.isArray(report?.paymentTotals) ? report.paymentTotals : [],
+    itemSales: Array.isArray(report?.itemSales) ? report.itemSales : [],
+    chargeTotals: Array.isArray(report?.chargeTotals) ? report.chargeTotals : [],
+    expectedClosingCash,
+    cashVariance: closingCash === null
+      ? null
+      : closingCash - expectedClosingCash,
+    refundTotal: Number(report?.refundTotal) || 0
+  };
 }
 
 export function summarizeShiftSales(orders) {

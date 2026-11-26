@@ -81,6 +81,8 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
 
 .login-form { display: grid; gap: 15px; margin-top: 24px; }
 .login-form label { display: grid; gap: 7px; color: #53656c; font-size: 13px; font-weight: 650; }
+.login-form label.login-remember { display: flex; align-items: center; gap: 8px; }
+.login-remember input { width: 16px; min-height: 16px; margin: 0; accent-color: #087e72; }
 
 input {
   width: 100%;
@@ -335,6 +337,8 @@ td input { min-width: 100px; }
 @media (max-width: 760px) {
   .app-shell { padding: 14px; }
   .app-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .inventory-page { width: calc(100% + 24px); margin-left: -12px; }
+  .inventory-page .inventory-controls, .inventory-page .inventory-card { padding: 10px; }
   .navigation { display: flex; overflow-x: auto; overflow-y: hidden; }
   .navigation button { flex: 0 0 auto; width: auto; white-space: nowrap; }
   .nav-dropdown { position: relative; flex: 0 0 auto; }
