@@ -90,19 +90,34 @@ export function normalizeRecipeModifiers(entries, recipeId = "menu", catalogs = 
     const name = String(entry?.name || "").trim();
     const area = String(entry?.area || "").trim().toLowerCase();
     const ingredientName = String(entry?.ingredient_name || "").trim();
+    const componentRecipeId = String(entry?.component_recipe_id || "").trim();
+    const choiceId = String(entry?.choice_id || "").trim();
+    const isComponentModifier = area === "racikan";
+    const isChoiceModifier = area === "choice";
+    const scaleMode = String(entry?.scale_mode || "proportional").trim();
     const amount = typeof entry?.amount === "number"
       ? entry.amount
       : Number(String(entry?.amount ?? "").trim().replace(",", "."));
     const unit = String(entry?.unit || "").trim();
+    const normalizedUnit = unit.toLowerCase();
     if (!id || id.length > 200 || ids.has(id) || !name || name.length > 80 ||
-        !ingredientName || !RECIPE_INVENTORY_AREAS.includes(area) ||
+        !ingredientName ||
+        (!RECIPE_INVENTORY_AREAS.includes(area) && !isComponentModifier && !isChoiceModifier) ||
+        (isComponentModifier && (!componentRecipeId || componentRecipeId.length > 200)) ||
+        (!isComponentModifier && componentRecipeId) ||
+        (isChoiceModifier && (!choiceId || choiceId.length > 200)) ||
+        (!isChoiceModifier && choiceId) ||
+        (isComponentModifier && !["proportional", "yield_only"].includes(scaleMode)) ||
+        (isChoiceModifier && scaleMode !== "yield_only") ||
+        (!isComponentModifier && !isChoiceModifier && scaleMode !== "proportional") ||
+        (isChoiceModifier && !["ml", "l"].includes(normalizedUnit)) ||
         !Number.isFinite(amount) || amount <= 0 || !unit) {
       throw new Error(`Modifier ${index + 1} pada resep ${recipeId} tidak valid.`);
     }
-    const inventoryItem = catalogs?.[area]?.find(item =>
+    const inventoryItem = isComponentModifier || isChoiceModifier ? null : catalogs?.[area]?.find(item =>
       item.name.toLocaleLowerCase("id-ID") === ingredientName.toLocaleLowerCase("id-ID")
     );
-    if (catalogs && !inventoryItem) {
+    if (catalogs && !isComponentModifier && !isChoiceModifier && !inventoryItem) {
       throw new Error(`Pilih bahan inventory untuk modifier "${name}".`);
     }
     ids.add(id);
@@ -111,6 +126,9 @@ export function normalizeRecipeModifiers(entries, recipeId = "menu", catalogs = 
       name,
       area,
       ingredient_name: inventoryItem?.name || ingredientName,
+      ...(isComponentModifier ? { component_recipe_id: componentRecipeId } : {}),
+      ...(isChoiceModifier ? { choice_id: choiceId } : {}),
+      scale_mode: scaleMode,
       amount,
       unit
     };
@@ -404,18 +422,30 @@ export function expandRecipeIngredients(
   }
   const selectedTargets = new Set();
   for (const modifier of selectedModifiers) {
-    const targetKey = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
+    const isComponentModifier = modifier.area === "racikan";
+    const isChoiceModifier = modifier.area === "choice";
+    const targetKey = isComponentModifier
+      ? `racikan|${modifier.component_recipe_id}`
+      : isChoiceModifier
+        ? `choice|${modifier.choice_id}`
+        : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
     if (selectedTargets.has(targetKey)) {
       throw new Error(`Pilih satu modifier saja untuk ${modifier.ingredient_name}.`);
     }
     selectedTargets.add(targetKey);
     const targetMatches = (rootRecipe?.ingredients || []).filter(ingredient =>
-      Array.isArray(ingredient) &&
-      String(ingredient[0]).toLocaleLowerCase("id-ID") === modifier.ingredient_name.toLocaleLowerCase("id-ID") &&
-      (ingredient[3] || rootRecipe.recipe_area || "barista") === modifier.area
+      isComponentModifier
+        ? ingredient?.type === "component" &&
+          ingredient.recipe_id === modifier.component_recipe_id
+        : isChoiceModifier
+          ? ingredient?.type === "choice" &&
+            ingredient.id === modifier.choice_id
+        : Array.isArray(ingredient) &&
+          String(ingredient[0]).toLocaleLowerCase("id-ID") === modifier.ingredient_name.toLocaleLowerCase("id-ID") &&
+          (ingredient[3] || rootRecipe.recipe_area || "barista") === modifier.area
     );
     if (targetMatches.length !== 1) {
-      throw new Error(`Modifier "${modifier.name}" harus terhubung ke satu bahan resep langsung.`);
+      throw new Error(`Modifier "${modifier.name}" harus terhubung ke satu bahan atau racikan langsung.`);
     }
   }
   const expand = (id, multiplier, path, depth) => {
@@ -431,6 +461,12 @@ export function expandRecipeIngredients(
           const selection = selections.find(item => item.choice_id === ingredient.id);
           const option = ingredient.options.find(item => item.id === selection?.option_id);
           if (!selection && allowUnselectedChoices) {
+            const choiceModifier = selectedModifiers.find(modifier =>
+              modifier.area === "choice" && modifier.choice_id === ingredient.id
+            );
+            if (choiceModifier) {
+              throw new Error(`Pilih ${ingredient.name} sebelum memilih modifier "${choiceModifier.name}".`);
+            }
             expanded.push([
               ingredient.name,
               Number.NaN,
@@ -475,9 +511,24 @@ export function expandRecipeIngredients(
           component.yield_unit.toLocaleLowerCase("id-ID")) {
         throw new Error(`Satuan racikan "${ingredient.name}" tidak cocok dengan hasil batch.`);
       }
+      const componentModifier = depth === 0
+        ? selectedModifiers.find(modifier =>
+            modifier.area === "racikan" &&
+            modifier.component_recipe_id === ingredient.recipe_id
+          )
+        : null;
+      if (componentModifier &&
+          componentModifier.unit.toLocaleLowerCase("id-ID") !==
+            component.yield_unit.toLocaleLowerCase("id-ID")) {
+        throw new Error(`Satuan modifier racikan "${ingredient.name}" harus ${component.yield_unit}.`);
+      }
       expand(
         component.id,
-        multiplier * ingredient.amount / component.yield_quantity,
+        multiplier * (
+          componentModifier?.scale_mode === "yield_only"
+            ? ingredient.amount
+            : componentModifier?.amount ?? ingredient.amount
+        ) / component.yield_quantity,
         nextPath,
         depth + 1
       );

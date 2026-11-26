@@ -37,3 +37,13 @@ test("legacy schedule rows continue to match normalized names and aliases", () =
     division: "Server"
   }), null);
 });
+
+test("waiter and server division labels identify the same schedule division", () => {
+  const employee = { account_id: "account-ariel", name: "Ariel", division: "Waiter" };
+
+  assert.equal(findScheduleEmployee([employee], {
+    userId: "account-ariel",
+    name: "Ariel",
+    division: "server"
+  }), employee);
+});

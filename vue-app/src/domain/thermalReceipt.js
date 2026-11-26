@@ -54,6 +54,14 @@ function chargeLabel(charge) {
   return Number.isFinite(percentage) ? `${title} (${Math.trunc(percentage)}%)` : title;
 }
 
+function refundChargeLabel(charge) {
+  const percentage = Number(charge.percentage);
+  const suffix = charge.percentage === null || !Number.isFinite(percentage)
+    ? ""
+    : ` (${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%)`;
+  return `${charge.title}${suffix}`;
+}
+
 function formatCurrency(value) {
   return `Rp${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(Number(value) || 0)}`;
 }
@@ -139,19 +147,75 @@ function refundedAmount(item) {
   );
 }
 
+function refundItemBaseAmount(item, refund, refundAmount) {
+  const quantity = Number(refund.quantity) || 0;
+  const price = Number(item.price);
+  if (item.price !== null && item.price !== undefined && item.price !== "" && Number.isFinite(price)) {
+    return Math.max(0, price) * quantity;
+  }
+  const itemQuantity = Number(item.quantity) || 0;
+  const subtotal = Number(item.subtotal);
+  if (item.subtotal !== null && item.subtotal !== undefined && Number.isFinite(subtotal) && itemQuantity > 0) {
+    return Math.max(0, subtotal) * quantity / itemQuantity;
+  }
+  return Math.max(0, Number(refundAmount) || 0);
+}
+
+function refundChargeBreakdown(order, refundAmount, refundedBaseAmount) {
+  const savedCharges = Array.isArray(order?.order_charges) ? order.order_charges : [];
+  const charges = savedCharges.length
+    ? savedCharges.map(charge => ({
+      title: String(charge.charge_title || charge.title || "").trim() || "Pajak",
+      percentage: Number.isFinite(Number(charge.percentage)) ? Number(charge.percentage) : null,
+      amount: Math.max(0, Number(charge.amount) || 0)
+    }))
+    : [
+      { title: "Pajak", percentage: null, amount: Math.max(0, Number(order?.tax) || 0) },
+      { title: "Biaya tambahan", percentage: null, amount: Math.max(0, Number(order?.additional_fee) || 0) }
+    ].filter(charge => charge.amount > 0);
+  const totalChargeAmount = charges.reduce((total, charge) => total + charge.amount, 0);
+  if (!charges.length || totalChargeAmount <= 0) return [];
+
+  const refundedChargeCents = Math.min(
+    Math.round(totalChargeAmount * 100),
+    Math.round(Math.max(0, Number(refundAmount) - refundedBaseAmount) * 100)
+  );
+  const parts = charges.map(charge => {
+    const exactCents = refundedChargeCents * charge.amount / totalChargeAmount;
+    const cents = Math.floor(exactCents);
+    return { ...charge, cents, remainder: exactCents - cents };
+  });
+  let remainingCents = refundedChargeCents - parts.reduce((total, charge) => total + charge.cents, 0);
+  const allocationOrder = parts
+    .map((charge, index) => ({ index, remainder: charge.remainder }))
+    .sort((left, right) => right.remainder - left.remainder);
+  for (let index = 0; index < remainingCents; index += 1) {
+    parts[allocationOrder[index].index].cents += 1;
+  }
+  return parts
+    .map(({ title, percentage, cents }) => ({ title, percentage, amount: cents / 100 }))
+    .filter(charge => charge.amount > 0);
+}
+
 export function getRefundReceiptItems(order) {
   const items = Array.isArray(order?.order_items) ? order.order_items : [];
   return items.flatMap(item =>
     (Array.isArray(item?.order_item_refunds) ? item.order_item_refunds : [])
-      .map((refund, index) => ({
-        id: refund.id ?? `${item.id ?? itemName(item)}-${refund.created_at ?? index}`,
-        itemId: item.id,
-        productName: itemName(item),
-        quantity: Number(refund.quantity) || 0,
-        amount: Number(refund.amount) || 0,
-        reason: String(refund.reason || "").trim(),
-        createdAt: refund.created_at || ""
-      }))
+      .map((refund, index) => {
+        const amount = Number(refund.amount) || 0;
+        const baseAmount = refundItemBaseAmount(item, refund, amount);
+        return {
+          id: refund.id ?? `${item.id ?? itemName(item)}-${refund.created_at ?? index}`,
+          itemId: item.id,
+          productName: itemName(item),
+          quantity: Number(refund.quantity) || 0,
+          amount,
+          baseAmount,
+          refundCharges: refundChargeBreakdown(order, amount, baseAmount),
+          reason: String(refund.reason || "").trim(),
+          createdAt: refund.created_at || ""
+        };
+      })
       .filter(refund => refund.quantity > 0 && refund.amount >= 0)
   );
 }
@@ -246,6 +310,9 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
   lines.push(centerText("Terima kasih", columns));
   addWrapped(lines, "Wifi Password: bugis510", columns);
   addWrapped(lines, "Instagram: kopinisijogja", columns);
+  lines.push(centerText("Saran & Kritik", columns));
+  lines.push(...wrapText("Pendapat anda sangat berarti bagi kami ^_^", columns)
+    .map(line => centerText(line, columns)));
   lines.push(centerText("**SUCCESS**", columns));
   return lines.join("\n");
 }
@@ -415,7 +482,7 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
   }
 }
 
-export async function rasterizeReceiptLogo(
+export async function rasterizeReceiptImage(
   url,
   maxWidth = 184,
   printWidth = getThermalPaperFormat().widthDots
@@ -452,7 +519,9 @@ export async function rasterizeReceiptLogo(
   return { widthBytes, height, data };
 }
 
-export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58) {
+export const rasterizeReceiptLogo = rasterizeReceiptImage;
+
+export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58, qrRaster = null) {
   const { columns } = getThermalPaperFormat(paperWidthMm);
   const items = Array.isArray(order?.order_items)
     ? order.order_items
@@ -511,6 +580,12 @@ export function formatCustomerReceiptEscPos(order, logoRaster, paperWidthMm = 58
   builder.line("", { font: 1 });
   builder.line("Wifi Password: bugis510", { align: 1, font: 1 });
   builder.line("Instagram: kopinisijogja", { align: 1, font: 1 });
+  builder.raster(qrRaster);
+  builder.line("Saran & Kritik", { align: 1, bold: true, font: 1 });
+  builder.lines(
+    wrapThermalText("Pendapat anda sangat berarti bagi kami ^_^", columns),
+    { align: 1, font: 1 }
+  );
   builder.line("**SUCCESS**", { align: 1, bold: true });
   return builder.finish();
 }
@@ -546,8 +621,15 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) 
   for (const item of items) {
     builder.pair(
       `${item.productName} x ${item.quantity}`,
-      formatPreviewCurrency(item.amount)
+      formatPreviewCurrency(item.baseAmount)
     );
+    for (const charge of item.refundCharges) {
+      builder.pair(
+        refundChargeLabel(charge),
+        formatPreviewCurrency(charge.amount),
+        { font: 1, valueBold: false }
+      );
+    }
     builder.line("", { font: 1 });
   }
 

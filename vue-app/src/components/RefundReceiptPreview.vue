@@ -12,7 +12,8 @@ import {
 const props = defineProps({
   order: { type: Object, required: true },
   maxWidth: { type: Number, required: true },
-  formatRupiah: { type: Function, required: true }
+  formatRupiah: { type: Function, required: true },
+  showItemCharges: { type: Boolean, default: false }
 });
 
 const items = computed(() => getRefundReceiptItems(props.order));
@@ -53,7 +54,13 @@ const refundDate = computed(() => items.value
       <div v-for="item in items" :key="item.id">
         <div class="kasir-refund-receipt-item-line">
           <strong>{{ item.productName }} × {{ item.quantity }}</strong>
-          <strong>{{ props.formatRupiah(item.amount) }}</strong>
+          <strong>{{ props.formatRupiah(item.baseAmount) }}</strong>
+        </div>
+        <div v-if="props.showItemCharges && item.refundCharges.length" class="kasir-refund-receipt-item-charges">
+          <small v-for="charge in item.refundCharges" :key="`${charge.title}-${charge.percentage}`">
+            {{ charge.title }}<template v-if="charge.percentage !== null"> ({{ Number(charge.percentage).toLocaleString("id-ID", { maximumFractionDigits: 2 }) }}%)</template>:
+            {{ props.formatRupiah(charge.amount) }}
+          </small>
         </div>
       </div>
     </section>
@@ -80,6 +87,7 @@ const refundDate = computed(() => items.value
 .kasir-refund-receipt-reason strong { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .kasir-refund-receipt-items > div { display: grid; gap: 3px; padding-bottom: 7px; border-bottom: 1px dashed #cbd5e1; }
 .kasir-refund-receipt-item-line strong:first-child { overflow-wrap: anywhere; }
+.kasir-refund-receipt-item-charges { display: grid; gap: 2px; padding-left: 8px; }
 .kasir-refund-receipt-items small { color: #64746d; overflow-wrap: anywhere; }
 .kasir-refund-receipt-preview > footer { padding-top: 8px; border-top: 1px solid #7b8982; }
 </style>

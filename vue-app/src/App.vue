@@ -114,10 +114,22 @@ const dashboardClockOutDone = ref(false);
 const bootstrapAvailable = ref(false);
 const bootstrapPending = ref(false);
 const bootstrapError = ref("");
+const pendingShiftSwapNotices = ref([]);
+const shiftSwapFocusRequestId = ref("");
+const shiftSwapNotificationSuppressed = ref(false);
+const shiftSwapNotificationError = ref("");
+const pendingLeaveNotices = ref([]);
+const leaveFocusRequestId = ref("");
+const leaveNotificationError = ref("");
 
 watchForToast(loginError);
 watchForToast(pageError);
 watchForToast(dashboardSalesError);
+watchForToast(shiftSwapNotificationError);
+watchForToast(leaveNotificationError);
+watch(activePage, page => {
+  if (page !== "schedule") shiftSwapNotificationSuppressed.value = false;
+});
 watchForToast(dashboardShiftError);
 watchForToast(bootstrapError);
 
@@ -141,6 +153,12 @@ const LOGIN_ACTIVITY_PERSIST_INTERVAL_MS = 15_000;
 const sessionWarningVisible = ref(false);
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
+const activeScheduleNotice = computed(() => [
+  ...pendingShiftSwapNotices.value.map(request => ({ type: "swap", request })),
+  ...pendingLeaveNotices.value.map(request => ({ type: "leave", request }))
+].sort((first, second) =>
+  Date.parse(first.request.created_at || 0) - Date.parse(second.request.created_at || 0)
+)[0] || null);
 watch(role, (nextRole, previousRole) => {
   if (nextRole !== "Kasir" && previousRole !== "Kasir") return;
   const request = ++orientationRequest;
@@ -711,6 +729,11 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     dashboardRows.value = [];
     catalogRows.value = [];
     bootstrapAvailable.value = false;
+    pendingShiftSwapNotices.value = [];
+    shiftSwapFocusRequestId.value = "";
+    shiftSwapNotificationSuppressed.value = false;
+    pendingLeaveNotices.value = [];
+    leaveFocusRequestId.value = "";
     return;
   }
 
@@ -726,6 +749,8 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   activePage.value = nextRole === "Kasir" ? "kasir" : "dashboard";
   selectedArea.value = canSelectArea.value ? "waiter" : role.value;
   void refreshBootstrapAvailability();
+  void loadPendingShiftSwapNotifications();
+  void loadPendingLeaveNotifications();
 }
 
 async function restoreSession() {
@@ -875,12 +900,151 @@ function changeInventoryArea(area) {
 function handleLoggedOut() {
   user.value = null;
   activePage.value = "dashboard";
+  pendingShiftSwapNotices.value = [];
+  shiftSwapFocusRequestId.value = "";
+  shiftSwapNotificationSuppressed.value = false;
+  pendingLeaveNotices.value = [];
+  leaveFocusRequestId.value = "";
 }
 
 function dispatchRealtimeDataUpdated(table) {
   window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
     detail: { table }
   }));
+}
+
+function addPendingShiftSwapNotice(request) {
+  if (
+    !request?.id ||
+    request.recipient_id !== user.value?.id ||
+    request.status !== "pending" ||
+    pendingShiftSwapNotices.value.some(item => item.id === request.id)
+  ) return;
+  pendingShiftSwapNotices.value.push(request);
+}
+
+async function loadPendingShiftSwapNotifications() {
+  if (
+    !supabase ||
+    !user.value?.id ||
+    !["waiter", "barista", "kitchen"].includes(role.value)
+  ) return;
+
+  shiftSwapNotificationError.value = "";
+  const { data, error } = await supabase
+    .from("schedule_shift_swap_requests")
+    .select("id, week_start, shift_date, requester_id, recipient_id, requester_employee_name, recipient_employee_name, requester_shift_code, recipient_shift_code, status, created_at")
+    .eq("recipient_id", user.value.id)
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(20);
+  if (error) {
+    console.error("Gagal memuat permintaan tukar shift:", error);
+    shiftSwapNotificationError.value = `Notifikasi tukar shift tidak dapat dimuat: ${error.message}`;
+    return;
+  }
+  data.forEach(addPendingShiftSwapNotice);
+}
+
+function addPendingLeaveNotice(request) {
+  if (
+    !request?.id ||
+    role.value !== "admin" ||
+    request.status !== "pending" ||
+    pendingLeaveNotices.value.some(item => item.id === request.id)
+  ) return;
+  pendingLeaveNotices.value.push(request);
+}
+
+async function loadPendingLeaveNotifications() {
+  if (!supabase || role.value !== "admin") return;
+  leaveNotificationError.value = "";
+  const { data, error } = await supabase
+    .from("schedule_leave_requests")
+    .select("id, week_start, leave_date, requester_id, employee_name, shift_code, reason, status, created_at")
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(20);
+  if (error) {
+    console.error("Gagal memuat pengajuan izin untuk Admin:", error);
+    leaveNotificationError.value = `Notifikasi pengajuan izin tidak dapat dimuat: ${error.message}`;
+    return;
+  }
+  data.forEach(addPendingLeaveNotice);
+}
+
+function handleShiftSwapRealtime(payload) {
+  const request = payload.new;
+  if (payload.eventType === "DELETE") {
+    pendingShiftSwapNotices.value = pendingShiftSwapNotices.value
+      .filter(item => item.id !== payload.old?.id);
+    dispatchRealtimeDataUpdated("schedule_shift_swap_requests");
+    return;
+  }
+
+  if (request?.status === "pending") {
+    addPendingShiftSwapNotice(request);
+  } else if (request?.id) {
+    pendingShiftSwapNotices.value = pendingShiftSwapNotices.value
+      .filter(item => item.id !== request.id);
+    if (request.requester_id === user.value?.id) {
+      const decision = request.status === "accepted" ? "diterima" : "ditolak";
+      showToast(`Permintaan tukar shift kamu ${decision} oleh ${request.recipient_employee_name}.`);
+    }
+  }
+  dispatchRealtimeDataUpdated("schedule_shift_swap_requests");
+}
+
+function handleLeaveRequestRealtime(payload) {
+  const request = payload.new;
+  if (payload.eventType === "DELETE") {
+    pendingLeaveNotices.value = pendingLeaveNotices.value
+      .filter(item => item.id !== payload.old?.id);
+  } else if (request?.status === "pending") {
+    addPendingLeaveNotice(request);
+  } else if (request?.id) {
+    pendingLeaveNotices.value = pendingLeaveNotices.value
+      .filter(item => item.id !== request.id);
+    if (request.requester_id === user.value?.id) {
+      showToast(request.status === "approved"
+        ? "Pengajuan izin kamu disetujui Admin; jadwal ditandai IZIN."
+        : "Pengajuan izin kamu ditolak Admin.");
+    }
+  }
+  dispatchRealtimeDataUpdated("schedule_leave_requests");
+}
+
+function dismissScheduleNotice() {
+  if (activeScheduleNotice.value?.type === "swap") {
+    pendingShiftSwapNotices.value.shift();
+  } else if (activeScheduleNotice.value?.type === "leave") {
+    pendingLeaveNotices.value.shift();
+  }
+}
+
+function openScheduleNotice() {
+  const notice = activeScheduleNotice.value;
+  if (!notice) return;
+  shiftSwapNotificationSuppressed.value = true;
+  if (notice.type === "swap") {
+    pendingShiftSwapNotices.value.shift();
+    shiftSwapFocusRequestId.value = notice.request.id;
+  } else {
+    pendingLeaveNotices.value.shift();
+    leaveFocusRequestId.value = notice.request.id;
+  }
+  navigateTo("schedule");
+}
+
+function formatShiftSwapDate(date) {
+  if (!date) return "";
+  return new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC"
+  }).format(new Date(`${date}T00:00:00Z`));
 }
 
 function scheduleDashboardSalesRefresh() {
@@ -892,7 +1056,13 @@ function scheduleDashboardSalesRefresh() {
 }
 
 function refreshAfterRealtimeReconnect() {
-  const tables = ["inventory_catalog_items", "inventory_area_columns", "work_schedules"];
+  const tables = [
+    "inventory_catalog_items",
+    "inventory_area_columns",
+    "work_schedules",
+    "schedule_shift_swap_requests",
+    "schedule_leave_requests"
+  ];
   if (role.value !== "Kasir") {
     tables.push("inventory_sessions", "inventory_daily_movements");
   }
@@ -914,9 +1084,12 @@ function refreshAfterRealtimeReconnect() {
   }
   if (role.value === "admin") {
     tables.push("orders");
+    tables.push("kasir_shifts");
   }
 
   tables.forEach(dispatchRealtimeDataUpdated);
+  void loadPendingShiftSwapNotifications();
+  void loadPendingLeaveNotifications();
   if (activePage.value === "catalog") void loadCatalog();
   if (activePage.value === "dashboard") void loadDashboard();
 }
@@ -963,6 +1136,16 @@ function startRealtime() {
         detail: { table: "inventory_area_columns" }
       }));
     })
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "schedule_shift_swap_requests"
+    }, handleShiftSwapRealtime)
+    .on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "schedule_leave_requests"
+    }, handleLeaveRequestRealtime)
     .on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -1038,7 +1221,7 @@ function startRealtime() {
     });
   }
 
-  if (role.value === "Kasir") {
+  if (role.value === "Kasir" || role.value === "admin") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -1288,6 +1471,11 @@ onMounted(async () => {
     if (!session?.user) {
       clearLoginExpiry();
       user.value = null;
+      pendingShiftSwapNotices.value = [];
+      shiftSwapFocusRequestId.value = "";
+      shiftSwapNotificationSuppressed.value = false;
+      pendingLeaveNotices.value = [];
+      leaveFocusRequestId.value = "";
       stopRealtime();
       return;
     }
@@ -1320,6 +1508,45 @@ onUnmounted(() => {
 <template>
   <ToastHost />
   <ConfirmationHost />
+  <Transition name="swap-notice">
+    <div
+      v-if="activeScheduleNotice && !shiftSwapNotificationSuppressed"
+      class="shift-swap-notification-overlay"
+      role="presentation"
+    >
+      <section
+        class="shift-swap-notification"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="shift-swap-notification-title"
+      >
+        <p class="eyebrow">{{ activeScheduleNotice.type === "swap" ? "JADWAL SHIFT" : "PENGAJUAN IZIN" }}</p>
+        <h2 id="shift-swap-notification-title">
+          {{ activeScheduleNotice.type === "swap" ? "Ada yang minta tuker shift sama kamu!" : "Ada pengajuan izin baru!" }}
+        </h2>
+        <p v-if="activeScheduleNotice.type === 'swap'">
+          <strong>{{ activeScheduleNotice.request.requester_employee_name }}</strong>
+          ingin bertukar shift pada {{ formatShiftSwapDate(activeScheduleNotice.request.shift_date) }}.
+        </p>
+        <p v-else>
+          <strong>{{ activeScheduleNotice.request.employee_name }}</strong>
+          mengajukan izin untuk {{ formatShiftSwapDate(activeScheduleNotice.request.leave_date) }}
+          (shift {{ activeScheduleNotice.request.shift_code }}).
+        </p>
+        <p v-if="activeScheduleNotice.type === 'leave'" class="shift-swap-notification-reason">
+          Alasan: {{ activeScheduleNotice.request.reason }}
+        </p>
+        <div class="shift-swap-notification-actions">
+          <button class="secondary-button" type="button" @click="dismissScheduleNotice">
+            Nanti
+          </button>
+          <button class="primary-button" type="button" @click="openScheduleNotice">
+            {{ activeScheduleNotice.type === "swap" ? "Cek Jadwal Shift" : "Review Pengajuan Izin" }}
+          </button>
+        </div>
+      </section>
+    </div>
+  </Transition>
   <div v-if="sessionWarningVisible && user" class="login-session-warning-overlay">
     <section
       class="login-session-warning"
@@ -1780,6 +2007,10 @@ onUnmounted(() => {
           :user="user"
           :role="role"
           :is-tester="isTester"
+          :swap-request-id="shiftSwapFocusRequestId"
+          :leave-request-id="leaveFocusRequestId"
+          @swap-request-focused="shiftSwapFocusRequestId = ''"
+          @leave-request-focused="leaveFocusRequestId = ''"
         />
 
         <ExportPage
@@ -1865,6 +2096,84 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.shift-swap-notification-overlay {
+  position: fixed;
+  z-index: 3400;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgb(12 20 24 / 72%);
+}
+
+.shift-swap-notification {
+  display: grid;
+  width: min(100%, 440px);
+  gap: 12px;
+  padding: 24px;
+  border: 1px solid #e3e9e7;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 30%);
+}
+
+.shift-swap-notification h2,
+.shift-swap-notification p {
+  margin: 0;
+}
+
+.shift-swap-notification h2 {
+  color: #172a33;
+}
+
+.shift-swap-notification-reason {
+  max-height: 160px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f5f2f8;
+  color: #514461;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.shift-swap-notification-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.swap-notice-enter-active,
+.swap-notice-leave-active {
+  transition: opacity 220ms ease;
+}
+
+.swap-notice-enter-active .shift-swap-notification,
+.swap-notice-leave-active .shift-swap-notification {
+  transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.swap-notice-enter-from,
+.swap-notice-leave-to {
+  opacity: 0;
+}
+
+.swap-notice-enter-from .shift-swap-notification,
+.swap-notice-leave-to .shift-swap-notification {
+  transform: translateY(14px) scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swap-notice-enter-active,
+  .swap-notice-leave-active,
+  .swap-notice-enter-active .shift-swap-notification,
+  .swap-notice-leave-active .shift-swap-notification {
+    transition: none;
+  }
+}
+
 .login-session-warning-overlay {
   position: fixed;
   z-index: 3200;

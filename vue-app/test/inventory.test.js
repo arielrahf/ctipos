@@ -617,6 +617,174 @@ test("recipe modifiers replace the selected ingredient amount and scale with qua
   );
 });
 
+test("Kasir recipe modifiers can adjust the amount of a direct racikan component", () => {
+  const [chocolateSauce, chocolateFrappe] = normalizeSharedRecipes([
+    {
+      id: "prep-chocolate-sauce",
+      name: "Chocolate Sauce",
+      category: "Racikan",
+      recipe_area: "barista",
+      is_prep_recipe: true,
+      yield_quantity: 10,
+      yield_unit: "ml",
+      ingredients: [["Chocolate Syrup", 100, "ml", "barista"]]
+    },
+    {
+      id: "menu-chocolate-frappe",
+      name: "Chocolate Frappe",
+      category: "Non Coffee",
+      recipe_area: "barista",
+      ingredients: [{
+        type: "component",
+        recipe_id: "prep-chocolate-sauce",
+        name: "Chocolate Sauce",
+        amount: 2,
+        unit: "ml"
+      }],
+      kasir_modifiers: [{
+        id: "less-chocolate-sauce",
+        name: "Less Chocolate Sauce",
+        area: "racikan",
+        component_recipe_id: "prep-chocolate-sauce",
+        ingredient_name: "Chocolate Sauce",
+        amount: 1,
+        unit: "ml"
+      }]
+    }
+  ]);
+  const recipes = [chocolateFrappe, chocolateSauce];
+
+  assert.deepEqual(expandRecipeIngredients(recipes, chocolateFrappe.id), [
+    ["Chocolate Syrup", 20, "ml", "barista"]
+  ]);
+  assert.deepEqual(expandRecipeIngredients(
+    recipes,
+    chocolateFrappe.id,
+    1,
+    [],
+    false,
+    ["less-chocolate-sauce"]
+  ), [["Chocolate Syrup", 10, "ml", "barista"]]);
+  assert.deepEqual(expandRecipeIngredients(
+    recipes,
+    chocolateFrappe.id,
+    2,
+    [],
+    false,
+    ["less-chocolate-sauce"]
+  ), [["Chocolate Syrup", 20, "ml", "barista"]]);
+});
+
+test("yield-only Kasir racikan modifiers keep recipe inputs fixed per menu", () => {
+  const [espresso, latte] = normalizeSharedRecipes([
+    {
+      id: "prep-espresso",
+      name: "Espresso",
+      category: "Racikan",
+      recipe_area: "barista",
+      is_prep_recipe: true,
+      yield_quantity: 30,
+      yield_unit: "ml",
+      ingredients: [["Coffee Beans", 18, "g", "barista"]]
+    },
+    {
+      id: "menu-long-shot",
+      name: "Latte",
+      category: "Coffee",
+      recipe_area: "barista",
+      ingredients: [{
+        type: "component",
+        recipe_id: "prep-espresso",
+        name: "Espresso",
+        amount: 30,
+        unit: "ml"
+      }],
+      kasir_modifiers: [{
+        id: "long-shot",
+        name: "Long Shot",
+        area: "racikan",
+        component_recipe_id: "prep-espresso",
+        ingredient_name: "Espresso",
+        amount: 60,
+        unit: "ml",
+        scale_mode: "yield_only"
+      }]
+    }
+  ]);
+  const recipes = [latte, espresso];
+
+  assert.equal(latte.kasir_modifiers[0].scale_mode, "yield_only");
+  assert.deepEqual(expandRecipeIngredients(
+    recipes,
+    latte.id,
+    1,
+    [],
+    false,
+    ["long-shot"]
+  ), [["Coffee Beans", 18, "g", "barista"]]);
+  assert.deepEqual(expandRecipeIngredients(
+    recipes,
+    latte.id,
+    2,
+    [],
+    false,
+    ["long-shot"]
+  ), [["Coffee Beans", 36, "g", "barista"]]);
+});
+
+test("Long Shot on a Kasir choice group preserves the selected bean and its stock amount", () => {
+  const [recipe] = normalizeSharedRecipes([{
+    id: "menu-choice-long-shot",
+    name: "Kopi Susu",
+    category: "Coffee",
+    recipe_area: "barista",
+    ingredients: [{
+      type: "choice",
+      id: "beans-choice",
+      name: "Beans",
+      options: [
+        { id: "midello", area: "barista", name: "Midello House Blend", amount: 18, unit: "g" },
+        { id: "almond", area: "barista", name: "Almond Biscoti House Blend", amount: 18, unit: "g" }
+      ]
+    }],
+    kasir_modifiers: [{
+      id: "long-shot",
+      name: "Long Shot",
+      area: "choice",
+      choice_id: "beans-choice",
+      ingredient_name: "Beans",
+      amount: 60,
+      unit: "ml",
+      scale_mode: "yield_only"
+    }]
+  }]);
+
+  assert.deepEqual(expandRecipeIngredients(
+    [recipe],
+    recipe.id,
+    1,
+    [{ choice_id: "beans-choice", option_id: "midello" }],
+    false,
+    ["long-shot"]
+  ), [["Midello House Blend", 18, "g", "barista"]]);
+  assert.deepEqual(expandRecipeIngredients(
+    [recipe],
+    recipe.id,
+    2,
+    [{ choice_id: "beans-choice", option_id: "almond" }],
+    false,
+    ["long-shot"]
+  ), [["Almond Biscoti House Blend", 36, "g", "barista"]]);
+  assert.throws(() => expandRecipeIngredients(
+    [recipe],
+    recipe.id,
+    1,
+    [],
+    true,
+    ["long-shot"]
+  ), /Pilih Beans sebelum memilih modifier/);
+});
+
 test("Kasir menu titles sync even when shared recipe ingredients are incomplete", () => {
   const rows = normalizeKasirMenuRows([
     {

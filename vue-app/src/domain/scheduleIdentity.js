@@ -2,6 +2,11 @@ function normalizeScheduleName(value) {
   return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
 }
 
+function normalizeScheduleDivision(value) {
+  const division = normalizeScheduleName(value);
+  return division === "waiter" ? "server" : division;
+}
+
 export function scheduleIdentity(value) {
   const normalized = normalizeScheduleName(value);
   return new Map([
@@ -15,7 +20,7 @@ export function scheduleIdentity(value) {
 export function findScheduleEmployee(employees, { userId, name, division = "" }) {
   if (!Array.isArray(employees)) return null;
   const accountId = String(userId || "");
-  const expectedDivision = normalizeScheduleName(division);
+  const expectedDivision = normalizeScheduleDivision(division);
 
   return employees.find(employee => {
     const linkedAccountId = String(employee.account_id || "");
@@ -23,6 +28,6 @@ export function findScheduleEmployee(employees, { userId, name, division = "" })
       ? linkedAccountId === accountId
       : scheduleIdentity(employee.name) === scheduleIdentity(name);
     return matchesIdentity &&
-      (!expectedDivision || normalizeScheduleName(employee.division) === expectedDivision);
+      (!expectedDivision || normalizeScheduleDivision(employee.division) === expectedDivision);
   }) || null;
 }

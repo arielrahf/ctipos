@@ -52,3 +52,30 @@ export function filterCompletedShiftSessions(
     return endedDate >= range.start && endedDate <= range.end;
   });
 }
+
+export function filterOrdersForShift(orders, shift, fallbackEmployeeId = "") {
+  if (!shift) return [];
+
+  const startTime = Date.parse(shift.startedAt);
+  const endTime = Date.parse(shift.endedAt || new Date().toISOString());
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) return [];
+
+  const employeeId = String(shift.employeeId || fallbackEmployeeId).toLowerCase();
+  return orders.filter(order => {
+    const orderTime = Date.parse(order.created_at);
+    return Number.isFinite(orderTime) &&
+      orderTime >= startTime &&
+      orderTime <= endTime &&
+      (!employeeId || String(order.created_by || "").toLowerCase() === employeeId);
+  });
+}
+
+export function getShiftEndReportForRemoteUpdate(remoteShiftId, matchingShift, previousShift) {
+  if (matchingShift?.id === remoteShiftId && matchingShift.endShiftReport) {
+    return matchingShift.endShiftReport;
+  }
+  if (previousShift?.id === remoteShiftId && previousShift.endShiftReport) {
+    return previousShift.endShiftReport;
+  }
+  return null;
+}

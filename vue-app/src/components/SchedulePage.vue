@@ -1,14 +1,19 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { isScheduleEmployeeRow } from "../domain/scheduleExcel.js";
+import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdentity.js";
+import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
 import { watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
-  isTester: { type: Boolean, required: true }
+  isTester: { type: Boolean, required: true },
+  swapRequestId: { type: String, default: "" },
+  leaveRequestId: { type: String, default: "" }
 });
+const emit = defineEmits(["swap-request-focused", "leave-request-focused"]);
 
 const SHIFT_OPTIONS = [
   ["", "—"],
@@ -16,7 +21,8 @@ const SHIFT_OPTIONS = [
   ["E", "E - Evening"],
   ["MD", "MD - Middle"],
   ["MS", "MS - Morning Split"],
-  ["OFF", "OFF"]
+  ["OFF", "OFF"],
+  ["IZIN", "IZIN - Izin"]
 ];
 const schedule = ref(null);
 const pendingSchedule = ref(null);
@@ -28,6 +34,20 @@ const hasUnsavedChanges = ref(false);
 const statusMessage = ref("");
 const statusType = ref("");
 const errorMessage = ref("");
+const swapRequests = ref([]);
+const selectedWeekStart = ref("");
+const swapRequestsPending = ref(false);
+const requestDialog = ref(null);
+const requestRecipientId = ref("");
+const swapActionPending = ref(false);
+const focusedSwapRequestId = ref("");
+const leaveRequests = ref([]);
+const leaveRequestsPending = ref(false);
+const leaveDialog = ref(null);
+const leaveReason = ref("");
+const leaveActionPending = ref(false);
+const focusedLeaveRequestId = ref("");
+const shiftActionMode = ref("");
 watchForToast(errorMessage);
 
 const canManage = computed(() => props.role === "admin");
@@ -35,9 +55,178 @@ const displayedSchedule = computed(() => pendingSchedule.value || schedule.value
 const employees = computed(() => displayedSchedule.value?.schedule?.employees || []);
 const dates = computed(() => scheduleDates(displayedSchedule.value?.week_start));
 const isPendingPreview = computed(() => Boolean(pendingSchedule.value));
+const canUseShiftActions = computed(() =>
+  !canManage.value && !pending.value && !isPendingPreview.value && Boolean(currentEmployee.value)
+);
+const roleDivision = computed(() => ({
+  waiter: "server",
+  barista: "barista",
+  kitchen: "kitchen"
+}[props.role] || ""));
+const currentEmployee = computed(() => findScheduleEmployee(employees.value, {
+  userId: props.user.id,
+  name: props.user.user_metadata?.full_name || props.user.user_metadata?.name || props.user.email,
+  division: roleDivision.value
+}) || employees.value.find(employee =>
+  String(employee.account_id || "") === String(props.user.id) &&
+  normalizeDivision(employee.division) === roleDivision.value
+) || null);
+const swapCandidates = computed(() => {
+  if (!requestDialog.value) return [];
+  return employees.value.filter(employee =>
+    String(employee.account_id || "") &&
+    String(employee.account_id) !== String(props.user.id) &&
+    normalizeDivision(employee.division) === roleDivision.value &&
+    isSwappableShiftCode(employee.shifts?.[requestDialog.value.date]) &&
+    !hasPendingSwapFor(employee.account_id, requestDialog.value.date) &&
+    !hasPendingLeaveForUser(employee.account_id, requestDialog.value.date)
+  );
+});
+const receivedPendingSwapRequests = computed(() => swapRequests.value.filter(request =>
+  request.status === "pending" && request.recipient_id === props.user.id
+));
+const sentPendingSwapRequests = computed(() => swapRequests.value.filter(request =>
+  request.status === "pending" && request.requester_id === props.user.id
+));
+const completedSwapRequests = computed(() => swapRequests.value.filter(request =>
+  request.status === "accepted" || request.status === "rejected"
+));
+const pendingLeaveRequests = computed(() => leaveRequests.value.filter(request =>
+  request.status === "pending" && canManage.value
+));
+const myPendingLeaveRequests = computed(() => leaveRequests.value.filter(request =>
+  request.status === "pending" && request.requester_id === props.user.id
+));
+const myCompletedLeaveRequests = computed(() => leaveRequests.value.filter(request =>
+  request.status !== "pending" && request.requester_id === props.user.id
+));
 
 function normalizeName(value) {
   return String(unwrapCell(value) ?? "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+}
+
+function normalizeDivision(value) {
+  const division = normalizeName(value);
+  return division === "waiter" ? "server" : division;
+}
+
+function hasPendingSwapFor(userId, date) {
+  const accountId = String(userId || "");
+  return swapRequests.value.some(request =>
+    request.status === "pending" &&
+    request.shift_date === date &&
+    (request.requester_id === accountId || request.recipient_id === accountId)
+  );
+}
+
+function hasAvailableSwapCandidate(date) {
+  return employees.value.some(employee =>
+    String(employee.account_id || "") &&
+    String(employee.account_id) !== String(props.user.id) &&
+    normalizeDivision(employee.division) === roleDivision.value &&
+    isSwappableShiftCode(employee.shifts?.[date]) &&
+    !hasPendingSwapFor(employee.account_id, date)
+  );
+}
+
+function canOpenSwapDialog(employee, date) {
+  return !canManage.value &&
+    !isPendingPreview.value &&
+    Boolean(currentEmployee.value) &&
+    employee === currentEmployee.value &&
+    isSwappableShiftCode(employee.shifts?.[date]) &&
+    !hasPendingSwapFor(props.user.id, date) &&
+    !hasPendingLeaveFor(date) &&
+    hasAvailableSwapCandidate(date);
+}
+
+function hasPendingLeaveFor(date) {
+  return hasPendingLeaveForUser(props.user.id, date);
+}
+
+function hasPendingLeaveForUser(userId, date) {
+  const accountId = String(userId || "");
+  return leaveRequests.value.some(request =>
+    request.requester_id === accountId &&
+    request.leave_date === date &&
+    request.status === "pending"
+  );
+}
+
+function canOpenLeaveDialog(employee, date) {
+  return !canManage.value &&
+    !isPendingPreview.value &&
+    Boolean(currentEmployee.value) &&
+    employee === currentEmployee.value &&
+    isSwappableShiftCode(employee.shifts?.[date]) &&
+    !hasPendingLeaveFor(date) &&
+    !hasPendingSwapFor(props.user.id, date);
+}
+
+function toggleShiftAction(mode) {
+  if (!canUseShiftActions.value) return;
+  shiftActionMode.value = shiftActionMode.value === mode ? "" : mode;
+}
+
+function isShiftActionSelectable(employee, date) {
+  if (!shiftActionMode.value) return false;
+  if (shiftActionMode.value === "swap") return canOpenSwapDialog(employee, date);
+  return canOpenLeaveDialog(employee, date);
+}
+
+function selectShiftActionCell(employee, date) {
+  const mode = shiftActionMode.value;
+  if (!mode || employee !== currentEmployee.value) return;
+
+  if (!isShiftActionSelectable(employee, date)) {
+    if (!isSwappableShiftCode(employee.shifts?.[date])) {
+      setStatus("Pilih sel shift kerja kamu; shift OFF atau sel kosong tidak dapat dipilih.");
+    } else if (mode === "swap" && !hasAvailableSwapCandidate(date)) {
+      setStatus("Tidak ada pegawai lain yang memenuhi syarat untuk tukar shift pada tanggal ini.");
+    } else {
+      setStatus("Sel ini memiliki pengajuan aktif atau tidak dapat diproses saat ini.");
+    }
+    return;
+  }
+
+  shiftActionMode.value = "";
+  if (mode === "swap") openSwapDialog(employee, date);
+  else openLeaveDialog(employee, date);
+}
+
+function leaveRequestMatchesEmployee(request, employee) {
+  const employeeId = String(employee.account_id || "");
+  if (employeeId) return employeeId === request.requester_id;
+  return scheduleIdentity(employee.name) === scheduleIdentity(request.employee_name);
+}
+
+function getCellLeaveRequest(employee, date) {
+  return leaveRequests.value.find(request =>
+    request.leave_date === date &&
+    request.status === "pending" &&
+    leaveRequestMatchesEmployee(request, employee)
+  ) || null;
+}
+
+function getCellLeaveClasses(employee, date) {
+  const request = getCellLeaveRequest(employee, date);
+  return {
+    "leave-request-pending": request?.status === "pending",
+    "leave-request-focused": request?.id === focusedLeaveRequestId.value
+  };
+}
+
+function getCellSwapRequest(employee, date) {
+  return getScheduleSwapForCell(swapRequests.value, employee, date);
+}
+
+function getCellSwapClasses(employee, date) {
+  const request = getCellSwapRequest(employee, date);
+  return {
+    "swap-request-pending": request?.status === "pending",
+    "swap-request-accepted": request?.status === "accepted",
+    "swap-request-focused": request?.id === focusedSwapRequestId.value
+  };
 }
 
 function unwrapCell(value) {
@@ -81,7 +270,7 @@ function scheduleDatabaseError(error) {
   return message;
 }
 
-async function loadSchedule({ discardChanges = false } = {}) {
+async function loadSchedule({ discardChanges = false, weekStart = "" } = {}) {
   if (hasUnsavedChanges.value && !discardChanges) {
     setStatus("Ada perubahan belum disimpan. Simpan atau batalkan sebelum memuat ulang.", "warning");
     return;
@@ -90,21 +279,267 @@ async function loadSchedule({ discardChanges = false } = {}) {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    const { data, error } = await supabase
+    const targetWeekStart = weekStart || selectedWeekStart.value;
+    let query = supabase
       .from("work_schedules")
-      .select("week_start, week_end, schedule, source_file_name")
-      .order("week_start", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .select("week_start, week_end, schedule, source_file_name");
+    query = targetWeekStart
+      ? query.eq("week_start", targetWeekStart)
+      : query.order("week_start", { ascending: false }).limit(1);
+    const { data, error } = await query.maybeSingle();
     if (error) throw error;
     schedule.value = data;
+    selectedWeekStart.value = data?.week_start || targetWeekStart;
     hasUnsavedChanges.value = false;
+    await Promise.all([
+      loadSwapRequests(selectedWeekStart.value),
+      loadLeaveRequests(selectedWeekStart.value)
+    ]);
   } catch (error) {
     console.error("Gagal memuat jadwal:", error);
     errorMessage.value = `Jadwal tidak dapat dimuat: ${scheduleDatabaseError(error)}`;
   } finally {
     pending.value = false;
   }
+}
+
+async function loadSwapRequests(weekStart) {
+  if (!weekStart) {
+    swapRequests.value = [];
+    return;
+  }
+  swapRequestsPending.value = true;
+  try {
+    const { data, error } = await supabase
+      .from("schedule_shift_swap_requests")
+      .select("id, week_start, shift_date, requester_id, recipient_id, division, requester_employee_name, recipient_employee_name, requester_shift_code, recipient_shift_code, status, created_at")
+      .eq("week_start", weekStart)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    swapRequests.value = data || [];
+  } catch (error) {
+    console.error("Gagal memuat permintaan tukar shift:", error);
+    errorMessage.value = `Permintaan tukar shift tidak dapat dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    swapRequestsPending.value = false;
+  }
+}
+
+async function loadLeaveRequests(weekStart) {
+  if (!weekStart) {
+    leaveRequests.value = [];
+    return;
+  }
+  leaveRequestsPending.value = true;
+  try {
+    const { data, error } = await supabase
+      .from("schedule_leave_requests")
+      .select("id, week_start, leave_date, requester_id, division, employee_name, shift_code, reason, status, created_at")
+      .eq("week_start", weekStart)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    leaveRequests.value = data || [];
+  } catch (error) {
+    console.error("Gagal memuat pengajuan izin:", error);
+    errorMessage.value = `Pengajuan izin tidak dapat dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    leaveRequestsPending.value = false;
+  }
+}
+
+function openSwapDialog(employee, date) {
+  if (!canOpenSwapDialog(employee, date)) return;
+  requestDialog.value = { date };
+  requestRecipientId.value = "";
+  errorMessage.value = "";
+}
+
+function closeSwapDialog() {
+  if (swapActionPending.value) return;
+  requestDialog.value = null;
+  requestRecipientId.value = "";
+}
+
+function openLeaveDialog(employee, date) {
+  if (!canOpenLeaveDialog(employee, date)) return;
+  leaveDialog.value = { date };
+  leaveReason.value = "";
+  errorMessage.value = "";
+}
+
+function closeLeaveDialog() {
+  if (leaveActionPending.value) return;
+  leaveDialog.value = null;
+  leaveReason.value = "";
+}
+
+async function submitLeaveRequest() {
+  if (!leaveDialog.value || leaveActionPending.value) return;
+  if (!leaveReason.value.trim()) {
+    errorMessage.value = "Alasan izin wajib diisi.";
+    return;
+  }
+  leaveActionPending.value = true;
+  errorMessage.value = "";
+  try {
+    const { error } = await supabase.rpc("create_schedule_leave_request", {
+      p_week_start: displayedSchedule.value.week_start,
+      p_leave_date: leaveDialog.value.date,
+      p_reason: leaveReason.value.trim()
+    });
+    if (error) throw error;
+    leaveDialog.value = null;
+    leaveReason.value = "";
+    setStatus("Pengajuan izin berhasil dikirim dan menunggu persetujuan Admin.", "success");
+    await loadLeaveRequests(selectedWeekStart.value);
+  } catch (error) {
+    console.error("Gagal mengajukan izin:", error);
+    errorMessage.value = `Pengajuan izin gagal dikirim: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    leaveActionPending.value = false;
+  }
+}
+
+async function respondToLeaveRequest(request, approve) {
+  if (!canManage.value || leaveActionPending.value || request.status !== "pending") return;
+  if (hasUnsavedChanges.value || isPendingPreview.value) {
+    errorMessage.value = "Simpan atau batalkan perubahan jadwal sebelum memutuskan pengajuan izin.";
+    return;
+  }
+  leaveActionPending.value = true;
+  errorMessage.value = "";
+  try {
+    const { error } = await supabase.rpc("respond_schedule_leave_request", {
+      p_request_id: request.id,
+      p_approve: approve
+    });
+    if (error) throw error;
+    if (approve) await loadSchedule({ weekStart: selectedWeekStart.value });
+    else await loadLeaveRequests(selectedWeekStart.value);
+    setStatus(
+      approve ? `Izin ${request.employee_name} disetujui; shift ditandai IZIN.` : `Pengajuan izin ${request.employee_name} ditolak.`,
+      "success"
+    );
+  } catch (error) {
+    console.error("Gagal memutuskan pengajuan izin:", error);
+    errorMessage.value = `Keputusan izin gagal disimpan: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    leaveActionPending.value = false;
+  }
+}
+
+async function submitShiftSwapRequest() {
+  if (!requestDialog.value || swapActionPending.value) return;
+  if (!swapCandidates.value.some(candidate =>
+    String(candidate.account_id) === String(requestRecipientId.value)
+  )) {
+    errorMessage.value = "Pilih pegawai satu divisi dengan shift kerja pada tanggal yang sama.";
+    return;
+  }
+
+  swapActionPending.value = true;
+  errorMessage.value = "";
+  try {
+    const { error } = await supabase.rpc("create_schedule_shift_swap_request", {
+      p_week_start: displayedSchedule.value.week_start,
+      p_shift_date: requestDialog.value.date,
+      p_recipient_id: requestRecipientId.value
+    });
+    if (error) throw error;
+    requestDialog.value = null;
+    requestRecipientId.value = "";
+    setStatus("Tukar shift diajukan! Tunggu konfirmasi dari pegawai yang dipilih.", "success");
+    await loadSwapRequests(selectedWeekStart.value);
+  } catch (error) {
+    console.error("Gagal mengajukan tukar shift:", error);
+    errorMessage.value = `Permintaan tukar shift gagal diajukan: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    swapActionPending.value = false;
+  }
+}
+
+async function respondToShiftSwap(request, accept) {
+  if (swapActionPending.value || request.status !== "pending") return;
+  if (hasUnsavedChanges.value || isPendingPreview.value) {
+    errorMessage.value = "Simpan atau batalkan perubahan jadwal sebelum memutuskan tukar shift.";
+    return;
+  }
+  swapActionPending.value = true;
+  errorMessage.value = "";
+  try {
+    const { error } = await supabase.rpc("respond_schedule_shift_swap_request", {
+      p_request_id: request.id,
+      p_accept: accept
+    });
+    if (error) throw error;
+    if (accept) await loadSchedule({ weekStart: selectedWeekStart.value });
+    else await loadSwapRequests(selectedWeekStart.value);
+    setStatus(
+      accept ? "Tukar shift diterima dan jadwal sudah diperbarui." : "Permintaan tukar shift ditolak.",
+      "success"
+    );
+  } catch (error) {
+    console.error("Gagal merespons tukar shift:", error);
+    errorMessage.value = `Keputusan tukar shift gagal disimpan: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    swapActionPending.value = false;
+  }
+}
+
+async function focusSwapRequest(requestId) {
+  if (!requestId) return;
+  focusedSwapRequestId.value = requestId;
+  const { data, error } = await supabase
+    .from("schedule_shift_swap_requests")
+    .select("id, week_start")
+    .eq("id", requestId)
+    .maybeSingle();
+  if (error) {
+    console.error("Gagal membuka permintaan tukar shift:", error);
+    errorMessage.value = `Permintaan tukar shift tidak dapat dibuka: ${error.message}`;
+    return;
+  }
+  if (!data) {
+    errorMessage.value = "Permintaan tukar shift tidak ditemukan atau sudah tidak dapat diakses.";
+    return;
+  }
+  await loadSchedule({ weekStart: data.week_start });
+  await nextTick();
+  document.querySelector(`[data-swap-request-id="${requestId}"]`)?.scrollIntoView({
+    behavior: "smooth",
+    block: "center",
+    inline: "center"
+  });
+  emit("swap-request-focused");
+}
+
+async function focusLeaveRequest(requestId) {
+  if (!requestId) return;
+  focusedLeaveRequestId.value = requestId;
+  const { data, error } = await supabase
+    .from("schedule_leave_requests")
+    .select("id, week_start")
+    .eq("id", requestId)
+    .maybeSingle();
+  if (error) {
+    console.error("Gagal membuka pengajuan izin:", error);
+    errorMessage.value = `Pengajuan izin tidak dapat dibuka: ${error.message}`;
+    return;
+  }
+  if (!data) {
+    errorMessage.value = "Pengajuan izin tidak ditemukan atau sudah tidak dapat diakses.";
+    return;
+  }
+  await loadSchedule({ weekStart: data.week_start });
+  await nextTick();
+  document.querySelector(`[data-leave-request-id="${requestId}"]`)?.scrollIntoView({
+    behavior: "smooth",
+    block: "center",
+    inline: "center"
+  });
+  emit("leave-request-focused");
 }
 
 function accountName(account) {
@@ -218,7 +653,7 @@ async function readFile(file) {
       throw new Error("Tanggal pertama pada jadwal harus hari Senin.");
     }
 
-    const allowed = new Set(["", "M", "E", "MD", "MS", "OFF"]);
+    const allowed = new Set(["", "M", "E", "MD", "MS", "OFF", "IZIN"]);
     const scheduleColumns = {
       number: numberColumn,
       name: nameColumn,
@@ -422,6 +857,14 @@ async function saveAllChanges() {
 }
 
 function onSharedDataUpdated(event) {
+  if (event.detail?.table === "schedule_shift_swap_requests") {
+    void loadSwapRequests(selectedWeekStart.value);
+    return;
+  }
+  if (event.detail?.table === "schedule_leave_requests") {
+    void loadLeaveRequests(selectedWeekStart.value);
+    return;
+  }
   if (event.detail?.table !== "work_schedules" || saving.value) return;
   if (hasUnsavedChanges.value) {
     setStatus("Jadwal diperbarui di perangkat lain. Simpan atau batalkan perubahan lokal sebelum memuat ulang.", "warning");
@@ -432,7 +875,18 @@ function onSharedDataUpdated(event) {
 
 onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
-  void Promise.all([loadSchedule(), loadAccounts()]);
+  if (props.swapRequestId) void focusSwapRequest(props.swapRequestId);
+  else if (props.leaveRequestId) void focusLeaveRequest(props.leaveRequestId);
+  else void loadSchedule();
+  void loadAccounts();
+});
+
+watch(() => props.swapRequestId, requestId => {
+  if (requestId) void focusSwapRequest(requestId);
+});
+
+watch(() => props.leaveRequestId, requestId => {
+  if (requestId) void focusLeaveRequest(requestId);
 });
 
 onUnmounted(() => {
@@ -468,6 +922,92 @@ onUnmounted(() => {
 
     <p v-if="statusMessage" class="notice" :class="{ 'notice-success': statusType === 'success' }">{{ statusMessage }}</p>
     <p v-if="hasUnsavedChanges" class="notice" role="status">Ada perubahan jadwal yang belum disimpan.</p>
+    <p v-if="swapRequestsPending" class="muted" role="status">Memuat permintaan tukar shift...</p>
+    <p v-if="leaveRequestsPending" class="muted" role="status">Memuat pengajuan izin...</p>
+    <section v-if="pendingLeaveRequests.length" class="card shift-swap-requests">
+      <h2>Pengajuan izin menunggu keputusan</h2>
+      <article v-for="request in pendingLeaveRequests" :key="request.id" class="shift-swap-request">
+        <div class="leave-request-details">
+          <strong>{{ request.employee_name }} · {{ dateLabel(request.leave_date) }} ({{ request.shift_code }})</strong>
+          <p>{{ request.reason }}</p>
+        </div>
+        <div class="shift-swap-request-actions">
+          <button
+            class="primary-button"
+            type="button"
+            :disabled="leaveActionPending || hasUnsavedChanges || saving || isPendingPreview"
+            @click="respondToLeaveRequest(request, true)"
+          >
+            Terima izin
+          </button>
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="leaveActionPending || hasUnsavedChanges || saving || isPendingPreview"
+            @click="respondToLeaveRequest(request, false)"
+          >
+            Tolak
+          </button>
+        </div>
+      </article>
+    </section>
+    <section v-if="myPendingLeaveRequests.length" class="card shift-swap-requests">
+      <h2>Pengajuan izin kamu</h2>
+      <p v-for="request in myPendingLeaveRequests" :key="request.id" class="muted">
+        {{ dateLabel(request.leave_date) }} · Menunggu persetujuan Admin.
+        Alasan: {{ request.reason }}
+      </p>
+    </section>
+    <section v-if="myCompletedLeaveRequests.length" class="card shift-swap-requests">
+      <h2>Status izin kamu</h2>
+      <p v-for="request in myCompletedLeaveRequests" :key="request.id" class="muted">
+        {{ dateLabel(request.leave_date) }} ·
+        {{ request.status === "approved" ? "Disetujui · shift ditandai IZIN" : "Ditolak" }}.
+      </p>
+    </section>
+    <section v-if="receivedPendingSwapRequests.length" class="card shift-swap-requests">
+      <h2>Permintaan tukar shift untukmu</h2>
+      <article v-for="request in receivedPendingSwapRequests" :key="request.id" class="shift-swap-request">
+        <div>
+          <strong>{{ request.requester_employee_name }}</strong>
+          <p class="muted">
+            {{ dateLabel(request.shift_date) }} · {{ request.requester_shift_code }} ↔ {{ request.recipient_shift_code }}
+          </p>
+        </div>
+        <div class="shift-swap-request-actions">
+          <button
+            class="primary-button"
+            type="button"
+            :disabled="swapActionPending || hasUnsavedChanges || saving || isPendingPreview"
+            @click="respondToShiftSwap(request, true)"
+          >
+            Terima
+          </button>
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="swapActionPending || hasUnsavedChanges || saving || isPendingPreview"
+            @click="respondToShiftSwap(request, false)"
+          >
+            Tolak
+          </button>
+        </div>
+      </article>
+    </section>
+    <section v-if="sentPendingSwapRequests.length" class="card shift-swap-requests">
+      <h2>Permintaan yang kamu ajukan</h2>
+      <p v-for="request in sentPendingSwapRequests" :key="request.id" class="muted">
+        Menunggu konfirmasi {{ request.recipient_employee_name }} · {{ dateLabel(request.shift_date) }}.
+      </p>
+    </section>
+    <section v-if="completedSwapRequests.length" class="card shift-swap-requests">
+      <h2>Riwayat tukar shift minggu ini</h2>
+      <p v-for="request in completedSwapRequests" :key="request.id" class="muted">
+        {{ request.requester_employee_name }} ↔ {{ request.recipient_employee_name }} ·
+        {{ dateLabel(request.shift_date) }} ·
+        {{ request.status === "accepted" ? "Diterima" : "Ditolak" }}
+      </p>
+    </section>
     <section class="card schedule-card">
       <h2>{{ isPendingPreview ? "Pratinjau Jadwal" : "Jadwal Mingguan" }}</h2>
       <p v-if="canManage && isPendingPreview" class="muted">
@@ -478,6 +1018,30 @@ onUnmounted(() => {
       <p v-if="isTester" class="muted">Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.</p>
       <div v-if="displayedSchedule && !pending && dates.length === 7" class="schedule-table-scroll">
         <p class="muted">{{ dateLabel(displayedSchedule.week_start) }} – {{ dateLabel(displayedSchedule.week_end) }}</p>
+        <div v-if="canUseShiftActions" class="schedule-action-controls" role="group" aria-label="Aksi jadwal shift">
+          <button
+            class="secondary-button"
+            :class="{ 'schedule-action-active': shiftActionMode === 'swap' }"
+            type="button"
+            :aria-pressed="shiftActionMode === 'swap'"
+            @click="toggleShiftAction('swap')"
+          >
+            Tukar Shift
+          </button>
+          <button
+            class="secondary-button"
+            :class="{ 'schedule-action-active': shiftActionMode === 'leave' }"
+            type="button"
+            :aria-pressed="shiftActionMode === 'leave'"
+            @click="toggleShiftAction('leave')"
+          >
+            Ajukan izin
+          </button>
+        </div>
+        <p v-if="shiftActionMode" class="schedule-action-hint" role="status">
+          Mode {{ shiftActionMode === "swap" ? "Tukar Shift" : "Ajukan izin" }} aktif.
+          Klik shift kerja kamu untuk memilih tanggal; klik tombol aktif lagi untuk batal.
+        </p>
         <table class="schedule-table">
           <thead>
             <tr><th rowspan="2">{{ canManage ? "Nama / Akun" : "Nama" }}</th><th rowspan="2">Divisi</th><th v-for="(date, index) in dates" :key="`day-${date}`">{{ ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index] }}</th></tr>
@@ -508,17 +1072,35 @@ onUnmounted(() => {
                 <span v-else>{{ employee.name }}</span>
               </td>
               <td>{{ employee.division }}</td>
-              <td v-for="date in dates" :key="date" :class="{ 'off-shift': employee.shifts?.[date] === 'OFF' }">
-                <select
-                  v-if="canManage && !isPendingPreview"
-                  :value="employee.shifts?.[date] || ''"
-                  :aria-label="`Shift ${employee.name} ${date}`"
-                  :disabled="new Date(`${date}T00:00:00Z`).getUTCDay() === 0 || saving"
-                  @change="saveShift(index, date, $event.target.value)"
-                >
-                  <option v-for="[value, label] in SHIFT_OPTIONS" :key="`${value}-${label}`" :value="value">{{ label }}</option>
-                </select>
-                <span v-else>{{ employee.shifts?.[date] || "" }}</span>
+              <td
+                v-for="date in dates"
+                :key="date"
+                :class="[
+                  { 'off-shift': employee.shifts?.[date] === 'OFF' },
+                  { 'schedule-action-cell-selectable': isShiftActionSelectable(employee, date) },
+                  getCellSwapClasses(employee, date),
+                  getCellLeaveClasses(employee, date)
+                ]"
+                :data-swap-request-id="getCellSwapRequest(employee, date)?.id || ''"
+                :data-leave-request-id="getCellLeaveRequest(employee, date)?.id || ''"
+                :tabindex="isShiftActionSelectable(employee, date) ? 0 : undefined"
+                :aria-label="isShiftActionSelectable(employee, date) ? `${dateLabel(date)} ${employee.shifts?.[date]}, pilih tanggal` : undefined"
+                @click="selectShiftActionCell(employee, date)"
+                @keydown.enter.prevent="selectShiftActionCell(employee, date)"
+                @keydown.space.prevent="selectShiftActionCell(employee, date)"
+              >
+                <div class="schedule-shift-cell">
+                  <select
+                    v-if="canManage && !isPendingPreview"
+                    :value="employee.shifts?.[date] || ''"
+                    :aria-label="`Shift ${employee.name} ${date}`"
+                    :disabled="new Date(`${date}T00:00:00Z`).getUTCDay() === 0 || saving"
+                    @change="saveShift(index, date, $event.target.value)"
+                  >
+                    <option v-for="[value, label] in SHIFT_OPTIONS" :key="`${value}-${label}`" :value="value">{{ label }}</option>
+                  </select>
+                  <span v-else>{{ employee.shifts?.[date] || "" }}</span>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -538,6 +1120,69 @@ onUnmounted(() => {
         </div>
       </div>
     </section>
+    <Transition name="swap-dialog">
+      <div v-if="requestDialog" class="shift-swap-dialog-overlay">
+        <form class="shift-swap-dialog" @submit.prevent="submitShiftSwapRequest">
+          <p class="eyebrow">AJUKAN TUKAR SHIFT</p>
+          <h2>{{ dateLabel(requestDialog.date) }}</h2>
+          <p class="muted">
+            Pilih pegawai {{ roleDivision }} yang memiliki shift kerja pada tanggal yang sama.
+            Jadwal hanya berubah setelah permintaan diterima.
+          </p>
+          <label>
+            Tukar dengan
+            <select v-model="requestRecipientId" required :disabled="swapActionPending">
+              <option value="" disabled>Pilih pegawai</option>
+              <option v-for="employee in swapCandidates" :key="employee.account_id" :value="employee.account_id">
+                {{ employee.name }} · {{ employee.shifts?.[requestDialog.date] }}
+              </option>
+            </select>
+          </label>
+          <p v-if="!swapCandidates.length" class="notice warning">
+            Tidak ada pegawai lain yang memenuhi syarat untuk tanggal ini.
+          </p>
+          <div class="shift-swap-request-actions">
+            <button class="secondary-button" type="button" :disabled="swapActionPending" @click="closeSwapDialog">
+              Batal
+            </button>
+            <button class="primary-button" type="submit" :disabled="swapActionPending || !swapCandidates.length">
+              {{ swapActionPending ? "Mengirim..." : "Ajukan tukar shift" }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Transition>
+    <Transition name="leave-dialog">
+      <div v-if="leaveDialog" class="shift-swap-dialog-overlay">
+        <form class="shift-swap-dialog leave-request-dialog" @submit.prevent="submitLeaveRequest">
+          <p class="eyebrow">AJUKAN IZIN</p>
+          <h2>{{ dateLabel(leaveDialog.date) }}</h2>
+          <p class="muted">
+            Shift kamu: {{ currentEmployee?.shifts?.[leaveDialog.date] }}.
+            Pengajuan akan dikirim ke Admin untuk disetujui.
+          </p>
+          <label>
+            Alasan izin
+            <textarea
+              v-model="leaveReason"
+              rows="4"
+              maxlength="2000"
+              placeholder="Tuliskan alasan izin..."
+              required
+              :disabled="leaveActionPending"
+            />
+          </label>
+          <div class="shift-swap-request-actions">
+            <button class="secondary-button" type="button" :disabled="leaveActionPending" @click="closeLeaveDialog">
+              Batal
+            </button>
+            <button class="primary-button" type="submit" :disabled="leaveActionPending || !leaveReason.trim()">
+              {{ leaveActionPending ? "Mengirim..." : "OK" }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Transition>
   </section>
 </template>
 
@@ -555,6 +1200,77 @@ onUnmounted(() => {
 .schedule-table select { min-width: 130px; }
 .schedule-table .schedule-account-select { min-width: 250px; }
 .schedule-save-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.schedule-action-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.schedule-action-active { border-color: #31574e; background: #e2f0eb; color: #31574e; box-shadow: 0 0 0 2px rgb(49 87 78 / 18%); }
+.schedule-action-hint { margin: 0 0 10px; color: #31574e; font-size: 0.92rem; }
 .off-shift { background: #fff3ed; color: #994c30; }
+.schedule-shift-cell { display: grid; justify-items: center; gap: 5px; }
+.schedule-action-cell-selectable { cursor: pointer; background: #f2f8f6; box-shadow: inset 0 0 0 2px #6c9b8c; }
+.schedule-action-cell-selectable:hover { background: #e2f0eb; }
+.schedule-action-cell-selectable:focus-visible { outline: 3px solid #31574e; outline-offset: -3px; }
+.swap-request-pending { animation: shift-swap-pending-pulse 1.8s ease-in-out infinite; }
+.swap-request-accepted { background: #fff0a8 !important; color: #473b16; animation: shift-swap-accepted 720ms ease-out; }
+.swap-request-focused { box-shadow: inset 0 0 0 3px #31574e; }
+.leave-request-pending { animation: leave-request-pulse 1.8s ease-in-out infinite; }
+.leave-request-focused { box-shadow: inset 0 0 0 3px #77569a; }
+.shift-swap-requests { display: grid; gap: 10px; margin-bottom: 14px; }
+.shift-swap-requests h2,
+.shift-swap-requests p { margin: 0; }
+.shift-swap-request { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 10px; border-top: 1px solid #e3e9e7; }
+.leave-request-details { display: grid; gap: 5px; max-width: 700px; }
+.leave-request-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.shift-swap-request-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.shift-swap-dialog-overlay { position: fixed; z-index: 3100; inset: 0; display: grid; place-items: center; padding: 18px; background: rgb(12 20 24 / 65%); }
+.shift-swap-dialog { display: grid; width: min(100%, 440px); gap: 14px; padding: 24px; border: 1px solid #e3e9e7; border-radius: 16px; background: #fff; box-shadow: 0 20px 60px rgb(0 0 0 / 30%); }
+.swap-dialog-enter-active,
+.swap-dialog-leave-active { transition: opacity 200ms ease; }
+.swap-dialog-enter-active .shift-swap-dialog,
+.swap-dialog-leave-active .shift-swap-dialog { transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.swap-dialog-enter-from,
+.swap-dialog-leave-to { opacity: 0; }
+.swap-dialog-enter-from .shift-swap-dialog,
+.swap-dialog-leave-to .shift-swap-dialog { transform: translateY(12px) scale(0.97); }
+.leave-dialog-enter-active,
+.leave-dialog-leave-active { transition: opacity 200ms ease; }
+.leave-dialog-enter-active .shift-swap-dialog,
+.leave-dialog-leave-active .shift-swap-dialog { transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.leave-dialog-enter-from,
+.leave-dialog-leave-to { opacity: 0; }
+.leave-dialog-enter-from .shift-swap-dialog,
+.leave-dialog-leave-to .shift-swap-dialog { transform: translateY(12px) scale(0.97); }
+.shift-swap-dialog h2,
+.shift-swap-dialog p { margin: 0; }
+.shift-swap-dialog label { display: grid; gap: 6px; font-weight: 600; }
+.shift-swap-dialog select { width: 100%; padding: 10px; border: 1px solid #cbd6d2; border-radius: 8px; font: inherit; }
+.shift-swap-dialog textarea { width: 100%; min-height: 110px; padding: 10px; border: 1px solid #cbd6d2; border-radius: 8px; font: inherit; resize: vertical; }
+.shift-swap-dialog .notice { margin: 0; }
+@keyframes shift-swap-pending-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px rgb(213 154 39 / 38%); }
+  50% { box-shadow: inset 0 0 0 3px rgb(213 154 39 / 90%); }
+}
+@keyframes shift-swap-accepted {
+  0% { box-shadow: inset 0 0 0 4px #83aa36; background-color: #e6ffc4; }
+  100% { box-shadow: inset 0 0 0 0 transparent; background-color: #fff0a8; }
+}
+@keyframes leave-request-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px rgb(119 86 154 / 34%); }
+  50% { box-shadow: inset 0 0 0 3px rgb(119 86 154 / 88%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .swap-request-pending,
+  .swap-request-accepted,
+  .leave-request-pending,
+  .swap-dialog-enter-active,
+  .swap-dialog-leave-active,
+  .swap-dialog-enter-active .shift-swap-dialog,
+  .swap-dialog-leave-active .shift-swap-dialog,
+  .leave-dialog-enter-active,
+  .leave-dialog-leave-active,
+  .leave-dialog-enter-active .shift-swap-dialog,
+  .leave-dialog-leave-active .shift-swap-dialog {
+    animation: none;
+    transition: none;
+  }
+}
 .notice-success { background: #eff6f4; color: #31574e; }
 </style>

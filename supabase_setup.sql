@@ -28,6 +28,54 @@ create table if not exists public.work_schedules (
   constraint work_schedules_date_range_check check (week_end >= week_start)
 );
 
+create table if not exists public.schedule_shift_swap_requests (
+  id uuid primary key default gen_random_uuid(),
+  week_start date not null references public.work_schedules(week_start) on delete cascade,
+  shift_date date not null,
+  requester_id uuid not null references auth.users(id) on delete cascade,
+  recipient_id uuid not null references auth.users(id) on delete cascade,
+  division text not null check (division in ('server', 'barista', 'kitchen')),
+  requester_employee_name text not null,
+  recipient_employee_name text not null,
+  requester_shift_code text not null check (requester_shift_code in ('M', 'E', 'MD', 'MS')),
+  recipient_shift_code text not null check (recipient_shift_code in ('M', 'E', 'MD', 'MS')),
+  status text not null default 'pending'
+    check (status in ('pending', 'accepted', 'rejected')),
+  created_at timestamptz not null default now(),
+  responded_at timestamptz,
+  constraint schedule_shift_swap_distinct_users check (requester_id <> recipient_id),
+  constraint schedule_shift_swap_date_in_week check (
+    shift_date >= week_start and shift_date <= week_start + 6
+  )
+);
+create index if not exists schedule_shift_swap_recipient_status_idx
+  on public.schedule_shift_swap_requests(recipient_id, status, created_at desc);
+create index if not exists schedule_shift_swap_requester_status_idx
+  on public.schedule_shift_swap_requests(requester_id, status, created_at desc);
+
+create table if not exists public.schedule_leave_requests (
+  id uuid primary key default gen_random_uuid(),
+  week_start date not null references public.work_schedules(week_start) on delete cascade,
+  leave_date date not null,
+  requester_id uuid not null references auth.users(id) on delete cascade,
+  division text not null check (division in ('server', 'barista', 'kitchen')),
+  employee_name text not null,
+  shift_code text not null check (shift_code in ('M', 'E', 'MD', 'MS')),
+  reason text not null check (length(trim(reason)) between 1 and 2000),
+  status text not null default 'pending'
+    check (status in ('pending', 'approved', 'rejected')),
+  reviewed_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  responded_at timestamptz,
+  constraint schedule_leave_request_date_in_week check (
+    leave_date >= week_start and leave_date <= week_start + 6
+  )
+);
+create index if not exists schedule_leave_request_status_created_idx
+  on public.schedule_leave_requests(status, created_at desc);
+create index if not exists schedule_leave_request_user_date_idx
+  on public.schedule_leave_requests(requester_id, leave_date, status);
+
 create table if not exists public.attendance_records (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -554,6 +602,557 @@ returns text language sql immutable as $$
   end;
 $$;
 
+create or replace function public.normalize_schedule_division(input_division text)
+returns text language sql immutable as $$
+  select case lower(trim(coalesce(input_division, '')))
+    when 'waiter' then 'server'
+    else lower(trim(coalesce(input_division, '')))
+  end;
+$$;
+
+create or replace function public.create_schedule_shift_swap_request(
+  p_week_start date,
+  p_shift_date date,
+  p_recipient_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(nullif(trim(auth.jwt() -> 'app_metadata' ->> 'role'), ''), 'waiter'));
+  actor_name text := coalesce(
+    nullif(trim(auth.jwt() -> 'user_metadata' ->> 'full_name'), ''),
+    nullif(trim(auth.jwt() -> 'user_metadata' ->> 'name'), ''),
+    nullif(trim(auth.jwt() ->> 'email'), ''),
+    'Pegawai'
+  );
+  expected_division text;
+  recipient_role text;
+  schedule_json jsonb;
+  requester_employee jsonb;
+  recipient_employee jsonb;
+  requester_index integer;
+  recipient_index integer;
+  requester_shift text;
+  recipient_shift text;
+  inserted_request public.schedule_shift_swap_requests;
+begin
+  if actor_id is null or p_recipient_id is null then
+    raise exception 'Sesi login tidak valid.';
+  end if;
+
+  expected_division := case actor_role
+    when 'waiter' then 'server'
+    when 'barista' then 'barista'
+    when 'kitchen' then 'kitchen'
+    else null
+  end;
+  if expected_division is null then
+    raise exception 'Hanya Waiter, Barista, atau Kitchen yang dapat mengajukan tukar shift.';
+  end if;
+  if actor_id = p_recipient_id then
+    raise exception 'Tidak dapat mengajukan tukar shift dengan akun sendiri.';
+  end if;
+  if p_shift_date < p_week_start or p_shift_date > p_week_start + 6
+    or extract(isodow from p_week_start) <> 1 then
+    raise exception 'Tanggal atau minggu jadwal tidak valid.';
+  end if;
+
+  select case lower(coalesce(nullif(trim(raw_app_meta_data ->> 'role'), ''), 'waiter'))
+    when 'waiter' then 'server'
+    when 'barista' then 'barista'
+    when 'kitchen' then 'kitchen'
+    else null
+  end
+  into recipient_role
+  from auth.users
+  where id = p_recipient_id;
+  if recipient_role is distinct from expected_division then
+    raise exception 'Tukar shift hanya dapat diajukan kepada pegawai dalam divisi yang sama.';
+  end if;
+
+  select schedule.schedule
+  into schedule_json
+  from public.work_schedules as schedule
+  where schedule.week_start = p_week_start
+    and schedule.week_end >= p_shift_date
+  for update;
+  if schedule_json is null then
+    raise exception 'Jadwal untuk tanggal tersebut tidak ditemukan.';
+  end if;
+  if jsonb_typeof(schedule_json -> 'employees') <> 'array' then
+    raise exception 'Data pegawai pada jadwal tidak valid.';
+  end if;
+
+  select (employee.ordinality - 1)::integer, employee.value
+  into requester_index, requester_employee
+  from jsonb_array_elements(schedule_json -> 'employees')
+    with ordinality as employee(value, ordinality)
+  where public.normalize_schedule_division(employee.value ->> 'division') = expected_division
+    and (
+      employee.value ->> 'account_id' = actor_id::text
+      or (
+        nullif(employee.value ->> 'account_id', '') is null
+        and public.normalize_schedule_identity(employee.value ->> 'name') =
+          public.normalize_schedule_identity(actor_name)
+      )
+    )
+  order by employee.ordinality
+  limit 1;
+  if requester_employee is null then
+    raise exception 'Akun Anda belum dipetakan pada jadwal di divisi ini.';
+  end if;
+
+  select (employee.ordinality - 1)::integer, employee.value
+  into recipient_index, recipient_employee
+  from jsonb_array_elements(schedule_json -> 'employees')
+    with ordinality as employee(value, ordinality)
+  where employee.value ->> 'account_id' = p_recipient_id::text
+    and public.normalize_schedule_division(employee.value ->> 'division') = expected_division
+  order by employee.ordinality
+  limit 1;
+  if recipient_employee is null then
+    raise exception 'Pegawai yang dipilih belum dipetakan pada jadwal di divisi ini.';
+  end if;
+  if requester_index = recipient_index then
+    raise exception 'Tidak dapat mengajukan tukar shift dengan akun sendiri.';
+  end if;
+
+  requester_shift := upper(coalesce(requester_employee -> 'shifts' ->> p_shift_date::text, ''));
+  recipient_shift := upper(coalesce(recipient_employee -> 'shifts' ->> p_shift_date::text, ''));
+  if requester_shift not in ('M', 'E', 'MD', 'MS')
+    or recipient_shift not in ('M', 'E', 'MD', 'MS') then
+    raise exception 'Tukar shift hanya dapat dilakukan untuk dua shift kerja.';
+  end if;
+
+  if exists (
+    select 1
+    from public.schedule_shift_swap_requests as request
+    where request.shift_date = p_shift_date
+      and request.status = 'pending'
+      and (
+        request.requester_id in (actor_id, p_recipient_id)
+        or request.recipient_id in (actor_id, p_recipient_id)
+      )
+  ) then
+    raise exception 'Masih ada permintaan tukar shift yang menunggu keputusan untuk salah satu pegawai.';
+  end if;
+  if exists (
+    select 1
+    from public.schedule_leave_requests as request
+    where request.leave_date = p_shift_date
+      and request.status = 'pending'
+      and request.requester_id in (actor_id, p_recipient_id)
+  ) then
+    raise exception 'Salah satu pegawai sudah memiliki pengajuan izin yang menunggu keputusan untuk tanggal tersebut.';
+  end if;
+
+  insert into public.schedule_shift_swap_requests (
+    week_start,
+    shift_date,
+    requester_id,
+    recipient_id,
+    division,
+    requester_employee_name,
+    recipient_employee_name,
+    requester_shift_code,
+    recipient_shift_code
+  )
+  values (
+    p_week_start,
+    p_shift_date,
+    actor_id,
+    p_recipient_id,
+    expected_division,
+    coalesce(nullif(trim(requester_employee ->> 'name'), ''), actor_name),
+    coalesce(nullif(trim(recipient_employee ->> 'name'), ''), 'Pegawai'),
+    requester_shift,
+    recipient_shift
+  )
+  returning * into inserted_request;
+
+  return to_jsonb(inserted_request);
+end;
+$$;
+alter function public.create_schedule_shift_swap_request(date, date, uuid) owner to postgres;
+revoke all on function public.create_schedule_shift_swap_request(date, date, uuid) from public, anon;
+grant execute on function public.create_schedule_shift_swap_request(date, date, uuid) to authenticated;
+
+create or replace function public.respond_schedule_shift_swap_request(
+  p_request_id uuid,
+  p_accept boolean
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(nullif(trim(auth.jwt() -> 'app_metadata' ->> 'role'), ''), 'waiter'));
+  actor_division text;
+  request_row public.schedule_shift_swap_requests;
+  schedule_json jsonb;
+  requester_employee jsonb;
+  recipient_employee jsonb;
+  requester_index integer;
+  recipient_index integer;
+  requester_shift text;
+  recipient_shift text;
+begin
+  if actor_id is null or p_request_id is null or p_accept is null then
+    raise exception 'Data keputusan tukar shift tidak valid.';
+  end if;
+
+  actor_division := case actor_role
+    when 'waiter' then 'server'
+    when 'barista' then 'barista'
+    when 'kitchen' then 'kitchen'
+    else null
+  end;
+  if actor_division is null then
+    raise exception 'Hanya pegawai Waiter, Barista, atau Kitchen yang dapat merespons.';
+  end if;
+
+  select *
+  into request_row
+  from public.schedule_shift_swap_requests
+  where id = p_request_id
+    and recipient_id = actor_id;
+  if not found then
+    raise exception 'Permintaan tukar shift tidak ditemukan atau bukan ditujukan kepada Anda.';
+  end if;
+  if request_row.status <> 'pending' then
+    raise exception 'Permintaan tukar shift ini sudah diproses.';
+  end if;
+  if request_row.division <> actor_division then
+    raise exception 'Divisi akun tidak sesuai dengan permintaan tukar shift.';
+  end if;
+
+  select schedule.schedule
+  into schedule_json
+  from public.work_schedules as schedule
+  where schedule.week_start = request_row.week_start
+    and schedule.week_end >= request_row.shift_date
+  for update;
+  if schedule_json is null then
+    raise exception 'Jadwal untuk permintaan ini tidak ditemukan.';
+  end if;
+
+  select *
+  into request_row
+  from public.schedule_shift_swap_requests
+  where id = p_request_id
+    and recipient_id = actor_id
+  for update;
+  if not found then
+    raise exception 'Permintaan tukar shift tidak ditemukan.';
+  end if;
+  if request_row.status <> 'pending' then
+    raise exception 'Permintaan tukar shift ini sudah diproses.';
+  end if;
+
+  if p_accept then
+    select (employee.ordinality - 1)::integer, employee.value
+    into requester_index, requester_employee
+    from jsonb_array_elements(schedule_json -> 'employees')
+      with ordinality as employee(value, ordinality)
+    where public.normalize_schedule_division(employee.value ->> 'division') = request_row.division
+      and (
+        employee.value ->> 'account_id' = request_row.requester_id::text
+        or (
+          nullif(employee.value ->> 'account_id', '') is null
+          and public.normalize_schedule_identity(employee.value ->> 'name') =
+            public.normalize_schedule_identity(request_row.requester_employee_name)
+        )
+      )
+    order by employee.ordinality
+    limit 1;
+    if requester_employee is null then
+      raise exception 'Jadwal pemohon sudah berubah; tukar shift tidak dapat diterapkan.';
+    end if;
+
+    select (employee.ordinality - 1)::integer, employee.value
+    into recipient_index, recipient_employee
+    from jsonb_array_elements(schedule_json -> 'employees')
+      with ordinality as employee(value, ordinality)
+    where public.normalize_schedule_division(employee.value ->> 'division') = request_row.division
+      and (
+        employee.value ->> 'account_id' = actor_id::text
+        or (
+          nullif(employee.value ->> 'account_id', '') is null
+          and public.normalize_schedule_identity(employee.value ->> 'name') =
+            public.normalize_schedule_identity(request_row.recipient_employee_name)
+        )
+      )
+    order by employee.ordinality
+    limit 1;
+    if recipient_employee is null or requester_index = recipient_index then
+      raise exception 'Jadwal penerima sudah berubah; tukar shift tidak dapat diterapkan.';
+    end if;
+
+    requester_shift := upper(coalesce(requester_employee -> 'shifts' ->> request_row.shift_date::text, ''));
+    recipient_shift := upper(coalesce(recipient_employee -> 'shifts' ->> request_row.shift_date::text, ''));
+    if requester_shift <> request_row.requester_shift_code
+      or recipient_shift <> request_row.recipient_shift_code then
+      raise exception 'Kode shift sudah berubah; permintaan ini tidak dapat diterapkan.';
+    end if;
+
+    schedule_json := jsonb_set(
+      schedule_json,
+      array['employees', requester_index::text, 'shifts', request_row.shift_date::text],
+      to_jsonb(request_row.recipient_shift_code),
+      false
+    );
+    schedule_json := jsonb_set(
+      schedule_json,
+      array['employees', recipient_index::text, 'shifts', request_row.shift_date::text],
+      to_jsonb(request_row.requester_shift_code),
+      false
+    );
+    update public.work_schedules
+    set schedule = schedule_json
+    where week_start = request_row.week_start;
+  end if;
+
+  update public.schedule_shift_swap_requests
+  set status = case when p_accept then 'accepted' else 'rejected' end,
+      responded_at = now()
+  where id = p_request_id
+  returning * into request_row;
+
+  return to_jsonb(request_row);
+end;
+$$;
+alter function public.respond_schedule_shift_swap_request(uuid, boolean) owner to postgres;
+revoke all on function public.respond_schedule_shift_swap_request(uuid, boolean) from public, anon;
+grant execute on function public.respond_schedule_shift_swap_request(uuid, boolean) to authenticated;
+
+create or replace function public.create_schedule_leave_request(
+  p_week_start date,
+  p_leave_date date,
+  p_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(nullif(trim(auth.jwt() -> 'app_metadata' ->> 'role'), ''), 'waiter'));
+  actor_name text := coalesce(
+    nullif(trim(auth.jwt() -> 'user_metadata' ->> 'full_name'), ''),
+    nullif(trim(auth.jwt() -> 'user_metadata' ->> 'name'), ''),
+    nullif(trim(auth.jwt() ->> 'email'), ''),
+    'Pegawai'
+  );
+  expected_division text;
+  schedule_json jsonb;
+  employee jsonb;
+  shift_code text;
+  inserted_request public.schedule_leave_requests;
+begin
+  if actor_id is null then
+    raise exception 'Sesi login tidak valid.';
+  end if;
+  expected_division := case actor_role
+    when 'waiter' then 'server'
+    when 'barista' then 'barista'
+    when 'kitchen' then 'kitchen'
+    else null
+  end;
+  if expected_division is null then
+    raise exception 'Hanya pegawai Waiter, Barista, atau Kitchen yang dapat mengajukan izin.';
+  end if;
+  if length(trim(coalesce(p_reason, ''))) = 0 or length(trim(p_reason)) > 2000 then
+    raise exception 'Alasan izin wajib diisi (maksimal 2000 karakter).';
+  end if;
+  if p_leave_date < p_week_start or p_leave_date > p_week_start + 6
+    or extract(isodow from p_week_start) <> 1 then
+    raise exception 'Tanggal atau minggu jadwal tidak valid.';
+  end if;
+
+  select schedule.schedule
+  into schedule_json
+  from public.work_schedules as schedule
+  where schedule.week_start = p_week_start
+    and schedule.week_end >= p_leave_date
+  for update;
+  if schedule_json is null or jsonb_typeof(schedule_json -> 'employees') <> 'array' then
+    raise exception 'Jadwal untuk tanggal tersebut tidak ditemukan atau tidak valid.';
+  end if;
+
+  select schedule_employee.value
+  into employee
+  from jsonb_array_elements(schedule_json -> 'employees')
+    with ordinality as schedule_employee(value, ordinality)
+  where public.normalize_schedule_division(schedule_employee.value ->> 'division') = expected_division
+    and (
+      schedule_employee.value ->> 'account_id' = actor_id::text
+      or (
+        nullif(schedule_employee.value ->> 'account_id', '') is null
+        and public.normalize_schedule_identity(schedule_employee.value ->> 'name') =
+          public.normalize_schedule_identity(actor_name)
+      )
+    )
+  order by schedule_employee.ordinality
+  limit 1;
+  if employee is null then
+    raise exception 'Akun Anda belum dipetakan pada jadwal di divisi ini.';
+  end if;
+
+  shift_code := upper(coalesce(employee -> 'shifts' ->> p_leave_date::text, ''));
+  if shift_code not in ('M', 'E', 'MD', 'MS') then
+    raise exception 'Izin hanya dapat diajukan untuk hari dengan shift kerja.';
+  end if;
+
+  if exists (
+    select 1
+    from public.schedule_leave_requests as request
+    where request.requester_id = actor_id
+      and request.leave_date = p_leave_date
+      and request.status = 'pending'
+  ) then
+    raise exception 'Masih ada pengajuan izin yang menunggu keputusan untuk tanggal tersebut.';
+  end if;
+  if exists (
+    select 1
+    from public.schedule_shift_swap_requests as request
+    where request.shift_date = p_leave_date
+      and request.status = 'pending'
+      and (request.requester_id = actor_id or request.recipient_id = actor_id)
+  ) then
+    raise exception 'Kamu memiliki permintaan tukar shift yang menunggu keputusan untuk tanggal tersebut.';
+  end if;
+
+  insert into public.schedule_leave_requests (
+    week_start,
+    leave_date,
+    requester_id,
+    division,
+    employee_name,
+    shift_code,
+    reason
+  )
+  values (
+    p_week_start,
+    p_leave_date,
+    actor_id,
+    expected_division,
+    coalesce(nullif(trim(employee ->> 'name'), ''), actor_name),
+    shift_code,
+    trim(p_reason)
+  )
+  returning * into inserted_request;
+
+  return to_jsonb(inserted_request);
+end;
+$$;
+alter function public.create_schedule_leave_request(date, date, text) owner to postgres;
+revoke all on function public.create_schedule_leave_request(date, date, text) from public, anon;
+grant execute on function public.create_schedule_leave_request(date, date, text) to authenticated;
+
+create or replace function public.respond_schedule_leave_request(
+  p_request_id uuid,
+  p_approve boolean
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  request_row public.schedule_leave_requests;
+  schedule_json jsonb;
+  employee jsonb;
+  employee_index integer;
+  current_shift text;
+begin
+  if actor_id is null or p_request_id is null or p_approve is null then
+    raise exception 'Data keputusan izin tidak valid.';
+  end if;
+  if actor_role <> 'admin' then
+    raise exception 'Hanya Admin yang dapat memutuskan pengajuan izin.';
+  end if;
+
+  select *
+  into request_row
+  from public.schedule_leave_requests
+  where id = p_request_id
+  for update;
+  if not found then
+    raise exception 'Pengajuan izin tidak ditemukan.';
+  end if;
+  if request_row.status <> 'pending' then
+    raise exception 'Pengajuan izin ini sudah diproses.';
+  end if;
+
+  select schedule.schedule
+  into schedule_json
+  from public.work_schedules as schedule
+  where schedule.week_start = request_row.week_start
+    and schedule.week_end >= request_row.leave_date
+  for update;
+  if schedule_json is null then
+    raise exception 'Jadwal untuk pengajuan izin ini tidak ditemukan.';
+  end if;
+
+  if p_approve then
+    select (schedule_employee.ordinality - 1)::integer, schedule_employee.value
+    into employee_index, employee
+    from jsonb_array_elements(schedule_json -> 'employees')
+      with ordinality as schedule_employee(value, ordinality)
+    where public.normalize_schedule_division(schedule_employee.value ->> 'division') = request_row.division
+      and (
+        schedule_employee.value ->> 'account_id' = request_row.requester_id::text
+        or (
+          nullif(schedule_employee.value ->> 'account_id', '') is null
+          and public.normalize_schedule_identity(schedule_employee.value ->> 'name') =
+            public.normalize_schedule_identity(request_row.employee_name)
+        )
+      )
+    order by schedule_employee.ordinality
+    limit 1;
+    if employee is null then
+      raise exception 'Pegawai tidak lagi ditemukan pada jadwal tersebut.';
+    end if;
+
+    current_shift := upper(coalesce(employee -> 'shifts' ->> request_row.leave_date::text, ''));
+    if current_shift <> request_row.shift_code then
+      raise exception 'Shift sudah berubah; pengajuan izin tidak dapat diterapkan.';
+    end if;
+
+    schedule_json := jsonb_set(
+      schedule_json,
+      array['employees', employee_index::text, 'shifts', request_row.leave_date::text],
+      to_jsonb('IZIN'::text),
+      false
+    );
+    update public.work_schedules
+    set schedule = schedule_json
+    where week_start = request_row.week_start;
+  end if;
+
+  update public.schedule_leave_requests
+  set status = case when p_approve then 'approved' else 'rejected' end,
+      reviewed_by = actor_id,
+      responded_at = now()
+  where id = p_request_id
+  returning * into request_row;
+
+  return to_jsonb(request_row);
+end;
+$$;
+alter function public.respond_schedule_leave_request(uuid, boolean) owner to postgres;
+revoke all on function public.respond_schedule_leave_request(uuid, boolean) from public, anon;
+grant execute on function public.respond_schedule_leave_request(uuid, boolean) to authenticated;
+
 create or replace function public.inventory_schedule_code(
   account_role text,
   schedule_date date
@@ -595,7 +1194,7 @@ begin
           public.normalize_schedule_identity(account_name)
       )
     )
-    and lower(trim(coalesce(employee.value ->> 'division', ''))) = expected_division
+    and public.normalize_schedule_division(employee.value ->> 'division') = expected_division
   order by schedule.week_start desc
   limit 1;
 
@@ -781,6 +1380,12 @@ $$;
 
 alter table public.inventory_sessions enable row level security;
 alter table public.work_schedules enable row level security;
+alter table public.schedule_shift_swap_requests enable row level security;
+revoke all on table public.schedule_shift_swap_requests from anon, authenticated;
+grant select on table public.schedule_shift_swap_requests to authenticated;
+alter table public.schedule_leave_requests enable row level security;
+revoke all on table public.schedule_leave_requests from anon, authenticated;
+grant select on table public.schedule_leave_requests to authenticated;
 alter table public.attendance_records enable row level security;
 revoke insert, update, delete on public.attendance_records from anon, authenticated;
 grant select on public.attendance_records to authenticated;
@@ -954,6 +1559,21 @@ to authenticated using (
 with check (
   coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
   and uploaded_by = auth.uid()
+);
+
+drop policy if exists "shift swap participants can read requests" on public.schedule_shift_swap_requests;
+create policy "shift swap participants can read requests"
+on public.schedule_shift_swap_requests for select
+to authenticated using (
+  requester_id = auth.uid() or recipient_id = auth.uid()
+);
+
+drop policy if exists "leave requesters and admins can read leave requests" on public.schedule_leave_requests;
+create policy "leave requesters and admins can read leave requests"
+on public.schedule_leave_requests for select
+to authenticated using (
+  requester_id = auth.uid()
+  or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
 );
 
 drop policy if exists "authenticated users can read inventory catalog" on public.inventory_catalog_items;
@@ -1295,6 +1915,24 @@ begin
         and tablename = 'work_schedules'
     ) then
       alter publication supabase_realtime add table public.work_schedules;
+    end if;
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'schedule_shift_swap_requests'
+    ) then
+      alter publication supabase_realtime add table public.schedule_shift_swap_requests;
+    end if;
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'schedule_leave_requests'
+    ) then
+      alter publication supabase_realtime add table public.schedule_leave_requests;
     end if;
 
     if not exists (
@@ -2019,6 +2657,7 @@ alter table public.stock_movements enable row level security;
 grant select on public.categories, public.products, public.orders, public.order_items,
   public.ingredients, public.product_recipes, public.stock_movements to authenticated;
 grant select on public.kasir_shifts to authenticated;
+grant delete on public.kasir_shifts to authenticated;
 grant select on public.order_item_refunds to authenticated;
 grant select, insert, update, delete on public.kasir_charges to authenticated;
 grant usage, select on sequence public.kasir_charges_id_seq to authenticated;
@@ -2033,6 +2672,16 @@ using (
   cashier_id = auth.uid()
   and coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin')
 );
+
+drop policy if exists "Admin can read all cashier shifts" on public.kasir_shifts;
+create policy "Admin can read all cashier shifts"
+on public.kasir_shifts for select to authenticated
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin');
+
+drop policy if exists "Admin can delete cashier shift history" on public.kasir_shifts;
+create policy "Admin can delete cashier shift history"
+on public.kasir_shifts for delete to authenticated
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin');
 
 drop policy if exists "Kasir and admin can read POS categories" on public.categories;
 create policy "Kasir and admin can read POS categories"
@@ -2884,10 +3533,14 @@ as $$
 declare
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
   recipe_row public.barista_recipes_shared%rowtype;
+  component_row public.barista_recipes_shared%rowtype;
   modifier_entry jsonb;
   modifier_id text;
   modifier_name text;
   modifier_area text;
+  modifier_scale_mode text;
+  component_recipe_id text;
+  choice_id text;
   ingredient_name text;
   modifier_amount numeric;
   modifier_unit text;
@@ -2929,6 +3582,12 @@ begin
     modifier_id := trim(coalesce(modifier_entry ->> 'id', ''));
     modifier_name := trim(coalesce(modifier_entry ->> 'name', ''));
     modifier_area := trim(coalesce(modifier_entry ->> 'area', ''));
+    modifier_scale_mode := coalesce(
+      nullif(trim(modifier_entry ->> 'scale_mode'), ''),
+      'proportional'
+    );
+    component_recipe_id := trim(coalesce(modifier_entry ->> 'component_recipe_id', ''));
+    choice_id := trim(coalesce(modifier_entry ->> 'choice_id', ''));
     ingredient_name := trim(coalesce(modifier_entry ->> 'ingredient_name', ''));
     modifier_unit := public.normalize_kasir_recipe_unit(modifier_entry ->> 'unit');
     begin
@@ -2939,15 +3598,41 @@ begin
 
     if modifier_id = '' or length(modifier_id) > 200
       or modifier_name = '' or length(modifier_name) > 80
-      or modifier_area not in ('waiter', 'barista', 'kitchen')
+      or (
+        modifier_area not in ('waiter', 'barista', 'kitchen')
+        and modifier_area not in ('racikan', 'choice')
+      )
       or ingredient_name = '' or length(ingredient_name) > 200
+      or (
+        modifier_area = 'racikan'
+        and (component_recipe_id = '' or length(component_recipe_id) > 200)
+      )
+      or (modifier_area <> 'racikan' and component_recipe_id <> '')
+      or (
+        modifier_area = 'choice'
+        and (choice_id = '' or length(choice_id) > 200)
+      )
+      or (modifier_area <> 'choice' and choice_id <> '')
+      or (
+        modifier_area = 'racikan'
+        and modifier_scale_mode not in ('proportional', 'yield_only')
+      )
+      or (modifier_area = 'choice' and modifier_scale_mode <> 'yield_only')
+      or (
+        modifier_area not in ('racikan', 'choice')
+        and modifier_scale_mode <> 'proportional'
+      )
+      or (modifier_area = 'choice' and modifier_unit not in ('ml', 'l'))
       or modifier_amount is null or modifier_amount <= 0
       or modifier_unit = '' then
       raise exception 'Opsi Kasir "%" tidak lengkap atau tidak valid.', modifier_name;
     end if;
 
-    target_key := modifier_area || '|' ||
-      public.normalize_kasir_recipe_name(ingredient_name);
+    target_key := case
+      when modifier_area = 'racikan' then 'racikan|' || component_recipe_id
+      when modifier_area = 'choice' then 'choice|' || choice_id
+      else modifier_area || '|' || public.normalize_kasir_recipe_name(ingredient_name)
+    end;
     label_key := target_key || '|' ||
       public.normalize_kasir_recipe_name(modifier_name);
     if modifier_id = any(seen_ids) or target_key = any(seen_targets)
@@ -2958,31 +3643,71 @@ begin
     seen_targets := array_append(seen_targets, target_key);
     seen_labels := array_append(seen_labels, label_key);
 
-    select count(*) into matching_ingredients
-    from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
-    where jsonb_typeof(ingredient.value) = 'array'
-      and public.normalize_kasir_recipe_name(ingredient.value ->> 0)
-        = public.normalize_kasir_recipe_name(ingredient_name)
-      and coalesce(nullif(trim(ingredient.value ->> 3), ''), recipe_row.recipe_area)
-        = modifier_area
-      and public.convert_kasir_recipe_quantity(
-        1,
-        modifier_unit,
-        ingredient.value ->> 2
-      ) is not null;
-    if matching_ingredients <> 1 then
-      raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu bahan langsung dengan satuan yang cocok.',
-        modifier_name;
-    end if;
+    if modifier_area = 'racikan' then
+      select * into component_row
+      from public.barista_recipes_shared
+      where id = component_recipe_id
+        and recipe_area = recipe_row.recipe_area
+        and is_prep_recipe
+        and is_active;
+      if not found or public.normalize_kasir_recipe_name(component_row.name)
+        <> public.normalize_kasir_recipe_name(ingredient_name) then
+        raise exception 'Racikan "%" tidak ditemukan pada area resep ini.', ingredient_name;
+      end if;
 
-    select count(*) into matching_catalog_items
-    from public.inventory_catalog_items as catalog
-    where catalog.area = modifier_area
-      and public.normalize_kasir_recipe_name(catalog.name)
-        = public.normalize_kasir_recipe_name(ingredient_name);
-    if matching_catalog_items <> 1 then
-      raise exception 'Bahan "%" tidak ditemukan secara unik pada katalog area %.',
-        ingredient_name, modifier_area;
+      select count(*) into matching_ingredients
+      from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+      where jsonb_typeof(ingredient.value) = 'object'
+        and ingredient.value ->> 'type' = 'component'
+        and ingredient.value ->> 'recipe_id' = component_recipe_id
+        and public.convert_kasir_recipe_quantity(
+          modifier_amount,
+          modifier_unit,
+          component_row.yield_unit
+        ) is not null;
+      if matching_ingredients <> 1 then
+        raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu racikan langsung dengan satuan yang cocok.',
+          modifier_name;
+      end if;
+    elsif modifier_area = 'choice' then
+      select count(*) into matching_ingredients
+      from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+      where jsonb_typeof(ingredient.value) = 'object'
+        and ingredient.value ->> 'type' = 'choice'
+        and ingredient.value ->> 'id' = choice_id
+        and public.normalize_kasir_recipe_name(ingredient.value ->> 'name')
+          = public.normalize_kasir_recipe_name(ingredient_name);
+      if matching_ingredients <> 1 then
+        raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu grup pilihan bahan.',
+          modifier_name;
+      end if;
+    else
+      select count(*) into matching_ingredients
+      from jsonb_array_elements(recipe_row.ingredients) as ingredient(value)
+      where jsonb_typeof(ingredient.value) = 'array'
+        and public.normalize_kasir_recipe_name(ingredient.value ->> 0)
+          = public.normalize_kasir_recipe_name(ingredient_name)
+        and coalesce(nullif(trim(ingredient.value ->> 3), ''), recipe_row.recipe_area)
+          = modifier_area
+        and public.convert_kasir_recipe_quantity(
+          1,
+          modifier_unit,
+          ingredient.value ->> 2
+        ) is not null;
+      if matching_ingredients <> 1 then
+        raise exception 'Opsi Kasir "%" harus terhubung ke tepat satu bahan langsung dengan satuan yang cocok.',
+          modifier_name;
+      end if;
+
+      select count(*) into matching_catalog_items
+      from public.inventory_catalog_items as catalog
+      where catalog.area = modifier_area
+        and public.normalize_kasir_recipe_name(catalog.name)
+          = public.normalize_kasir_recipe_name(ingredient_name);
+      if matching_catalog_items <> 1 then
+        raise exception 'Bahan "%" tidak ditemukan secara unik pada katalog area %.',
+          ingredient_name, modifier_area;
+      end if;
     end if;
   end loop;
 
@@ -3024,6 +3749,8 @@ declare
   component_id text;
   choice_id text;
   component_amount numeric;
+  base_component_amount numeric;
+  consumption_component_amount numeric;
   component_unit text;
   selected_option_id text;
   selected_choice_option jsonb;
@@ -3034,6 +3761,9 @@ declare
   selected_modifier_ids text[] := array[]::text[];
   applied_modifier_ids text[] := array[]::text[];
   modifier_entry jsonb;
+  modifier_amount numeric;
+  modifier_unit text;
+  modifier_scale_mode text;
   ingredient_name text;
   ingredient_amount numeric;
   ingredient_unit text;
@@ -3130,6 +3860,8 @@ begin
       and ingredient_entry ->> 'type' = 'component' then
       component_id := trim(coalesce(ingredient_entry ->> 'recipe_id', ''));
       component_amount := nullif(trim(ingredient_entry ->> 'amount'), '')::numeric;
+      base_component_amount := component_amount;
+      consumption_component_amount := component_amount;
       component_unit := public.normalize_kasir_recipe_unit(ingredient_entry ->> 'unit');
       if component_id = '' or component_amount is null or component_amount <= 0
         or component_unit = '' then
@@ -3146,11 +3878,52 @@ begin
         raise exception 'Satuan racikan "%" tidak cocok dengan hasil batch.', component_row.name;
       end if;
 
+      if p_depth = 0 then
+        modifier_scale_mode := 'proportional';
+        for modifier_entry in
+          select configured.value
+          from jsonb_array_elements(recipe_row.kasir_modifiers) as configured(value)
+          where configured.value ->> 'id' = any(selected_modifier_ids)
+            and configured.value ->> 'area' = 'racikan'
+            and configured.value ->> 'component_recipe_id' = component_id
+        loop
+          selected_modifier_id := modifier_entry ->> 'id';
+          if selected_modifier_id = any(applied_modifier_ids) then
+            raise exception 'Pilih satu opsi takaran saja untuk racikan "%" pada menu "%".',
+              component_row.name, recipe_row.name;
+          end if;
+          modifier_amount := nullif(trim(modifier_entry ->> 'amount'), '')::numeric;
+          modifier_unit := public.normalize_kasir_recipe_unit(modifier_entry ->> 'unit');
+          modifier_scale_mode := coalesce(
+            nullif(trim(modifier_entry ->> 'scale_mode'), ''),
+            'proportional'
+          );
+          if modifier_scale_mode not in ('proportional', 'yield_only') then
+            raise exception 'Cara hitung modifier pada racikan "%" tidak valid.',
+              component_row.name;
+          end if;
+          component_amount := public.convert_kasir_recipe_quantity(
+            modifier_amount,
+            modifier_unit,
+            component_row.yield_unit
+          );
+          if component_amount is null or component_amount <= 0 then
+            raise exception 'Takaran opsi pada racikan "%" di menu "%" tidak valid.',
+              component_row.name, recipe_row.name;
+          end if;
+          consumption_component_amount := case
+            when modifier_scale_mode = 'yield_only' then base_component_amount
+            else component_amount
+          end;
+          applied_modifier_ids := array_append(applied_modifier_ids, selected_modifier_id);
+        end loop;
+      end if;
+
       return query
       select expanded.result_name, expanded.result_amount, expanded.result_unit, expanded.result_area
       from public.expand_kasir_recipe_ingredients(
         component_row.id,
-        p_multiplier * component_amount / component_row.yield_quantity,
+        p_multiplier * consumption_component_amount / component_row.yield_quantity,
         '[]'::jsonb,
         array_append(p_path, p_recipe_id),
         p_depth + 1
@@ -3189,6 +3962,20 @@ begin
           coalesce(nullif(trim(ingredient_entry ->> 'name'), ''), 'bahan'),
           recipe_row.name;
       end if;
+      for modifier_entry in
+        select configured.value
+        from jsonb_array_elements(recipe_row.kasir_modifiers) as configured(value)
+        where configured.value ->> 'id' = any(selected_modifier_ids)
+          and configured.value ->> 'area' = 'choice'
+          and configured.value ->> 'choice_id' = choice_id
+      loop
+        selected_modifier_id := modifier_entry ->> 'id';
+        if selected_modifier_id = any(applied_modifier_ids) then
+          raise exception 'Pilih satu opsi saja untuk pilihan bahan "%" pada menu "%".',
+            ingredient_entry ->> 'name', recipe_row.name;
+        end if;
+        applied_modifier_ids := array_append(applied_modifier_ids, selected_modifier_id);
+      end loop;
       ingredient_entry := selected_choice_option;
     end if;
 
@@ -3592,484 +4379,529 @@ alter function public.end_kasir_shift(uuid, numeric) owner to postgres;
 revoke all on function public.end_kasir_shift(uuid, numeric) from public, anon;
 grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated;
 
-create or replace function public.checkout_kasir_order(
-  p_checkout_id uuid,
-  p_customer_name text,
-  p_order_type text,
-  p_items jsonb,
-  p_payment_method_id bigint,
-  p_cash_received numeric
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public, pg_temp
-as $$
-declare
-  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
-  order_row_id bigint;
-  payment_method_title text;
-  existing_order public.orders%rowtype;
-  shift_row public.kasir_shifts%rowtype;
-  product_row public.products%rowtype;
-  recipe_row public.barista_recipes_shared%rowtype;
-  requested_item record;
-  expanded_ingredient record;
-  charge_row record;
-  order_item_id bigint;
-  recipe_match_count integer;
-  ingredient_entry jsonb;
-  ingredient_name text;
-  inventory_name text;
-  ingredient_area text;
-  source_unit text;
-  target_unit text;
-  ingredient_amount numeric;
-  consumption_amount numeric;
-  inventory_item_id uuid;
-  operational_date date := (now() at time zone 'Asia/Jakarta')::date;
-  item_subtotal numeric(14, 2);
-  order_subtotal numeric(14, 2) := 0;
-  order_tax numeric(14, 2) := 0;
-  order_additional_fee numeric(14, 2) := 0;
-  v_recipe_mismatch_count integer := 0;
-  recipe_is_usable boolean;
-  ingredient_amount_text text;
-  charge_amount numeric(14, 2);
-  cash_received_amount numeric(14, 2) := 0;
-  change_due_amount numeric(14, 2) := 0;
-  v_display_order_number integer;
-begin
-  if actor_role not in ('Kasir', 'admin') then
-    raise exception 'Hanya role Kasir atau admin yang dapat membuat pesanan.';
-  end if;
-  if p_order_type is null or p_order_type not in ('Dine In', 'Take Away') then
-    raise exception 'Jenis pesanan tidak valid.';
-  end if;
-  if p_customer_name is null
-    or char_length(trim(p_customer_name)) = 0
-    or char_length(trim(p_customer_name)) > 100 then
-    raise exception 'Nama pelanggan wajib diisi dan maksimal 100 karakter.';
-  end if;
-  if p_checkout_id is null then
-    raise exception 'ID checkout tidak valid. Muat ulang halaman Kasir dan coba lagi.';
-  end if;
-  if jsonb_typeof(p_items) is distinct from 'array' then
-    raise exception 'Format keranjang tidak valid.';
-  end if;
-  if jsonb_array_length(p_items) = 0 then
-    raise exception 'Keranjang masih kosong.';
-  end if;
-
-  if exists (
-    select 1
-    from jsonb_array_elements(p_items) as entry(value)
-    where jsonb_typeof(entry.value) is distinct from 'object'
-      or jsonb_typeof(entry.value -> 'product_id') not in ('number', 'string')
-      or jsonb_typeof(entry.value -> 'quantity') is distinct from 'number'
-      or (
-        entry.value ? 'notes'
-        and (
-          jsonb_typeof(entry.value -> 'notes') is distinct from 'string'
-          or char_length(entry.value ->> 'notes') > 500
-        )
-      )
-      or (
-        entry.value ? 'recipe_choices'
-        and jsonb_typeof(entry.value -> 'recipe_choices') is distinct from 'array'
-      )
-      or case
-        when coalesce(entry.value ->> 'product_id', '') ~ '^[1-9][0-9]*$'
-          then (entry.value ->> 'product_id')::numeric > 9223372036854775807
-        else true
-      end
-      or case
-        when coalesce(entry.value ->> 'quantity', '') ~ '^[1-9][0-9]*$'
-          then (entry.value ->> 'quantity')::numeric > 2147483647
-        else true
-      end
-  ) then
-    raise exception 'Detail produk atau jumlah pesanan tidak valid.';
-  end if;
-
-  if exists (
-    select 1
-    from jsonb_array_elements(p_items) as entry(value)
-    cross join lateral jsonb_array_elements(
-      case
-        when jsonb_typeof(entry.value -> 'recipe_choices') = 'array'
-          then entry.value -> 'recipe_choices'
-        else '[]'::jsonb
-      end
-    ) as selection(value)
-    where jsonb_typeof(selection.value) is distinct from 'object'
-      or (selection.value ? 'choice_id') = (selection.value ? 'modifier_id')
-      or (
-        selection.value ? 'choice_id'
-        and (
-          coalesce(selection.value ->> 'choice_id', '') = ''
-          or length(selection.value ->> 'choice_id') > 200
-          or coalesce(selection.value ->> 'option_id', '') = ''
-          or length(selection.value ->> 'option_id') > 200
-          or selection.value ? 'modifier_id'
-        )
-      )
-      or (
-        selection.value ? 'modifier_id'
-        and (
-          coalesce(selection.value ->> 'modifier_id', '') = ''
-          or length(selection.value ->> 'modifier_id') > 200
-          or selection.value ? 'option_id'
-        )
-      )
-  ) then
-    raise exception 'Pilihan bahan atau modifier pada detail pesanan tidak valid.';
-  end if;
-
-  if exists (
-    select 1
-    from (
-      select (entry.value ->> 'product_id')::bigint as product_id,
-             sum((entry.value ->> 'quantity')::numeric) as quantity
-      from jsonb_array_elements(p_items) as entry(value)
-      group by (entry.value ->> 'product_id')::bigint
-    ) as requested
-    where requested.quantity > 2147483647
-  ) then
-    raise exception 'Jumlah pesanan terlalu besar.';
-  end if;
-
-  select * into existing_order
-  from public.orders
-  where checkout_id = p_checkout_id;
-  if found then
-    return jsonb_build_object(
-      'order_id', existing_order.id,
-      'customer_name', existing_order.customer_name,
-      'order_type', existing_order.order_type,
-      'payment_method_title', existing_order.payment_method_title,
-      'cash_received', existing_order.cash_received,
-      'change_due', existing_order.change_due,
-      'subtotal', existing_order.subtotal,
-      'tax', existing_order.tax,
-      'additional_fee', existing_order.additional_fee,
-      'total', existing_order.total,
-      'display_order_number', existing_order.display_order_number,
-      'recipe_mismatch_count', existing_order.recipe_mismatch_count
-    );
-  end if;
-
-  if p_payment_method_id is null or p_payment_method_id <= 0 then
-    raise exception 'Pilih metode pembayaran yang valid.';
-  end if;
-  select title into payment_method_title
-  from public.payment_methods
-  where id = p_payment_method_id
-    and is_active
-  for share;
-  if not found then
-    raise exception 'Metode pembayaran tidak tersedia. Muat ulang pilihan dan coba lagi.';
-  end if;
-
-  select * into shift_row
-  from public.kasir_shifts
-  where cashier_id = auth.uid() and ended_at is null
-  for update;
-  if actor_role = 'Kasir' and not found then
-    raise exception 'Shift Kasir sudah berakhir atau belum dimulai. Muat ulang halaman Kasir.';
-  end if;
-
-  select * into existing_order
-  from public.orders
-  where checkout_id = p_checkout_id;
-  if found then
-    return jsonb_build_object(
-      'order_id', existing_order.id,
-      'customer_name', existing_order.customer_name,
-      'order_type', existing_order.order_type,
-      'payment_method_title', existing_order.payment_method_title,
-      'cash_received', existing_order.cash_received,
-      'change_due', existing_order.change_due,
-      'subtotal', existing_order.subtotal,
-      'tax', existing_order.tax,
-      'additional_fee', existing_order.additional_fee,
-      'total', existing_order.total,
-      'display_order_number', existing_order.display_order_number,
-      'recipe_mismatch_count', existing_order.recipe_mismatch_count
-    );
-  end if;
-
-  if shift_row.id is not null then
-    if shift_row.order_sequence >= 2147483647 then
-      raise exception 'Nomor pesanan shift sudah mencapai batas maksimum.';
+  create or replace function public.checkout_kasir_order(
+    p_checkout_id uuid,
+    p_customer_name text,
+    p_order_type text,
+    p_items jsonb,
+    p_payment_method_id bigint,
+    p_cash_received numeric
+  )
+  returns jsonb
+  language plpgsql
+  security definer
+  set search_path = public, pg_temp
+  as $$
+  declare
+    actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+    order_row_id bigint;
+    payment_method_title text;
+    existing_order public.orders%rowtype;
+    shift_row public.kasir_shifts%rowtype;
+    product_row public.products%rowtype;
+    recipe_row public.barista_recipes_shared%rowtype;
+    requested_item record;
+    expanded_ingredient record;
+    charge_row record;
+    order_item_id bigint;
+    recipe_match_count integer;
+    ingredient_entry jsonb;
+    ingredient_name text;
+    inventory_name text;
+    ingredient_area text;
+    source_unit text;
+    target_unit text;
+    ingredient_amount numeric;
+    consumption_amount numeric;
+    inventory_item_id uuid;
+    consumption_item_ids uuid[] := array[]::uuid[];
+    consumption_names text[] := array[]::text[];
+    consumption_areas text[] := array[]::text[];
+    consumption_units text[] := array[]::text[];
+    consumption_amounts numeric[] := array[]::numeric[];
+    consumption_index integer;
+    operational_date date := (now() at time zone 'Asia/Jakarta')::date;
+    item_subtotal numeric(14, 2);
+    order_subtotal numeric(14, 2) := 0;
+    order_tax numeric(14, 2) := 0;
+    order_additional_fee numeric(14, 2) := 0;
+    v_recipe_mismatch_count integer := 0;
+    recipe_is_usable boolean;
+    ingredient_amount_text text;
+    charge_amount numeric(14, 2);
+    cash_received_amount numeric(14, 2) := 0;
+    change_due_amount numeric(14, 2) := 0;
+    v_display_order_number integer;
+  begin
+    if actor_role not in ('Kasir', 'admin') then
+      raise exception 'Hanya role Kasir atau admin yang dapat membuat pesanan.';
     end if;
-    v_display_order_number := shift_row.order_sequence + 1;
-    update public.kasir_shifts
-    set order_sequence = v_display_order_number
-    where id = shift_row.id;
-  end if;
+    if p_order_type is null or p_order_type not in ('Dine In', 'Take Away') then
+      raise exception 'Jenis pesanan tidak valid.';
+    end if;
+    if p_customer_name is null
+      or char_length(trim(p_customer_name)) = 0
+      or char_length(trim(p_customer_name)) > 100 then
+      raise exception 'Nama pelanggan wajib diisi dan maksimal 100 karakter.';
+    end if;
+    if p_checkout_id is null then
+      raise exception 'ID checkout tidak valid. Muat ulang halaman Kasir dan coba lagi.';
+    end if;
+    if jsonb_typeof(p_items) is distinct from 'array' then
+      raise exception 'Format keranjang tidak valid.';
+    end if;
+    if jsonb_array_length(p_items) = 0 then
+      raise exception 'Keranjang masih kosong.';
+    end if;
 
-  insert into public.orders (
-    checkout_id, kasir_shift_id, display_order_number, customer_name, order_type,
-    payment_method_id, payment_method_title, created_by
-  )
-  values (
-    p_checkout_id, shift_row.id, v_display_order_number, trim(p_customer_name), p_order_type,
-    p_payment_method_id, payment_method_title, auth.uid()
-  )
-  on conflict (checkout_id) do nothing
-  returning id into order_row_id;
+    if exists (
+      select 1
+      from jsonb_array_elements(p_items) as entry(value)
+      where jsonb_typeof(entry.value) is distinct from 'object'
+        or jsonb_typeof(entry.value -> 'product_id') not in ('number', 'string')
+        or jsonb_typeof(entry.value -> 'quantity') is distinct from 'number'
+        or (
+          entry.value ? 'notes'
+          and (
+            jsonb_typeof(entry.value -> 'notes') is distinct from 'string'
+            or char_length(entry.value ->> 'notes') > 500
+          )
+        )
+        or (
+          entry.value ? 'recipe_choices'
+          and jsonb_typeof(entry.value -> 'recipe_choices') is distinct from 'array'
+        )
+        or case
+          when coalesce(entry.value ->> 'product_id', '') ~ '^[1-9][0-9]*$'
+            then (entry.value ->> 'product_id')::numeric > 9223372036854775807
+          else true
+        end
+        or case
+          when coalesce(entry.value ->> 'quantity', '') ~ '^[1-9][0-9]*$'
+            then (entry.value ->> 'quantity')::numeric > 2147483647
+          else true
+        end
+    ) then
+      raise exception 'Detail produk atau jumlah pesanan tidak valid.';
+    end if;
 
-  if order_row_id is null then
+    if exists (
+      select 1
+      from jsonb_array_elements(p_items) as entry(value)
+      cross join lateral jsonb_array_elements(
+        case
+          when jsonb_typeof(entry.value -> 'recipe_choices') = 'array'
+            then entry.value -> 'recipe_choices'
+          else '[]'::jsonb
+        end
+      ) as selection(value)
+      where jsonb_typeof(selection.value) is distinct from 'object'
+        or (selection.value ? 'choice_id') = (selection.value ? 'modifier_id')
+        or (
+          selection.value ? 'choice_id'
+          and (
+            coalesce(selection.value ->> 'choice_id', '') = ''
+            or length(selection.value ->> 'choice_id') > 200
+            or coalesce(selection.value ->> 'option_id', '') = ''
+            or length(selection.value ->> 'option_id') > 200
+            or selection.value ? 'modifier_id'
+          )
+        )
+        or (
+          selection.value ? 'modifier_id'
+          and (
+            coalesce(selection.value ->> 'modifier_id', '') = ''
+            or length(selection.value ->> 'modifier_id') > 200
+            or selection.value ? 'option_id'
+          )
+        )
+    ) then
+      raise exception 'Pilihan bahan atau modifier pada detail pesanan tidak valid.';
+    end if;
+
+    if exists (
+      select 1
+      from (
+        select (entry.value ->> 'product_id')::bigint as product_id,
+              sum((entry.value ->> 'quantity')::numeric) as quantity
+        from jsonb_array_elements(p_items) as entry(value)
+        group by (entry.value ->> 'product_id')::bigint
+      ) as requested
+      where requested.quantity > 2147483647
+    ) then
+      raise exception 'Jumlah pesanan terlalu besar.';
+    end if;
+
     select * into existing_order
     from public.orders
     where checkout_id = p_checkout_id;
-    return jsonb_build_object(
-      'order_id', existing_order.id,
-      'customer_name', existing_order.customer_name,
-      'order_type', existing_order.order_type,
-      'payment_method_title', existing_order.payment_method_title,
-      'cash_received', existing_order.cash_received,
-      'change_due', existing_order.change_due,
-      'subtotal', existing_order.subtotal,
-      'tax', existing_order.tax,
-      'additional_fee', existing_order.additional_fee,
-      'total', existing_order.total,
-      'display_order_number', existing_order.display_order_number,
-      'recipe_mismatch_count', existing_order.recipe_mismatch_count
-    );
-  end if;
+    if found then
+      return jsonb_build_object(
+        'order_id', existing_order.id,
+        'customer_name', existing_order.customer_name,
+        'order_type', existing_order.order_type,
+        'payment_method_title', existing_order.payment_method_title,
+        'cash_received', existing_order.cash_received,
+        'change_due', existing_order.change_due,
+        'subtotal', existing_order.subtotal,
+        'tax', existing_order.tax,
+        'additional_fee', existing_order.additional_fee,
+        'total', existing_order.total,
+        'display_order_number', existing_order.display_order_number,
+        'recipe_mismatch_count', existing_order.recipe_mismatch_count
+      );
+    end if;
 
-  for requested_item in
-    select (entry.value ->> 'product_id')::bigint as product_id,
-           trim(coalesce(entry.value ->> 'notes', '')) as notes,
-           coalesce(entry.value -> 'recipe_choices', '[]'::jsonb) as recipe_choices,
-           sum((entry.value ->> 'quantity')::numeric)::integer as quantity
-    from jsonb_array_elements(p_items) as entry(value)
-    group by (entry.value ->> 'product_id')::bigint,
-             trim(coalesce(entry.value ->> 'notes', '')),
-             coalesce(entry.value -> 'recipe_choices', '[]'::jsonb)
-    order by (entry.value ->> 'product_id')::bigint,
-             trim(coalesce(entry.value ->> 'notes', '')),
-             coalesce(entry.value -> 'recipe_choices', '[]'::jsonb)
-  loop
-    select * into product_row
-    from public.products
-    where id = requested_item.product_id
-    for update;
-
+    if p_payment_method_id is null or p_payment_method_id <= 0 then
+      raise exception 'Pilih metode pembayaran yang valid.';
+    end if;
+    select title into payment_method_title
+    from public.payment_methods
+    where id = p_payment_method_id
+      and is_active
+    for share;
     if not found then
-      raise exception 'Produk ID % tidak ditemukan.', requested_item.product_id;
-    end if;
-    if not product_row.is_active then
-      raise exception 'Menu "%" sudah tidak aktif di Kasir.', product_row.name;
-    end if;
-    if product_row.is_sold_out then
-      raise exception 'Menu "%" sedang Sold Out.', product_row.name;
-    end if;
-    if product_row.menu_stock_limit > 0
-      and product_row.menu_stock_remaining < requested_item.quantity then
-      raise exception 'Stok menu "%" tidak cukup. Tersedia %, dipesan %.',
-        product_row.name, product_row.menu_stock_remaining, requested_item.quantity;
-    end if;
-    if product_row.price <= 0 then
-      raise exception 'Harga menu "%" belum diatur. Atur harga di tabel products sebelum checkout.',
-        product_row.name;
+      raise exception 'Metode pembayaran tidak tersedia. Muat ulang pilihan dan coba lagi.';
     end if;
 
-    recipe_is_usable := true;
-    select count(*) into recipe_match_count
-    from public.barista_recipes_shared
-    where is_active
-      and not is_prep_recipe
-      and recipe_area = product_row.recipe_area
-      and public.normalize_kasir_recipe_name(name)
-      = public.normalize_kasir_recipe_name(product_row.name);
-    if recipe_match_count <> 1 then
-      recipe_is_usable := false;
-      v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-    else
-      select * into recipe_row
+    select * into shift_row
+    from public.kasir_shifts
+    where cashier_id = auth.uid() and ended_at is null
+    for update;
+    if actor_role = 'Kasir' and not found then
+      raise exception 'Shift Kasir sudah berakhir atau belum dimulai. Muat ulang halaman Kasir.';
+    end if;
+
+    select * into existing_order
+    from public.orders
+    where checkout_id = p_checkout_id;
+    if found then
+      return jsonb_build_object(
+        'order_id', existing_order.id,
+        'customer_name', existing_order.customer_name,
+        'order_type', existing_order.order_type,
+        'payment_method_title', existing_order.payment_method_title,
+        'cash_received', existing_order.cash_received,
+        'change_due', existing_order.change_due,
+        'subtotal', existing_order.subtotal,
+        'tax', existing_order.tax,
+        'additional_fee', existing_order.additional_fee,
+        'total', existing_order.total,
+        'display_order_number', existing_order.display_order_number,
+        'recipe_mismatch_count', existing_order.recipe_mismatch_count
+      );
+    end if;
+
+    if shift_row.id is not null then
+      if shift_row.order_sequence >= 2147483647 then
+        raise exception 'Nomor pesanan shift sudah mencapai batas maksimum.';
+      end if;
+      v_display_order_number := shift_row.order_sequence + 1;
+      update public.kasir_shifts
+      set order_sequence = v_display_order_number
+      where id = shift_row.id;
+    end if;
+
+    insert into public.orders (
+      checkout_id, kasir_shift_id, display_order_number, customer_name, order_type,
+      payment_method_id, payment_method_title, created_by
+    )
+    values (
+      p_checkout_id, shift_row.id, v_display_order_number, trim(p_customer_name), p_order_type,
+      p_payment_method_id, payment_method_title, auth.uid()
+    )
+    on conflict (checkout_id) do nothing
+    returning id into order_row_id;
+
+    if order_row_id is null then
+      select * into existing_order
+      from public.orders
+      where checkout_id = p_checkout_id;
+      return jsonb_build_object(
+        'order_id', existing_order.id,
+        'customer_name', existing_order.customer_name,
+        'order_type', existing_order.order_type,
+        'payment_method_title', existing_order.payment_method_title,
+        'cash_received', existing_order.cash_received,
+        'change_due', existing_order.change_due,
+        'subtotal', existing_order.subtotal,
+        'tax', existing_order.tax,
+        'additional_fee', existing_order.additional_fee,
+        'total', existing_order.total,
+        'display_order_number', existing_order.display_order_number,
+        'recipe_mismatch_count', existing_order.recipe_mismatch_count
+      );
+    end if;
+
+    for requested_item in
+      select (entry.value ->> 'product_id')::bigint as product_id,
+            trim(coalesce(entry.value ->> 'notes', '')) as notes,
+            coalesce(entry.value -> 'recipe_choices', '[]'::jsonb) as recipe_choices,
+            sum((entry.value ->> 'quantity')::numeric)::integer as quantity
+      from jsonb_array_elements(p_items) as entry(value)
+      group by (entry.value ->> 'product_id')::bigint,
+              trim(coalesce(entry.value ->> 'notes', '')),
+              coalesce(entry.value -> 'recipe_choices', '[]'::jsonb)
+      order by (entry.value ->> 'product_id')::bigint,
+              trim(coalesce(entry.value ->> 'notes', '')),
+              coalesce(entry.value -> 'recipe_choices', '[]'::jsonb)
+    loop
+      select * into product_row
+      from public.products
+      where id = requested_item.product_id
+      for update;
+
+      if not found then
+        raise exception 'Produk ID % tidak ditemukan.', requested_item.product_id;
+      end if;
+      if not product_row.is_active then
+        raise exception 'Menu "%" sudah tidak aktif di Kasir.', product_row.name;
+      end if;
+      if product_row.is_sold_out then
+        raise exception 'Menu "%" sedang Sold Out.', product_row.name;
+      end if;
+      if product_row.menu_stock_limit > 0
+        and product_row.menu_stock_remaining < requested_item.quantity then
+        raise exception 'Stok menu "%" tidak cukup. Tersedia %, dipesan %.',
+          product_row.name, product_row.menu_stock_remaining, requested_item.quantity;
+      end if;
+      if product_row.price <= 0 then
+        raise exception 'Harga menu "%" belum diatur. Atur harga di tabel products sebelum checkout.',
+          product_row.name;
+      end if;
+
+      recipe_is_usable := true;
+      select count(*) into recipe_match_count
       from public.barista_recipes_shared
       where is_active
         and not is_prep_recipe
         and recipe_area = product_row.recipe_area
         and public.normalize_kasir_recipe_name(name)
-        = public.normalize_kasir_recipe_name(product_row.name)
-      limit 1;
-      if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+        = public.normalize_kasir_recipe_name(product_row.name);
+      if recipe_match_count <> 1 then
         recipe_is_usable := false;
         v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+      else
+        select * into recipe_row
+        from public.barista_recipes_shared
+        where is_active
+          and not is_prep_recipe
+          and recipe_area = product_row.recipe_area
+          and public.normalize_kasir_recipe_name(name)
+          = public.normalize_kasir_recipe_name(product_row.name)
+        limit 1;
+        if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+          recipe_is_usable := false;
+          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        end if;
       end if;
-    end if;
 
-    item_subtotal := product_row.price * requested_item.quantity;
-    order_subtotal := order_subtotal + item_subtotal;
+      item_subtotal := product_row.price * requested_item.quantity;
+      order_subtotal := order_subtotal + item_subtotal;
 
-    insert into public.order_items (
-      order_id, product_id, product_name, quantity, price, subtotal, notes,
-      recipe_choices, stock_reserved
-    ) values (
-      order_row_id, product_row.id, product_row.name, requested_item.quantity,
-      product_row.price, item_subtotal, requested_item.notes,
-      requested_item.recipe_choices, product_row.menu_stock_limit > 0
-    )
-    returning id into order_item_id;
-
-    if product_row.menu_stock_limit > 0 then
-      update public.products
-      set menu_stock_remaining = menu_stock_remaining - requested_item.quantity,
-          updated_at = now()
-      where id = product_row.id;
-    end if;
-
-    if not recipe_is_usable then
-      if jsonb_array_length(requested_item.recipe_choices) > 0 then
-        raise exception 'Opsi bahan tidak cocok dengan resep menu "%".', product_row.name;
-      end if;
-      continue;
-    end if;
-
-    for expanded_ingredient in
-      select *
-      from public.expand_kasir_recipe_ingredients(
-        recipe_row.id,
-        requested_item.quantity,
-        requested_item.recipe_choices
+      insert into public.order_items (
+        order_id, product_id, product_name, quantity, price, subtotal, notes,
+        recipe_choices, stock_reserved
+      ) values (
+        order_row_id, product_row.id, product_row.name, requested_item.quantity,
+        product_row.price, item_subtotal, requested_item.notes,
+        requested_item.recipe_choices, product_row.menu_stock_limit > 0
       )
-    loop
-      ingredient_name := expanded_ingredient.result_name;
-      ingredient_amount := expanded_ingredient.result_amount;
-      source_unit := expanded_ingredient.result_unit;
-      ingredient_area := expanded_ingredient.result_area;
+      returning id into order_item_id;
 
-      select id, name, unit
-      into inventory_item_id, inventory_name, target_unit
-      from public.inventory_catalog_items
-      where area = ingredient_area
-        and public.normalize_kasir_recipe_name(name)
-          = public.normalize_kasir_recipe_name(ingredient_name)
-      limit 1;
-      if not found then
-        inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
+      if product_row.menu_stock_limit > 0 then
+        update public.products
+        set menu_stock_remaining = menu_stock_remaining - requested_item.quantity,
+            updated_at = now()
+        where id = product_row.id;
+      end if;
+
+      if not recipe_is_usable then
+        if jsonb_array_length(requested_item.recipe_choices) > 0 then
+          raise exception 'Opsi bahan tidak cocok dengan resep menu "%".', product_row.name;
+        end if;
+        continue;
+      end if;
+
+      consumption_item_ids := array[]::uuid[];
+      consumption_names := array[]::text[];
+      consumption_areas := array[]::text[];
+      consumption_units := array[]::text[];
+      consumption_amounts := array[]::numeric[];
+
+      for expanded_ingredient in
+        select *
+        from public.expand_kasir_recipe_ingredients(
+          recipe_row.id,
+          requested_item.quantity,
+          requested_item.recipe_choices
+        )
+      loop
+        ingredient_name := expanded_ingredient.result_name;
+        ingredient_amount := expanded_ingredient.result_amount;
+        source_unit := expanded_ingredient.result_unit;
+        ingredient_area := expanded_ingredient.result_area;
+
         select id, name, unit
         into inventory_item_id, inventory_name, target_unit
         from public.inventory_catalog_items
         where area = ingredient_area
           and public.normalize_kasir_recipe_name(name)
-            = public.normalize_kasir_recipe_name(inventory_name)
+            = public.normalize_kasir_recipe_name(ingredient_name)
         limit 1;
-      end if;
-      if not found then
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-        continue;
+        if not found then
+          inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
+          select id, name, unit
+          into inventory_item_id, inventory_name, target_unit
+          from public.inventory_catalog_items
+          where area = ingredient_area
+            and public.normalize_kasir_recipe_name(name)
+              = public.normalize_kasir_recipe_name(inventory_name)
+          limit 1;
+        end if;
+        if not found then
+          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+          continue;
+        end if;
+
+        target_unit := public.normalize_kasir_recipe_unit(target_unit);
+        if target_unit = '' then
+          target_unit := case source_unit
+            when 'kg' then 'g'
+            when 'l' then 'ml'
+            else source_unit
+          end;
+        end if;
+        consumption_amount := public.convert_kasir_recipe_quantity(
+          ingredient_amount,
+          source_unit,
+          target_unit
+        );
+        if consumption_amount is null then
+          v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+          continue;
+        end if;
+        consumption_index := array_position(consumption_item_ids, inventory_item_id);
+        if consumption_index is null then
+          consumption_item_ids := array_append(consumption_item_ids, inventory_item_id);
+          consumption_names := array_append(consumption_names, inventory_name);
+          consumption_areas := array_append(consumption_areas, ingredient_area);
+          consumption_units := array_append(consumption_units, target_unit);
+          consumption_amounts := array_append(consumption_amounts, consumption_amount);
+        else
+          consumption_amounts[consumption_index] :=
+            consumption_amounts[consumption_index] + consumption_amount;
+        end if;
+      end loop;
+
+      if array_length(consumption_item_ids, 1) is not null then
+        for consumption_index in 1..array_length(consumption_item_ids, 1) loop
+          target_unit := consumption_units[consumption_index];
+          if target_unit in ('g', 'ml', 'pcs') then
+            consumption_amount := round(
+              consumption_amounts[consumption_index] / requested_item.quantity,
+              0
+            ) * requested_item.quantity;
+            if consumption_amount <= 0 then
+              continue;
+            end if;
+          else
+            consumption_amount := round(consumption_amounts[consumption_index], 6);
+            if consumption_amount <= 0 then
+              raise exception 'Takaran bahan "%" lebih kecil dari presisi pencatatan inventory.',
+                consumption_names[consumption_index];
+            end if;
+          end if;
+
+          perform public.apply_kasir_recipe_out(
+            operational_date,
+            consumption_areas[consumption_index],
+            consumption_item_ids[consumption_index],
+            consumption_amount,
+            target_unit
+          );
+          insert into public.kasir_order_recipe_consumptions (
+            order_id, order_item_id, area, inventory_item_id,
+            inventory_name, quantity, unit
+          ) values (
+            order_row_id, order_item_id, consumption_areas[consumption_index],
+            consumption_item_ids[consumption_index], consumption_names[consumption_index],
+            consumption_amount, target_unit
+          );
+        end loop;
       end if;
 
-      target_unit := public.normalize_kasir_recipe_unit(target_unit);
-      if target_unit = '' then
-        target_unit := case source_unit
-          when 'kg' then 'g'
-          when 'l' then 'ml'
-          else source_unit
-        end;
-      end if;
-      consumption_amount := public.convert_kasir_recipe_quantity(
-        ingredient_amount,
-        source_unit,
-        target_unit
-      );
-      if consumption_amount is null then
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
-        continue;
+    end loop;
+
+    update public.orders
+    set recipe_mismatch_count = v_recipe_mismatch_count
+    where id = order_row_id;
+
+    for charge_row in
+      select id, charge_type, title, percentage
+      from public.kasir_charges
+      where is_active
+      order by charge_type, sort_order, id
+    loop
+      charge_amount := round(order_subtotal * charge_row.percentage / 100, 0);
+      if charge_row.charge_type = 'tax' then
+        order_tax := order_tax + charge_amount;
+      else
+        order_additional_fee := order_additional_fee + charge_amount;
       end if;
 
-      perform public.apply_kasir_recipe_out(
-        operational_date,
-        ingredient_area,
-        inventory_item_id,
-        consumption_amount,
-        target_unit
-      );
-      insert into public.kasir_order_recipe_consumptions (
-        order_id, order_item_id, area, inventory_item_id,
-        inventory_name, quantity, unit
+      insert into public.order_charges (
+        order_id, charge_id, charge_type, charge_title, percentage, amount
       ) values (
-        order_row_id, order_item_id, ingredient_area, inventory_item_id,
-        inventory_name, consumption_amount, target_unit
+        order_row_id, charge_row.id, charge_row.charge_type, charge_row.title,
+        charge_row.percentage, charge_amount
       );
     end loop;
 
-  end loop;
-
-  update public.orders
-  set recipe_mismatch_count = v_recipe_mismatch_count
-  where id = order_row_id;
-
-  for charge_row in
-    select id, charge_type, title, percentage
-    from public.kasir_charges
-    where is_active
-    order by charge_type, sort_order, id
-  loop
-    charge_amount := round(order_subtotal * charge_row.percentage / 100, 0);
-    if charge_row.charge_type = 'tax' then
-      order_tax := order_tax + charge_amount;
-    else
-      order_additional_fee := order_additional_fee + charge_amount;
+    if lower(trim(payment_method_title)) = 'tunai' then
+      if p_cash_received is null
+        or p_cash_received < order_subtotal + order_tax + order_additional_fee
+        or p_cash_received > 999999999999.99
+        or p_cash_received <> trunc(p_cash_received) then
+        raise exception 'Nominal tunai harus berupa angka bulat dan tidak boleh kurang dari total pesanan.';
+      end if;
+      cash_received_amount := p_cash_received;
+      change_due_amount := p_cash_received
+        - order_subtotal - order_tax - order_additional_fee;
+    elsif p_cash_received is not null and p_cash_received <> 0 then
+      raise exception 'Nominal uang tunai hanya boleh diisi untuk metode Tunai.';
     end if;
 
-    insert into public.order_charges (
-      order_id, charge_id, charge_type, charge_title, percentage, amount
-    ) values (
-      order_row_id, charge_row.id, charge_row.charge_type, charge_row.title,
-      charge_row.percentage, charge_amount
+    update public.orders
+    set subtotal = order_subtotal,
+        tax = order_tax,
+        additional_fee = order_additional_fee,
+        cash_received = cash_received_amount,
+        change_due = change_due_amount,
+        total = order_subtotal + order_tax + order_additional_fee
+    where id = order_row_id;
+
+    return jsonb_build_object(
+      'order_id', order_row_id,
+      'customer_name', trim(p_customer_name),
+      'order_type', p_order_type,
+      'payment_method_title', payment_method_title,
+      'created_at', now(),
+      'cash_received', cash_received_amount,
+      'change_due', change_due_amount,
+      'subtotal', order_subtotal,
+      'tax', order_tax,
+      'additional_fee', order_additional_fee,
+      'total', order_subtotal + order_tax + order_additional_fee,
+      'display_order_number', v_display_order_number,
+      'recipe_mismatch_count', v_recipe_mismatch_count
     );
-  end loop;
+  end;
+  $$;
 
-  if lower(trim(payment_method_title)) = 'tunai' then
-    if p_cash_received is null
-      or p_cash_received < order_subtotal + order_tax + order_additional_fee
-      or p_cash_received > 999999999999.99
-      or p_cash_received <> trunc(p_cash_received) then
-      raise exception 'Nominal tunai harus berupa angka bulat dan tidak boleh kurang dari total pesanan.';
-    end if;
-    cash_received_amount := p_cash_received;
-    change_due_amount := p_cash_received
-      - order_subtotal - order_tax - order_additional_fee;
-  elsif p_cash_received is not null and p_cash_received <> 0 then
-    raise exception 'Nominal uang tunai hanya boleh diisi untuk metode Tunai.';
-  end if;
-
-  update public.orders
-  set subtotal = order_subtotal,
-      tax = order_tax,
-      additional_fee = order_additional_fee,
-      cash_received = cash_received_amount,
-      change_due = change_due_amount,
-      total = order_subtotal + order_tax + order_additional_fee
-  where id = order_row_id;
-
-  return jsonb_build_object(
-    'order_id', order_row_id,
-    'customer_name', trim(p_customer_name),
-    'order_type', p_order_type,
-    'payment_method_title', payment_method_title,
-    'created_at', now(),
-    'cash_received', cash_received_amount,
-    'change_due', change_due_amount,
-    'subtotal', order_subtotal,
-    'tax', order_tax,
-    'additional_fee', order_additional_fee,
-    'total', order_subtotal + order_tax + order_additional_fee,
-    'display_order_number', v_display_order_number,
-    'recipe_mismatch_count', v_recipe_mismatch_count
-  );
-end;
-$$;
-
-alter function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) owner to postgres;
-revoke all on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) from public, anon;
-grant execute on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) to authenticated;
+  alter function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) owner to postgres;
+  revoke all on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) from public, anon;
+  grant execute on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) to authenticated;
 
 create or replace function public.refund_kasir_order_items(
   p_order_id bigint,
@@ -4217,8 +5049,8 @@ begin
             current_recipe_out := 0;
           end if;
 
-          if current_out < refund_consumption_amount
-            or current_recipe_out < refund_consumption_amount
+          if round(current_out, 6) < refund_consumption_amount
+            or round(current_recipe_out, 6) < refund_consumption_amount
             or public.normalize_kasir_recipe_unit(
               movement_item ->> 'recipe_out_unit'
             ) <> public.normalize_kasir_recipe_unit(consumption.unit) then
@@ -4226,13 +5058,21 @@ begin
               consumption.inventory_name;
           end if;
 
+          refund_consumption_amount := least(
+            refund_consumption_amount,
+            current_out,
+            current_recipe_out
+          );
           movement_item := jsonb_set(
             movement_item,
             '{out}',
-            to_jsonb(current_out - refund_consumption_amount),
+            to_jsonb(greatest(current_out - refund_consumption_amount, 0)),
             true
           );
-          current_recipe_out := current_recipe_out - refund_consumption_amount;
+          current_recipe_out := greatest(
+            current_recipe_out - refund_consumption_amount,
+            0
+          );
           if current_recipe_out = 0 then
             movement_item := movement_item - 'kasir_recipe_out' - 'recipe_out_unit';
           else
@@ -4470,6 +5310,7 @@ declare
   movement_item jsonb;
   current_out numeric;
   current_recipe_out numeric;
+  reversal_amount numeric;
   item_index integer;
   item_found boolean;
 begin
@@ -4536,34 +5377,34 @@ begin
              max(remaining.max_unit) as max_unit
       from (
         select
-          consumption.area,
-          consumption.inventory_item_id,
-          consumption.inventory_name,
+          recipe_usage.area,
+          recipe_usage.inventory_item_id,
+          recipe_usage.inventory_name,
           greatest(
-            sum(consumption.quantity)
+            sum(recipe_usage.quantity)
               - round(
-                  sum(consumption.quantity)
+                  sum(recipe_usage.quantity)
                     * least(refunds.refunded_quantity, order_item.quantity::numeric)
                     / order_item.quantity,
                   6
                 ),
             0
           ) as remaining_quantity,
-          min(consumption.unit) as unit,
-          max(consumption.unit) as max_unit
-        from public.kasir_order_recipe_consumptions as consumption
-        join public.order_items as order_item on order_item.id = consumption.order_item_id
+          min(recipe_usage.unit) as unit,
+          max(recipe_usage.unit) as max_unit
+        from public.kasir_order_recipe_consumptions as recipe_usage
+        join public.order_items as order_item on order_item.id = recipe_usage.order_item_id
         left join lateral (
           select coalesce(sum(refund_row.quantity), 0)::numeric as refunded_quantity
           from public.order_item_refunds as refund_row
           where refund_row.order_item_id = order_item.id
         ) as refunds on true
-        where consumption.order_id = any(legacy_order_ids)
+        where recipe_usage.order_id = any(legacy_order_ids)
         group by
-          consumption.area,
-          consumption.inventory_item_id,
-          consumption.inventory_name,
-          consumption.order_item_id,
+          recipe_usage.area,
+          recipe_usage.inventory_item_id,
+          recipe_usage.inventory_name,
+          recipe_usage.order_item_id,
           order_item.quantity,
           refunds.refunded_quantity
       ) as remaining
@@ -4660,34 +5501,34 @@ begin
            max(remaining.max_unit) as max_unit
     from (
       select
-        consumption.area,
-        consumption.inventory_item_id,
-        consumption.inventory_name,
+        recipe_usage.area,
+        recipe_usage.inventory_item_id,
+        recipe_usage.inventory_name,
         greatest(
-          sum(consumption.quantity)
+          sum(recipe_usage.quantity)
             - round(
-                sum(consumption.quantity)
+                sum(recipe_usage.quantity)
                   * least(refunds.refunded_quantity, order_item.quantity::numeric)
                   / order_item.quantity,
                 6
               ),
           0
         ) as remaining_quantity,
-        min(consumption.unit) as unit,
-        max(consumption.unit) as max_unit
-      from public.kasir_order_recipe_consumptions as consumption
-      join public.order_items as order_item on order_item.id = consumption.order_item_id
+        min(recipe_usage.unit) as unit,
+        max(recipe_usage.unit) as max_unit
+      from public.kasir_order_recipe_consumptions as recipe_usage
+      join public.order_items as order_item on order_item.id = recipe_usage.order_item_id
       left join lateral (
         select coalesce(sum(refund_row.quantity), 0)::numeric as refunded_quantity
         from public.order_item_refunds as refund_row
         where refund_row.order_item_id = order_item.id
       ) as refunds on true
-      where consumption.order_id = p_order_id
+      where recipe_usage.order_id = p_order_id
       group by
-        consumption.area,
-        consumption.inventory_item_id,
-        consumption.inventory_name,
-        consumption.order_item_id,
+        recipe_usage.area,
+        recipe_usage.inventory_item_id,
+        recipe_usage.inventory_name,
+        recipe_usage.order_item_id,
         order_item.quantity,
         refunds.refunded_quantity
     ) as remaining
@@ -4728,8 +5569,8 @@ begin
           current_recipe_out := 0;
         end if;
 
-        if current_recipe_out < consumption.quantity
-          or current_out < consumption.quantity
+        if round(current_recipe_out, 6) < consumption.quantity
+          or round(current_out, 6) < consumption.quantity
           or public.normalize_kasir_recipe_unit(
             movement_item ->> 'recipe_out_unit'
           ) <> public.normalize_kasir_recipe_unit(consumption.unit) then
@@ -4737,13 +5578,14 @@ begin
             consumption.inventory_name;
         end if;
 
+        reversal_amount := least(consumption.quantity, current_out, current_recipe_out);
         movement_item := jsonb_set(
           movement_item,
           '{out}',
-          to_jsonb(current_out - consumption.quantity),
+          to_jsonb(greatest(current_out - reversal_amount, 0)),
           true
         );
-        current_recipe_out := current_recipe_out - consumption.quantity;
+        current_recipe_out := greatest(current_recipe_out - reversal_amount, 0);
         if current_recipe_out = 0 then
           movement_item := movement_item - 'kasir_recipe_out' - 'recipe_out_unit';
         else

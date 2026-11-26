@@ -48,7 +48,13 @@ const MAX_KASIR_PRICE = 9999999999.99;
 const MAX_KASIR_MENU_STOCK = 2147483647;
 const MAX_KASIR_MENU_IMAGE_SIZE = 5 * 1024 * 1024;
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
-const RECIPE_AREA_LABELS = { waiter: "Waiter", barista: "Barista", kitchen: "Kitchen" };
+const RECIPE_AREA_LABELS = {
+  waiter: "Waiter",
+  barista: "Barista",
+  kitchen: "Kitchen",
+  racikan: "Racikan",
+  choice: "Pilihan bahan"
+};
 const RECIPE_ALIASES = {
   "air mineral": "AIR MINERAL",
   avocado: "ALPUKAT",
@@ -904,6 +910,32 @@ function canManageRecipeModifiers(recipe) {
 }
 
 function modifierTargetItems(recipe, area) {
+  if (area === "racikan") {
+    const componentIngredients = (recipe?.ingredients || [])
+      .filter(ingredient => ingredient?.type === "component");
+    return componentIngredients
+      .filter(ingredient =>
+        componentIngredients.filter(item => item.recipe_id === ingredient.recipe_id).length === 1
+      )
+      .map(ingredient => prepRecipes.value.find(item => item.id === ingredient.recipe_id))
+      .filter(Boolean)
+      .map(component => ({
+        id: component.id,
+        name: component.name,
+        unit: component.yield_unit,
+        component_recipe_id: component.id
+      }));
+  }
+  if (area === "choice") {
+    return (recipe?.ingredients || [])
+      .filter(ingredient => ingredient?.type === "choice")
+      .map(choice => ({
+        id: choice.id,
+        name: choice.name,
+        unit: "ml",
+        choice_id: choice.id
+      }));
+  }
   const ingredientNames = new Set((recipe?.ingredients || [])
     .filter(Array.isArray)
     .filter(ingredient => (ingredient[3] || recipe.recipe_area) === area)
@@ -911,6 +943,15 @@ function modifierTargetItems(recipe, area) {
   return (catalogs.value[area] || []).filter(item =>
     ingredientNames.has(item.name.toLocaleLowerCase("id-ID"))
   );
+}
+
+function recipeModifierAreas(recipe) {
+  const areas = RECIPE_INVENTORY_AREAS.filter(area =>
+    modifierTargetItems(recipe, area).length
+  );
+  if (modifierTargetItems(recipe, "racikan").length) areas.push("racikan");
+  if (modifierTargetItems(recipe, "choice").length) areas.push("choice");
+  return areas;
 }
 
 function openRecipeModifierEditor(recipe) {
@@ -926,27 +967,42 @@ function openRecipeModifierEditor(recipe) {
 
 function addRecipeModifier() {
   const recipe = modifierEditorRecipe.value;
-  const availableAreas = RECIPE_INVENTORY_AREAS.filter(area =>
-    modifierTargetItems(recipe, area).length
-  );
+  const availableAreas = recipeModifierAreas(recipe);
   const area = availableAreas[0] || recipe?.recipe_area || "barista";
+  const firstTarget = modifierTargetItems(recipe, area)[0];
   recipeModifierDraft.value.push({
     id: crypto.randomUUID(),
     name: "",
     area,
     ingredient_name: "",
     amount: "",
-    unit: "g"
+    component_recipe_id: "",
+    choice_id: "",
+    scale_mode: area === "choice" ? "yield_only" : "proportional",
+    unit: firstTarget?.unit || "g"
   });
 }
 
 function changeRecipeModifierArea(modifier) {
   modifier.ingredient_name = "";
-  modifier.unit = "g";
+  modifier.component_recipe_id = "";
+  modifier.choice_id = "";
+  modifier.scale_mode = modifier.area === "choice" ? "yield_only" : "proportional";
+  modifier.unit = modifier.area === "choice"
+    ? "ml"
+    : modifier.area === "racikan"
+      ? modifierTargetItems(modifierEditorRecipe.value, modifier.area)[0]?.unit || "g"
+      : "g";
 }
 
 function selectRecipeModifierIngredient(modifier, inventoryItem) {
   modifier.ingredient_name = inventoryItem.name;
+  modifier.component_recipe_id = modifier.area === "racikan"
+    ? inventoryItem.component_recipe_id || inventoryItem.id
+    : "";
+  modifier.choice_id = modifier.area === "choice"
+    ? inventoryItem.choice_id || inventoryItem.id
+    : "";
   if (inventoryItem.unit) modifier.unit = inventoryItem.unit;
 }
 
@@ -975,22 +1031,53 @@ async function saveRecipeModifiers() {
     );
     const labels = new Set();
     for (const modifier of modifiers) {
-      const targetIngredients = recipe.ingredients.filter(ingredient =>
-        Array.isArray(ingredient) &&
-        (ingredient[3] || recipe.recipe_area) === modifier.area &&
-        String(ingredient[0]).toLocaleLowerCase("id-ID") ===
-          modifier.ingredient_name.toLocaleLowerCase("id-ID")
-      );
-      if (targetIngredients.length !== 1) {
-        throw new Error(
-          `Modifier "${modifier.name}" harus terhubung ke tepat satu bahan langsung di resep.`
+      let recipeUnit;
+      let targetKey;
+      if (modifier.area === "racikan") {
+        const targetComponents = recipe.ingredients.filter(ingredient =>
+          ingredient?.type === "component" &&
+          ingredient.recipe_id === modifier.component_recipe_id
         );
+        const component = prepRecipes.value.find(item =>
+          item.id === modifier.component_recipe_id &&
+          item.recipe_area === recipe.recipe_area
+        );
+        if (targetComponents.length !== 1 || !component ||
+            recipeKey(component.name) !== recipeKey(modifier.ingredient_name)) {
+          throw new Error(`Modifier "${modifier.name}" harus terhubung ke tepat satu racikan langsung.`);
+        }
+        recipeUnit = component.yield_unit;
+        targetKey = `racikan|${component.id}`;
+      } else if (modifier.area === "choice") {
+        const targetChoices = recipe.ingredients.filter(ingredient =>
+          ingredient?.type === "choice" &&
+          ingredient.id === modifier.choice_id &&
+          recipeKey(ingredient.name) === recipeKey(modifier.ingredient_name)
+        );
+        if (targetChoices.length !== 1) {
+          throw new Error(`Modifier "${modifier.name}" harus terhubung ke tepat satu pilihan bahan.`);
+        }
+        recipeUnit = "ml";
+        targetKey = `choice|${modifier.choice_id}`;
+      } else {
+        const targetIngredients = recipe.ingredients.filter(ingredient =>
+          Array.isArray(ingredient) &&
+          (ingredient[3] || recipe.recipe_area) === modifier.area &&
+          String(ingredient[0]).toLocaleLowerCase("id-ID") ===
+            modifier.ingredient_name.toLocaleLowerCase("id-ID")
+        );
+        if (targetIngredients.length !== 1) {
+          throw new Error(
+            `Modifier "${modifier.name}" harus terhubung ke tepat satu bahan langsung di resep.`
+          );
+        }
+        recipeUnit = targetIngredients[0][2];
+        targetKey = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
       }
-      const [, , recipeUnit] = targetIngredients[0];
       if (convertQuantity(1, modifier.unit, recipeUnit) === null) {
         throw new Error(`Satuan modifier "${modifier.name}" tidak cocok dengan resep.`);
       }
-      const labelKey = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}|${recipeKey(modifier.name)}`;
+      const labelKey = `${targetKey}|${recipeKey(modifier.name)}`;
       if (labels.has(labelKey)) {
         throw new Error(`Nama opsi "${modifier.name}" duplikat untuk bahan ${modifier.ingredient_name}.`);
       }
@@ -1031,6 +1118,13 @@ function removeRecipeIngredient(index) {
 }
 
 function recipeUnitOptions(ingredient) {
+  if (ingredient.area === "choice") return ["ml"];
+  if (ingredient.area === "racikan") {
+    const component = prepRecipes.value.find(recipe =>
+      recipe.id === ingredient.component_recipe_id
+    );
+    return [component?.yield_unit || ingredient.unit].filter(Boolean);
+  }
   const inventoryItem = catalogs.value[ingredient.area]
     ?.find(item => item.name === ingredient.name);
   return [...new Set([
@@ -2768,8 +2862,8 @@ onBeforeUnmount(() => {
             <div>
               <h2 id="recipe-modifier-title">Opsi Kasir · {{ modifierEditorRecipe.name }}</h2>
               <p class="muted">
-                Pilih bahan langsung dari resep, beri nama opsi, lalu isi takaran akhir per menu.
-                Opsi yang dipilih akan mengganti takaran normal bahan tersebut.
+                Pilih bahan inventory, grup pilihan bahan, atau racikan langsung dari resep, lalu beri nama opsi.
+                Opsi grup pilihan bahan dapat mengubah hasil tanpa mengubah bahan dan takaran yang dipilih Kasir.
               </p>
             </div>
             <button
@@ -2780,8 +2874,8 @@ onBeforeUnmount(() => {
             >Tutup</button>
           </header>
           <form @submit.prevent="saveRecipeModifiers">
-            <p v-if="!modifierTargetItems(modifierEditorRecipe, modifierEditorRecipe.recipe_area).length" class="notice warn">
-              Resep ini belum memiliki bahan inventory langsung untuk disesuaikan.
+            <p v-if="!recipeModifierAreas(modifierEditorRecipe).length" class="notice warn">
+              Resep ini belum memiliki bahan, grup pilihan, atau racikan untuk disesuaikan.
             </p>
             <div class="recipe-ingredient-list">
               <div
@@ -2790,30 +2884,30 @@ onBeforeUnmount(() => {
                 class="recipe-ingredient-row"
               >
                 <label>
-                  <span>Bahan inventory</span>
+                  <span>Jenis target</span>
                   <select
                     v-model="modifier.area"
-                    :aria-label="`Area bahan modifier ${index + 1}`"
+                    :aria-label="`Jenis target modifier ${index + 1}`"
                     :disabled="applying"
                     required
                     @change="changeRecipeModifierArea(modifier)"
                   >
                     <option
-                      v-for="area in RECIPE_INVENTORY_AREAS.filter(item => modifierTargetItems(modifierEditorRecipe, item).length)"
+                      v-for="area in recipeModifierAreas(modifierEditorRecipe)"
                       :key="area"
                       :value="area"
                     >
-                      {{ RECIPE_AREA_LABELS[area] }}
+                      {{ RECIPE_AREA_LABELS[area] || area }}
                     </option>
                   </select>
                 </label>
                 <label>
-                  <span>Barang yang takarannya diubah</span>
+                  <span>{{ modifier.area === 'choice' ? 'Grup pilihan bahan' : 'Bahan atau racikan yang takarannya diubah' }}</span>
                   <InventoryItemPicker
                     v-model="modifier.ingredient_name"
                     :items="modifierTargetItems(modifierEditorRecipe, modifier.area)"
                     :aria-label="`Barang modifier ${index + 1}`"
-                    placeholder="Pilih barang dari resep"
+                    placeholder="Pilih target dari resep"
                     :disabled="applying"
                     @select="selectRecipeModifierIngredient(modifier, $event)"
                   />
@@ -2824,13 +2918,13 @@ onBeforeUnmount(() => {
                     v-model="modifier.name"
                     :aria-label="`Nama opsi modifier ${index + 1}`"
                     maxlength="80"
-                    placeholder="Contoh: Less Sweet"
+                    :placeholder="modifier.area === 'choice' ? 'Contoh: Long Shot' : 'Contoh: Less Sweet'"
                     :disabled="applying"
                     required
                   />
                 </label>
                 <label>
-                  <span>Takaran akhir per menu</span>
+                  <span>{{ modifier.area === 'choice' ? 'Hasil Long Shot per menu' : 'Takaran akhir per menu' }}</span>
                   <input
                     v-model="modifier.amount"
                     :aria-label="`Takaran modifier ${index + 1}`"
@@ -2854,6 +2948,30 @@ onBeforeUnmount(() => {
                     </option>
                   </select>
                 </label>
+                <label v-if="modifier.area === 'racikan'" class="recipe-modifier-mode">
+                  <span>Cara hitung racikan</span>
+                  <select
+                    v-model="modifier.scale_mode"
+                    :aria-label="`Cara hitung racikan modifier ${index + 1}`"
+                    :disabled="applying"
+                    required
+                  >
+                    <option value="proportional">Takaran dan bahan ikut berubah</option>
+                    <option value="yield_only">Hasil berubah, dosis bahan tetap</option>
+                  </select>
+                </label>
+                <p
+                  v-if="modifier.area === 'racikan' && modifier.scale_mode === 'yield_only'"
+                  class="recipe-modifier-mode-help"
+                >
+                  Pemakaian bahan mengikuti racikan normal per minuman; jumlah bahan tetap dikalikan dengan jumlah menu yang dipesan.
+                </p>
+                <p
+                  v-if="modifier.area === 'choice'"
+                  class="recipe-modifier-mode-help"
+                >
+                  Kasir memilih bahan pada grup ini secara terpisah. Stok mengikuti bahan dan takaran yang dipilih; opsi Long Shot hanya mengubah hasil espresso.
+                </p>
                 <button
                   class="remove-ingredient-button"
                   type="button"
@@ -2867,7 +2985,7 @@ onBeforeUnmount(() => {
               <button
                 class="secondary-button"
                 type="button"
-                :disabled="applying || !modifierTargetItems(modifierEditorRecipe, modifierEditorRecipe.recipe_area).length"
+                :disabled="applying || !recipeModifierAreas(modifierEditorRecipe).length"
                 @click="addRecipeModifier"
               >Tambah opsi (Less Sweet / Less Ice / Strong)</button>
             </div>
@@ -3041,6 +3159,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-ingredient-list { display: grid; gap: 10px; }
 .recipe-ingredient-row { display: grid; grid-template-columns: minmax(110px, .4fr) minmax(200px, 1fr) minmax(130px, .55fr) minmax(100px, .4fr) auto; align-items: end; gap: 10px; padding: 12px; border: 1px solid #e2e8f0; border-radius: 9px; }
 .recipe-ingredient-row label { min-width: 0; }
+.recipe-modifier-mode, .recipe-modifier-mode-help { grid-column: 1 / -1; }
+.recipe-modifier-mode-help { margin: 0; color: #64748b; font-size: .88rem; }
 .recipe-choice-options { grid-column: 1 / -1; display: grid; gap: 10px; }
 .recipe-choice-option { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; }
 .recipe-component-unit, .recipe-type-label { color: #64748b; font-size: .82rem; }

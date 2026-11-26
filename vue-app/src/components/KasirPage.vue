@@ -15,7 +15,11 @@ import {
   getNextShiftOrderNumber,
   recordShiftOrderNumber as recordShiftOrderNumberInShift
 } from "../domain/shiftOrderNumber.js";
-import { filterCompletedShiftSessions } from "../domain/shiftHistory.js";
+import {
+  filterCompletedShiftSessions,
+  filterOrdersForShift,
+  getShiftEndReportForRemoteUpdate
+} from "../domain/shiftHistory.js";
 import {
   bestSellerProductKey,
   buildBestSellerQuantities,
@@ -43,6 +47,7 @@ import {
   getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime,
+  rasterizeReceiptImage,
   rasterizeReceiptLogo
 } from "../domain/thermalReceipt.js";
 import {
@@ -55,6 +60,7 @@ import {
 import { watchForToast } from "../domain/toast.js";
 import logoUrl from "../../../Kopinis Hub trans.webp";
 import receiptLogoUrl from "../../../logo nota.webp";
+import qrScanImage from "../../../qrscan.jpeg";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 import RefundReceiptPreview from "./RefundReceiptPreview.vue";
@@ -182,7 +188,7 @@ const enabledRefundPrinterConfig = computed(() =>
     .find(config => config.refundPrintEnabled) || null
 );
 const refundReceiptPreviewPaperWidth = computed(() =>
-  printerSettingsOpen.value && printerConfigDraft.value.refundPrintEnabled
+  printerSettingsOpen.value
     ? printerConfigDraft.value.refundPrintPaperWidth
     : enabledRefundPrinterConfig.value?.refundPrintPaperWidth || 58
 );
@@ -219,15 +225,24 @@ const refundReceiptPreviewOrder = {
   customer_name: "Contoh Pelanggan",
   order_type: "Dine In",
   created_at: refundReceiptPreviewDate,
+  subtotal: 38000,
+  tax: 3800,
+  additional_fee: 1900,
+  order_charges: [
+    { charge_type: "tax", charge_title: "PPN", percentage: 10, amount: 3800 },
+    { charge_type: "additional_fee", charge_title: "Tax Service", percentage: 5, amount: 1900 }
+  ],
   order_items: [
     {
       id: "refund-preview-1",
       product_name: "Kopi Susu Gula Aren",
+      price: 18000,
+      subtotal: 18000,
       order_item_refunds: [
         {
           id: "refund-preview-1a",
           quantity: 1,
-          amount: 18000,
+          amount: 20700,
           reason: "Pesanan tidak sesuai",
           created_at: refundReceiptPreviewDate
         }
@@ -236,11 +251,13 @@ const refundReceiptPreviewOrder = {
     {
       id: "refund-preview-2",
       product_name: "Americano",
+      price: 20000,
+      subtotal: 20000,
       order_item_refunds: [
         {
           id: "refund-preview-2a",
           quantity: 1,
-          amount: 20000,
+          amount: 23000,
           reason: "Pesanan tidak sesuai",
           created_at: refundReceiptPreviewDate
         }
@@ -457,16 +474,9 @@ const paymentPreview = computed(() => completedOrder.value || {
 const selectedShift = computed(() =>
   shiftSessions.value.find(item => item.id === selectedShiftId.value) || null
 );
-const selectedShiftOrders = computed(() => {
-  if (!selectedShift.value) return [];
-  const end = selectedShift.value.endedAt || new Date().toISOString();
-  const employeeId = selectedShift.value.employeeId || props.employeeId;
-  return orders.value.filter(order =>
-    order.created_at >= selectedShift.value.startedAt &&
-    order.created_at <= end &&
-    (!employeeId || String(order.created_by) === String(employeeId))
-  );
-});
+const selectedShiftOrders = computed(() =>
+  filterOrdersForShift(orders.value, selectedShift.value, props.employeeId)
+);
 const selectedShiftSales = computed(() => summarizeShiftSales(selectedShiftOrders.value));
 const filteredOrders = computed(() => {
   if (activeView.value === "history") {
@@ -493,7 +503,11 @@ const endShiftSummary = computed(() =>
 const recipeModifierGroups = computed(() => {
   const groups = new Map();
   for (const modifier of editingCartProduct.value?.recipe_modifiers || []) {
-    const key = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
+    const key = modifier.area === "racikan"
+      ? `racikan|${modifier.component_recipe_id}`
+      : modifier.area === "choice"
+        ? `choice|${modifier.choice_id}`
+        : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
     if (!groups.has(key)) {
       groups.set(key, {
         key,
@@ -759,6 +773,11 @@ function applyRemoteCashierShift(remoteShift, previousShift = currentShift.value
   const isClosed = Boolean(remoteShift.ended_at);
   const matchingLocalShift = shiftSessions.value.find(shift => shift.id === remoteShift.id);
   const localShift = matchingLocalShift || previousShift;
+  const endShiftReport = getShiftEndReportForRemoteUpdate(
+    remoteShift.id,
+    matchingLocalShift,
+    previousShift
+  );
   const mappedShift = {
     id: remoteShift.id,
     employeeName: String(remoteShift.employee_name || "Kasir"),
@@ -774,7 +793,7 @@ function applyRemoteCashierShift(remoteShift, previousShift = currentShift.value
       : 0,
     orderNumbers: localShift?.orderNumbers || {},
     status: isClosed ? "closed" : "open",
-    ...(localShift?.endShiftReport ? { endShiftReport: localShift.endShiftReport } : {})
+    ...(endShiftReport ? { endShiftReport } : {})
   };
   const nextShifts = [
     mappedShift,
@@ -1406,7 +1425,8 @@ async function printToBluetooth(type, order) {
         : formatCustomerReceiptEscPos(
           order,
           await rasterizeReceiptLogo(receiptLogoUrl, Math.round(widthDots * 184 / 384), widthDots),
-          config.paperWidth
+          config.paperWidth,
+          await rasterizeReceiptImage(qrScanImage, 220, widthDots)
         );
       await printBluetoothBytes(
         address,
@@ -2063,7 +2083,11 @@ function cartItemNotes(item) {
     `${choice.choiceName}: ${choice.optionName}`
   );
   const recipeModifierNotes = (item.recipeModifiers || []).map(modifier =>
-    `${modifier.name} (${modifier.ingredientName})`
+    modifier.scaleMode === "yield_only"
+      ? modifier.choiceId
+        ? `${modifier.name} (${modifier.ingredientName}: ${modifier.amount} ${modifier.unit}, stok mengikuti bahan pilihan)`
+        : `${modifier.name} (${modifier.ingredientName}: ${modifier.amount} ${modifier.unit}, dosis bahan tetap)`
+      : `${modifier.name} (${modifier.ingredientName})`
   );
   return [
     ...recipeChoiceNotes,
@@ -2084,7 +2108,11 @@ function openCartItemCustomization(item) {
   );
   draftRecipeModifierSelections.value = Object.fromEntries(
     (item.recipeModifiers || []).map(modifier => [
-      `${modifier.area}|${modifier.ingredientName.toLocaleLowerCase("id-ID")}`,
+      modifier.area === "racikan"
+        ? `racikan|${modifier.componentRecipeId}`
+        : modifier.area === "choice"
+          ? `choice|${modifier.choiceId}`
+          : `${modifier.area}|${modifier.ingredientName.toLocaleLowerCase("id-ID")}`,
       modifier.id
     ])
   );
@@ -2124,7 +2152,11 @@ function saveCartItemCustomization() {
   const selectedModifiers = Object.entries(draftRecipeModifierSelections.value)
     .map(([targetKey, modifierId]) =>
       (editingCartProduct.value?.recipe_modifiers || []).find(modifier =>
-        `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}` === targetKey &&
+        (modifier.area === "racikan"
+          ? `racikan|${modifier.component_recipe_id}`
+          : modifier.area === "choice"
+            ? `choice|${modifier.choice_id}`
+            : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`) === targetKey &&
         modifier.id === modifierId
       )
     )
@@ -2133,7 +2165,12 @@ function saveCartItemCustomization() {
       id: modifier.id,
       name: modifier.name,
       area: modifier.area,
-      ingredientName: modifier.ingredient_name
+      ingredientName: modifier.ingredient_name,
+      componentRecipeId: modifier.component_recipe_id || "",
+      choiceId: modifier.choice_id || "",
+      amount: modifier.amount,
+      unit: modifier.unit,
+      scaleMode: modifier.scale_mode || "proportional"
     }));
   const modifiersToSave = editingCartProduct.value
     ? selectedModifiers
@@ -2868,6 +2905,10 @@ function updateOnlineStatus() {
   isOnline.value = navigator.onLine;
 }
 
+function toggleShiftSelection(shiftId) {
+  selectedShiftId.value = selectedShiftId.value === shiftId ? "" : shiftId;
+}
+
 watch(historyDate, () => {
   if (activeView.value === "history") void loadOrders();
 });
@@ -3316,36 +3357,135 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </label>
           </div>
           <div class="kasir-shift-list">
-            <div v-for="shift in visibleShiftHistory" :key="shift.id" class="kasir-shift-option">
-              <label class="kasir-shift-option-select">
-                <input v-model="selectedShiftId" type="radio" :value="shift.id" />
-                <span>
-                  <strong>{{ shift.employeeName || "Kasir" }} · {{ formatTimestamp(shift.startedAt) }}</strong>
-                  <small>Selesai {{ formatTimestamp(shift.endedAt) }} · Kas awal {{ formatRupiah(shift.openingCash) }}</small>
-                </span>
-              </label>
-              <button
-                v-if="shift.endShiftReport"
-                class="kasir-shift-reprint"
-                type="button"
-                :aria-label="`Cetak ulang rekap End Shift ${shift.employeeName || 'Kasir'} ${formatTimestamp(shift.endedAt)}`"
-                :disabled="Boolean(printerActionPending)"
-                @click="printShiftReceipt(shift)"
+            <div
+              v-for="shift in visibleShiftHistory"
+              :key="shift.id"
+              class="kasir-shift-option"
+              :class="{ selected: selectedShiftId === shift.id }"
+            >
+              <div class="kasir-shift-option-row" @click="toggleShiftSelection(shift.id)">
+                <label class="kasir-shift-option-select" @click.stop.prevent="toggleShiftSelection(shift.id)">
+                  <input :checked="selectedShiftId === shift.id" type="radio" />
+                  <span>
+                    <strong>{{ shift.employeeName || "Kasir" }} · {{ formatTimestamp(shift.startedAt) }}</strong>
+                    <small>Selesai {{ formatTimestamp(shift.endedAt) }} · Kas awal {{ formatRupiah(shift.openingCash) }}</small>
+                  </span>
+                </label>
+                <button
+                  v-if="shift.endShiftReport"
+                  class="kasir-shift-reprint"
+                  type="button"
+                  :aria-label="`Cetak ulang rekap End Shift ${shift.employeeName || 'Kasir'} ${formatTimestamp(shift.endedAt)}`"
+                  :disabled="Boolean(printerActionPending)"
+                  @click.stop="printShiftReceipt(shift)"
+                >
+                  {{ printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap End Shift" }}
+                </button>
+              </div>
+              <div
+                v-if="selectedShiftId === shift.id && selectedShift"
+                class="kasir-shift-option-details"
               >
-                {{ printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap End Shift" }}
-              </button>
+                <div class="kasir-shift-cash">
+                  <span>Status: <strong>{{ selectedShift.status === "open" ? "Berjalan" : "Selesai" }}</strong></span>
+                  <span>Karyawan: <strong>{{ selectedShift.employeeName || "Kasir" }}</strong></span>
+                  <span>Kas awal: <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
+                  <span v-if="selectedShift.closingCash !== null">Kas akhir: <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
+                  <span>Waktu: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : "Sekarang" }}</strong></span>
+                </div>
+                <div v-if="!loadingOrders" class="kasir-shift-stats" aria-label="Jumlah penjualan pada shift">
+                  <div>
+                    <span>Jumlah pesanan</span>
+                    <strong>{{ selectedShiftSales.orderCount }}</strong>
+                  </div>
+                  <div>
+                    <span>Total semua item terjual</span>
+                    <strong>{{ selectedShiftSales.itemCount }}</strong>
+                  </div>
+                  <div>
+                    <span>Nominal penjualan kotor</span>
+                    <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
+                  </div>
+                  <div>
+                    <span>Nominal penjualan bersih</span>
+                    <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
+                  </div>
+                </div>
+                <p v-if="!loadingOrders" class="kasir-shift-stats-note">
+                  Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.
+                </p>
+                <div v-if="selectedShift.endShiftReport" class="kasir-saved-shift-report">
+                  <section>
+                    <h3>Rekap pembayaran</h3>
+                    <div v-for="payment in selectedShift.endShiftReport.paymentTotals" :key="payment.title" class="kasir-summary-row">
+                      <span>{{ payment.title }} <small v-if="payment.refundAmount">Refund {{ formatRupiah(payment.refundAmount) }}</small></span>
+                      <strong>{{ formatRupiah(payment.amount) }}</strong>
+                    </div>
+                    <div v-if="selectedShift.endShiftReport.refundTotal" class="kasir-summary-row">
+                      <span>Total refund tercatat</span><strong>{{ formatRupiah(selectedShift.endShiftReport.refundTotal) }}</strong>
+                    </div>
+                    <div class="kasir-summary-row total">
+                      <strong>Kas akhir seharusnya</strong>
+                      <strong>{{ formatRupiah(selectedShift.endShiftReport.expectedClosingCash) }}</strong>
+                    </div>
+                    <p>Selisih kas: {{ selectedShift.endShiftReport.cashVariance > 0 ? "+" : "" }}{{ formatRupiah(selectedShift.endShiftReport.cashVariance) }}</p>
+                  </section>
+                  <section>
+                    <h3>Data penjualan per item</h3>
+                    <ul>
+                      <li v-for="item in selectedShift.endShiftReport.itemSales" :key="item.name">
+                        {{ item.name }}: {{ item.quantity }}
+                        <small v-if="item.refundedQuantity">· refund {{ item.refundedQuantity }}, bersih {{ item.netQuantity }}</small>
+                      </li>
+                      <li v-if="!selectedShift.endShiftReport.itemSales.length">Tidak ada item terjual.</li>
+                    </ul>
+                  </section>
+                </div>
+                <section class="kasir-shift-orders">
+                  <h3>Riwayat transaksi shift</h3>
+                  <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
+                  <div v-else class="kasir-table-wrap">
+                    <table class="kasir-table">
+                      <thead><tr><th>No. Pesanan</th><th>Pelanggan</th><th>Jenis</th><th>Total</th><th>Refund</th><th>Waktu</th><th>Aksi</th></tr></thead>
+                      <tbody>
+                        <tr v-for="order in filteredOrders" :key="order.id">
+                          <td>#{{ getOrderDisplayNumber(order) }}</td>
+                          <td>{{ order.customer_name || "—" }}</td>
+                          <td>{{ order.order_type }}</td>
+                          <td>{{ formatRupiah(order.total) }}</td>
+                          <td>{{ refundedAmount(order) ? formatRupiah(refundedAmount(order)) : "—" }}</td>
+                          <td>{{ formatTimestamp(order.created_at) }}</td>
+                          <td>
+                            <button
+                              class="kasir-order-detail"
+                              type="button"
+                              @click="openOrderDetails(order)"
+                            >
+                              Detail Nota
+                            </button>
+                          </td>
+                        </tr>
+                        <tr v-if="!filteredOrders.length && !loadingOrders">
+                          <td colspan="7" class="kasir-empty">Belum ada transaksi pada pilihan ini.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </div>
             </div>
             <p v-if="!visibleShiftHistory.length" class="kasir-empty">Tidak ada shift selesai pada periode ini.</p>
           </div>
         </section>
-        <div v-if="selectedShift" class="kasir-shift-cash">
+        <template v-if="selectedShift?.status === 'open'">
+        <div class="kasir-shift-cash">
           <span>Status: <strong>{{ selectedShift.status === "open" ? "Berjalan" : "Selesai" }}</strong></span>
           <span>Karyawan: <strong>{{ selectedShift.employeeName || "Kasir" }}</strong></span>
           <span>Kas awal: <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
           <span v-if="selectedShift.closingCash !== null">Kas akhir: <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
           <span>Waktu: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : "Sekarang" }}</strong></span>
         </div>
-        <div v-if="selectedShift && !loadingOrders" class="kasir-shift-stats" aria-label="Jumlah penjualan pada shift">
+        <div v-if="!loadingOrders" class="kasir-shift-stats" aria-label="Jumlah penjualan pada shift">
           <div>
             <span>Jumlah pesanan</span>
             <strong>{{ selectedShiftSales.orderCount }}</strong>
@@ -3363,10 +3503,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
           </div>
         </div>
-        <p v-if="selectedShift && !loadingOrders" class="kasir-shift-stats-note">
+        <p v-if="!loadingOrders" class="kasir-shift-stats-note">
           Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.
         </p>
-        <div v-if="selectedShift && selectedShift.endShiftReport" class="kasir-saved-shift-report">
+        <div v-if="selectedShift.endShiftReport" class="kasir-saved-shift-report">
           <section>
             <h3>Rekap pembayaran</h3>
             <div v-for="payment in selectedShift.endShiftReport.paymentTotals" :key="payment.title" class="kasir-summary-row">
@@ -3393,7 +3533,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </ul>
           </section>
         </div>
+        </template>
       </div>
+      <template v-if="selectedShift?.status === 'open'">
       <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
       <div v-else class="kasir-table-wrap">
         <table class="kasir-table">
@@ -3422,6 +3564,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </tbody>
         </table>
       </div>
+      </template>
     </section>
 
     <section v-else-if="activeView === 'endShift'" class="kasir-orders kasir-end-shift">
@@ -3716,10 +3859,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       <div><span>Uang diterima</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
                       <div><span>Kembalian</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
                     </div>
-                    <footer class="kasir-printer-preview-footer">
+                    <footer class="kasir-printer-preview-footer kasir-customer-qr-preview-footer">
                       <span>Wifi Password: bugis510</span>
                       <span>Instagram: kopinisijogja</span>
-                      <strong>**SUCCESS**</strong>
+                      <img :src="qrScanImage" alt="QR code Saran & Kritik KoPinisi" />
+                      <strong>Saran &amp; Kritik</strong>
+                      <p>Pendapat anda sangat berarti bagi kami ^_^</p>
+                      <b>**SUCCESS**</b>
                     </footer>
                   </template>
                 </article>
@@ -3916,6 +4062,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     </select>
                   </label>
                 </div>
+              </div>
+              <div class="kasir-shift-preview-section">
                 <div class="kasir-shift-preview-heading">
                   <div>
                     <h4>Preview Nota Refund</h4>
@@ -3926,6 +4074,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   :order="refundReceiptPreviewOrder"
                   :max-width="refundReceiptPreviewMaxWidth"
                   :format-rupiah="formatRupiah"
+                  :show-item-charges="true"
                 />
               </div>
             </section>
@@ -4105,7 +4254,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               :key="group.key"
               class="kasir-customization-note"
             >
-              {{ group.ingredientName }} · {{ group.area }}
+              {{ group.ingredientName }} · {{ group.area === "choice" ? "Pilihan bahan" : group.area === "racikan" ? "Racikan" : group.area }}
               <select v-model="draftRecipeModifierSelections[group.key]">
                 <option value="">Normal</option>
                 <option
@@ -4113,7 +4262,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   :key="modifier.id"
                   :value="modifier.id"
                 >
-                  {{ modifier.name }} · {{ modifier.amount }} {{ modifier.unit }}
+                  {{ modifier.name }} · {{ modifier.amount }} {{ modifier.unit }}{{ modifier.scale_mode === "yield_only" ? (group.area === "choice" ? " · stok ikut " + group.ingredientName : " · dosis bahan tetap") : "" }}
                 </option>
               </select>
             </label>
@@ -4347,19 +4496,25 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-shift-history-heading h3 { flex: 1 1 100%; margin: 0; font-size: 15px; }
 .kasir-shift-history-heading label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
 .kasir-shift-history-heading select, .kasir-shift-history-heading input { min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
-.kasir-shift-list { display: flex; flex-wrap: wrap; gap: 8px; }
-.kasir-shift-option { display: flex; min-width: min(100%, 250px); flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--kasir-border); border-radius: 8px; }
-.kasir-shift-option-select { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.kasir-shift-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.kasir-shift-option { display: grid; width: 100%; min-width: 0; gap: 10px; padding: 10px; border: 1px solid var(--kasir-border); border-radius: 8px; }
+.kasir-shift-option.selected { border-color: var(--kasir-primary); background: #fbfdfc; }
+.kasir-shift-option-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.kasir-shift-option-select { display: flex; min-width: 0; flex: 1 1 320px; align-items: center; gap: 8px; cursor: pointer; }
+.kasir-shift-option-select input[type="radio"] { width: 18px; height: 18px; min-height: 0; flex: 0 0 18px; margin: 0; padding: 0; accent-color: var(--kasir-primary); }
 .kasir-shift-option-select span { display: grid; min-width: 0; gap: 4px; }
 .kasir-shift-option-select small { color: var(--kasir-muted); }
-.kasir-shift-reprint { min-height: 34px; padding: 6px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
+.kasir-shift-reprint { max-width: 100%; min-height: 34px; margin-left: auto; padding: 6px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
 .kasir-shift-reprint:disabled { cursor: not-allowed; opacity: .6; }
+.kasir-shift-option-details { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--kasir-border); }
 .kasir-shift-cash { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px; border-radius: 8px; background: var(--kasir-soft); font-size: 12px; }
 .kasir-shift-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
 .kasir-shift-stats > div { display: grid; gap: 6px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #f7faf8; }
 .kasir-shift-stats span { color: var(--kasir-muted); font-size: 12px; font-weight: 700; }
 .kasir-shift-stats strong { color: var(--kasir-primary-dark); font-size: 23px; }
 .kasir-shift-stats-note { margin: -7px 0 0; color: var(--kasir-muted); font-size: 11px; }
+.kasir-shift-orders { display: grid; min-width: 0; gap: 8px; }
+.kasir-shift-orders h3 { margin: 0; font-size: 15px; }
 .kasir-saved-shift-report { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 10px; }
 .kasir-saved-shift-report h3, .kasir-end-shift-card h3 { margin: 0 0 12px; font-size: 15px; }
 .kasir-saved-shift-report .kasir-summary-row { margin-bottom: 8px; }
@@ -4404,6 +4559,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-printer-connected article strong { overflow-wrap: anywhere; }
 .kasir-printer-connected article small { color: var(--kasir-muted); }
 .kasir-setting-card .kasir-printer-connected article button { width: 42px; min-width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 22px; }
+.kasir-customer-qr-preview-footer img { display: block; width: min(100%, 148px); aspect-ratio: 1; margin-bottom: -4px; object-fit: contain; }
+.kasir-printer-preview-footer.kasir-customer-qr-preview-footer > strong { margin-top: 0; color: #23332d; font-size: 13px; letter-spacing: normal; }
+.kasir-customer-qr-preview-footer > p { margin: 0; color: #64746d; line-height: 1.4; }
+.kasir-customer-qr-preview-footer > b { margin-top: 10px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; }
 .kasir-printer-tests { display: flex; flex-wrap: wrap; gap: 8px; }
 .kasir-printer-refresh { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .kasir-printer-refresh small { color: var(--kasir-muted); font-size: 11px; }

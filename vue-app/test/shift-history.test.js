@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterCompletedShiftSessions } from "../src/domain/shiftHistory.js";
+import {
+  filterCompletedShiftSessions,
+  filterOrdersForShift,
+  getShiftEndReportForRemoteUpdate
+} from "../src/domain/shiftHistory.js";
 
 const now = new Date(2025, 5, 23, 12);
 const shifts = [
@@ -32,4 +36,39 @@ test("custom date selects matching completed shifts and rejects invalid dates", 
     ["week"]
   );
   assert.deepEqual(filterCompletedShiftSessions(shifts, "date", "2025-02-31", now), []);
+});
+
+test("shift transactions compare instants across timezone offsets", () => {
+  const shift = {
+    startedAt: "2025-06-23T09:00:00+07:00",
+    endedAt: "2025-06-23T10:00:00+07:00",
+    employeeId: "USER-1"
+  };
+  const orders = [
+    { id: "inside", created_at: "2025-06-23T02:30:00Z", created_by: "user-1" },
+    { id: "outside", created_at: "2025-06-23T03:01:00Z", created_by: "user-1" },
+    { id: "other-employee", created_at: "2025-06-23T02:45:00Z", created_by: "user-2" }
+  ];
+
+  assert.deepEqual(filterOrdersForShift(orders, shift).map(order => order.id), ["inside"]);
+});
+
+test("remote shift updates preserve the matching previous End Shift report", () => {
+  const report = { paymentTotals: [{ title: "Tunai", amount: 10000 }] };
+  assert.equal(
+    getShiftEndReportForRemoteUpdate(
+      "closed-shift",
+      { id: "closed-shift", status: "open" },
+      { id: "closed-shift", endShiftReport: report }
+    ),
+    report
+  );
+  assert.equal(
+    getShiftEndReportForRemoteUpdate(
+      "closed-shift",
+      { id: "closed-shift", status: "open" },
+      { id: "different-shift", endShiftReport: report }
+    ),
+    null
+  );
 });

@@ -7,6 +7,7 @@ import {
   formatCustomerReceiptEscPos,
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
+  getRefundReceiptItems,
   getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime
@@ -128,7 +129,7 @@ test("customer receipt includes centered address and charge percentages", () => 
   assert.match(thermalReceipt, /PPN \(10%\)/);
 });
 
-test("customer ESC/POS receipt includes a raster logo and styled payment hierarchy", () => {
+test("customer ESC/POS receipt includes a raster logo, feedback QR, and styled payment hierarchy", () => {
   const receipt = formatCustomerReceiptEscPos({
     displayOrderNumber: 7,
     customerName: "Dina",
@@ -140,11 +141,14 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
     cashReceived: 30000,
     changeDue: 6000,
     items: [{ name: "Kopi Susu Gula Aren", quantity: 2, subtotal: 24000 }]
-  }, { widthBytes: 48, height: 40, data: new Uint8Array(48 * 40).fill(0x80) });
+  },
+  { widthBytes: 48, height: 40, data: new Uint8Array(48 * 40).fill(0x80) },
+  58,
+  { widthBytes: 48, height: 8, data: new Uint8Array(48 * 8).fill(0x80) });
   const text = printableText(receipt);
 
   assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0]));
-  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 5);
+  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 6);
   assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0, 48, 0, 8, 0]));
   assert.ok(containsBytes(receipt, [0x1b, 0x45, 1]));
   assert.match(text, /NOTA PEMBAYARAN/);
@@ -155,6 +159,9 @@ test("customer ESC/POS receipt includes a raster logo and styled payment hierarc
   assert.ok(text.indexOf("Metode") > text.indexOf("Total"));
   assert.match(text, /Uang diterima\s+Rp 30\.000/);
   assert.match(text, /Kembalian\s+Rp 6\.000/);
+  assert.ok(text.indexOf("Saran & Kritik") > text.indexOf("Instagram: kopinisijogja"));
+  assert.match(text, /Pendapat anda sangat berarti\s+bagi kami \^_\^/);
+  assert.match(text, /\*\*SUCCESS\*\*/);
   assert.doesNotMatch(text, /Terima kasih/);
 });
 
@@ -206,6 +213,88 @@ test("refund receipt prints only refunded items and omits customer payment detai
   assert.ok(containsBytes(receipt, [
     0x1b, 0x61, 1, 0x1b, 0x4d, 0, 0x1b, 0x45, 1, 0x1d, 0x21, 0x11
   ]));
+});
+
+test("refund preview allocates each refunded item's taxes from the order charges", () => {
+  const items = getRefundReceiptItems({
+    subtotal: 38000,
+    tax: 3800,
+    additional_fee: 1900,
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", percentage: 10, amount: 3800 },
+      { charge_type: "additional_fee", charge_title: "Tax Service", percentage: 5, amount: 1900 }
+    ],
+    order_items: [
+      {
+        id: 21,
+        product_name: "Kopi Susu",
+        price: 18000,
+        order_item_refunds: [{ quantity: 1, amount: 20700 }]
+      },
+      {
+        id: 22,
+        product_name: "Americano",
+        price: 20000,
+        order_item_refunds: [{ quantity: 1, amount: 23000 }]
+      }
+    ]
+  });
+
+  assert.deepEqual(items[0].refundCharges, [
+    { title: "PPN", percentage: 10, amount: 1800 },
+    { title: "Tax Service", percentage: 5, amount: 900 }
+  ]);
+  assert.equal(items[0].baseAmount, 18000);
+  assert.deepEqual(items[1].refundCharges, [
+    { title: "PPN", percentage: 10, amount: 2000 },
+    { title: "Tax Service", percentage: 5, amount: 1000 }
+  ]);
+  assert.equal(items[1].baseAmount, 20000);
+});
+
+test("refund ESC/POS receipt prints each refunded item's tax breakdown", () => {
+  const receipt = formatRefundReceiptEscPos({
+    displayOrderNumber: 123,
+    subtotal: 38000,
+    tax: 3800,
+    additional_fee: 1900,
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", percentage: 10, amount: 3800 },
+      { charge_type: "additional_fee", charge_title: "Tax Service", percentage: 5, amount: 1900 }
+    ],
+    order_items: [
+      {
+        id: 21,
+        product_name: "Kopi Susu",
+        price: 18000,
+        order_item_refunds: [{
+          quantity: 1,
+          amount: 20700,
+          created_at: "2026-11-22T04:45:00.000Z"
+        }]
+      },
+      {
+        id: 22,
+        product_name: "Americano",
+        price: 20000,
+        order_item_refunds: [{
+          quantity: 1,
+          amount: 23000,
+          created_at: "2026-11-22T04:45:00.000Z"
+        }]
+      }
+    ]
+  }, { widthBytes: 48, height: 40, data: new Uint8Array(48 * 40).fill(0x80) });
+  const text = printableText(receipt);
+
+  assert.ok(text.indexOf("PPN (10%)") > text.indexOf("Kopi Susu x 1"));
+  assert.match(text, /Kopi Susu x 1\s+Rp 18\.000/);
+  assert.match(text, /Americano x 1\s+Rp 20\.000/);
+  assert.doesNotMatch(text, /Kopi Susu x 1\s+Rp 20\.700/);
+  assert.match(text, /PPN \(10%\)\s+Rp 1\.800/);
+  assert.match(text, /Tax Service \(5%\)\s+Rp 900/);
+  assert.ok(text.indexOf("Americano x 1") > text.indexOf("Tax Service (5%)"));
+  assert.match(text, /Total Refund\s+Rp 43\.700/);
 });
 
 test("customer QRIS receipt omits cash received and change fields in preview and print", () => {

@@ -29,6 +29,13 @@ const loadError = ref("");
 const cashierOrders = ref([]);
 const cashierOrdersPending = ref(false);
 const cashierOrdersError = ref("");
+const cashierShifts = ref([]);
+const cashierShiftsPending = ref(false);
+const cashierShiftsError = ref("");
+const cashierRefunds = ref([]);
+const cashierRefundsPending = ref(false);
+const cashierRefundsError = ref("");
+const cashierHistoryTab = ref("orders");
 const cashierFromDate = ref("");
 const cashierToDate = ref("");
 const cashierOrderMessage = ref("");
@@ -36,6 +43,10 @@ const selectedCashierOrder = ref(null);
 const deletingCashierOrder = ref(null);
 const cashierOrderDeletePending = ref(false);
 const cashierOrderDeleteError = ref("");
+const cashierShiftMessage = ref("");
+const deletingCashierShift = ref(null);
+const cashierShiftDeletePending = ref(false);
+const cashierShiftDeleteError = ref("");
 const pageIndex = ref(0);
 const expandedDates = ref(new Set());
 const deletingDate = ref("");
@@ -47,10 +58,15 @@ const exportingDate = ref("");
 const exportError = ref("");
 const exportMessage = ref("");
 let cashierRequestVersion = 0;
+let cashierShiftRequestVersion = 0;
+let cashierRefundRequestVersion = 0;
 
 watchForToast(loadError);
 watchForToast(cashierOrdersError);
+watchForToast(cashierShiftsError);
+watchForToast(cashierRefundsError);
 watchForToast(cashierOrderDeleteError);
+watchForToast(cashierShiftDeleteError);
 watchForToast(deleteError);
 watchForToast(exportError);
 
@@ -93,6 +109,13 @@ const canExportDay = computed(() =>
   props.areas.includes(String(props.role || "").toLowerCase())
 );
 const canViewCashierHistory = computed(() => props.role === "admin");
+const cashierHistoryPending = computed(() => {
+  if (cashierHistoryTab.value === "shifts") {
+    return cashierShiftsPending.value || cashierShiftDeletePending.value;
+  }
+  if (cashierHistoryTab.value === "refunds") return cashierRefundsPending.value;
+  return cashierOrdersPending.value;
+});
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
 
 const detailColumns = computed(() => {
@@ -291,6 +314,31 @@ async function loadHistory() {
   }
 }
 
+function getCashierHistoryDateRange() {
+  const hasFromDate = Boolean(cashierFromDate.value);
+  const hasToDate = Boolean(cashierToDate.value);
+  if (hasFromDate !== hasToDate) {
+    throw new Error("Isi tanggal awal dan akhir. Untuk satu hari, pilih tanggal yang sama.");
+  }
+  return hasFromDate
+    ? getBookkeepingDateRange(cashierFromDate.value, cashierToDate.value)
+    : null;
+}
+
+async function fetchCashierHistoryRows(buildQuery, dateRange) {
+  const rows = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const query = buildQuery();
+    const { data, error } = dateRange
+      ? await query.range(offset, offset + pageSize - 1)
+      : await query.limit(100);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!dateRange || (data || []).length < pageSize) return rows;
+  }
+}
+
 async function loadCashierOrders() {
   if (!canViewCashierHistory.value) return;
   const request = ++cashierRequestVersion;
@@ -298,15 +346,7 @@ async function loadCashierOrders() {
   cashierOrdersError.value = "";
   try {
     if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
-    const hasFromDate = Boolean(cashierFromDate.value);
-    const hasToDate = Boolean(cashierToDate.value);
-    if (hasFromDate !== hasToDate) {
-      throw new Error("Isi tanggal awal dan akhir. Untuk satu hari, pilih tanggal yang sama.");
-    }
-
-    const dateRange = hasFromDate
-      ? getBookkeepingDateRange(cashierFromDate.value, cashierToDate.value)
-      : null;
+    const dateRange = getCashierHistoryDateRange();
     const buildQuery = () => {
       let query = supabase
         .from("orders")
@@ -320,18 +360,7 @@ async function loadCashierOrders() {
         .order("created_at", { ascending: false })
         .order("id", { ascending: false });
     };
-
-    const orders = [];
-    const pageSize = 500;
-    for (let offset = 0; ; offset += pageSize) {
-      const query = buildQuery();
-      const { data, error } = dateRange
-        ? await query.range(offset, offset + pageSize - 1)
-        : await query.limit(100);
-      if (error) throw error;
-      orders.push(...(data || []));
-      if (!dateRange || (data || []).length < pageSize) break;
-    }
+    const orders = await fetchCashierHistoryRows(buildQuery, dateRange);
     if (request === cashierRequestVersion) {
       cashierOrders.value = orders.map(order => ({
         ...order,
@@ -349,10 +378,91 @@ async function loadCashierOrders() {
   }
 }
 
+async function loadCashierShifts() {
+  if (!canViewCashierHistory.value) return;
+  const request = ++cashierShiftRequestVersion;
+  cashierShiftsPending.value = true;
+  cashierShiftsError.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const dateRange = getCashierHistoryDateRange();
+    const buildQuery = () => {
+      let query = supabase
+        .from("kasir_shifts")
+        .select("id, cashier_id, employee_name, opening_cash, closing_cash, started_at, ended_at")
+        .not("ended_at", "is", null);
+      if (dateRange) {
+        query = query
+          .gte("ended_at", dateRange.start)
+          .lt("ended_at", dateRange.end);
+      }
+      return query
+        .order("ended_at", { ascending: false })
+        .order("id", { ascending: false });
+    };
+    const shifts = await fetchCashierHistoryRows(buildQuery, dateRange);
+    if (request === cashierShiftRequestVersion) cashierShifts.value = shifts;
+  } catch (error) {
+    console.error("Gagal memuat History Shift Kasir di Admin:", error);
+    if (request === cashierShiftRequestVersion) {
+      cashierShifts.value = [];
+      cashierShiftsError.value = `History Shift gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+    }
+  } finally {
+    if (request === cashierShiftRequestVersion) cashierShiftsPending.value = false;
+  }
+}
+
+async function loadCashierRefunds() {
+  if (!canViewCashierHistory.value) return;
+  const request = ++cashierRefundRequestVersion;
+  cashierRefundsPending.value = true;
+  cashierRefundsError.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const dateRange = getCashierHistoryDateRange();
+    const buildQuery = () => {
+      let query = supabase
+        .from("order_item_refunds")
+        .select("id, quantity, amount, reason, refunded_by, created_at, order_item:order_items!inner(product_name, order_id, order:orders!inner(id, display_order_number, customer_name))");
+      if (dateRange) {
+        query = query
+          .gte("created_at", dateRange.start)
+          .lt("created_at", dateRange.end);
+      }
+      return query
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
+    };
+    const refunds = await fetchCashierHistoryRows(buildQuery, dateRange);
+    if (request === cashierRefundRequestVersion) cashierRefunds.value = refunds;
+  } catch (error) {
+    console.error("Gagal memuat History Refund di Admin:", error);
+    if (request === cashierRefundRequestVersion) {
+      cashierRefunds.value = [];
+      cashierRefundsError.value = `History Refund gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+    }
+  } finally {
+    if (request === cashierRefundRequestVersion) cashierRefundsPending.value = false;
+  }
+}
+
+function loadActiveCashierHistory() {
+  if (cashierHistoryTab.value === "shifts") {
+    void loadCashierShifts();
+  } else if (cashierHistoryTab.value === "refunds") {
+    void loadCashierRefunds();
+  } else {
+    void loadCashierOrders();
+  }
+}
+
+watch(cashierHistoryTab, loadActiveCashierHistory);
+
 function clearCashierDateFilter() {
   cashierFromDate.value = "";
   cashierToDate.value = "";
-  void loadCashierOrders();
+  loadActiveCashierHistory();
 }
 
 function changeArea(value) {
@@ -775,8 +885,20 @@ async function exportHistoryDay(day) {
 
 function onSharedDataUpdated(event) {
   const table = event.detail?.table;
-  if (canViewCashierHistory.value && table === "orders" && !cashierOrderDeletePending.value) {
-    void loadCashierOrders();
+  if (
+    canViewCashierHistory.value &&
+    !cashierOrderDeletePending.value &&
+    !cashierShiftDeletePending.value
+  ) {
+    if (table === "orders" && cashierHistoryTab.value === "orders") {
+      void loadCashierOrders();
+    } else if (table === "orders" && cashierHistoryTab.value === "refunds") {
+      void loadCashierRefunds();
+    } else if (table === "kasir_shifts" && cashierHistoryTab.value === "shifts") {
+      void loadCashierShifts();
+    } else if (table === "order_item_refunds" && cashierHistoryTab.value === "refunds") {
+      void loadCashierRefunds();
+    }
   }
   if (
     (!props.isTester && ["inventory_sessions", "inventory_daily_movements"].includes(table)) ||
@@ -838,6 +960,46 @@ async function confirmDeleteCashierOrder() {
     cashierOrderDeleteError.value = `Gagal menghapus pesanan: ${error.message || "Kesalahan tidak diketahui."}`;
   } finally {
     cashierOrderDeletePending.value = false;
+  }
+}
+
+function startDeleteCashierShift(shift) {
+  if (!canViewCashierHistory.value || cashierShiftDeletePending.value) return;
+  cashierShiftDeleteError.value = "";
+  deletingCashierShift.value = shift;
+}
+
+function cancelDeleteCashierShift() {
+  if (cashierShiftDeletePending.value) return;
+  deletingCashierShift.value = null;
+  cashierShiftDeleteError.value = "";
+}
+
+async function confirmDeleteCashierShift() {
+  const shift = deletingCashierShift.value;
+  if (!shift || !canViewCashierHistory.value || cashierShiftDeletePending.value) return;
+  cashierShiftDeleteError.value = "";
+  cashierShiftDeletePending.value = true;
+
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const { data, error } = await supabase
+      .from("kasir_shifts")
+      .delete()
+      .eq("id", shift.id)
+      .select("id");
+    if (error) throw error;
+    if (!data?.length) throw new Error("Riwayat shift tidak ditemukan atau Anda tidak memiliki izin.");
+    cashierShifts.value = cashierShifts.value.filter(item => item.id !== shift.id);
+    cashierShiftMessage.value =
+      `Riwayat shift ${shift.employee_name || "Kasir"} berhasil dihapus.`;
+    deletingCashierShift.value = null;
+  } catch (error) {
+    console.error("Gagal menghapus History Shift Kasir:", error);
+    cashierShiftDeleteError.value =
+      `Gagal menghapus riwayat shift: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    cashierShiftDeletePending.value = false;
   }
 }
 
@@ -1091,98 +1253,214 @@ onUnmounted(() => {
     <section v-if="canViewCashierHistory" class="cashier-history-section">
       <header class="cashier-history-heading">
         <div>
-          <p class="eyebrow">RIWAYAT TRANSAKSI POS</p>
+          <p class="eyebrow">RIWAYAT POS</p>
           <h2>History Kasir</h2>
-          <p class="intro">Transaksi terbaru beserta detail nota.</p>
+          <p class="intro">Riwayat transaksi, shift, dan refund Kasir.</p>
         </div>
         <button
           type="button"
           class="secondary"
-          :disabled="cashierOrdersPending"
-          @click="loadCashierOrders"
+          :disabled="cashierHistoryPending"
+          @click="loadActiveCashierHistory"
         >
-          {{ cashierOrdersPending ? "Memuat..." : "Muat ulang" }}
+          {{ cashierHistoryPending ? "Memuat..." : "Muat ulang" }}
         </button>
       </header>
 
-      <form class="cashier-date-filter" @submit.prevent="loadCashierOrders">
+      <div class="cashier-history-tabs" role="group" aria-label="Kategori History Kasir">
+        <button
+          type="button"
+          :class="{ active: cashierHistoryTab === 'orders' }"
+          :aria-pressed="cashierHistoryTab === 'orders'"
+          @click="cashierHistoryTab = 'orders'"
+        >
+          Transaksi
+        </button>
+        <button
+          type="button"
+          :class="{ active: cashierHistoryTab === 'shifts' }"
+          :aria-pressed="cashierHistoryTab === 'shifts'"
+          @click="cashierHistoryTab = 'shifts'"
+        >
+          Shift
+        </button>
+        <button
+          type="button"
+          :class="{ active: cashierHistoryTab === 'refunds' }"
+          :aria-pressed="cashierHistoryTab === 'refunds'"
+          @click="cashierHistoryTab = 'refunds'"
+        >
+          Refund
+        </button>
+      </div>
+
+      <form class="cashier-date-filter" @submit.prevent="loadActiveCashierHistory">
         <label>
           <span>Dari tanggal</span>
-          <input v-model="cashierFromDate" type="date" :disabled="cashierOrdersPending">
+          <input v-model="cashierFromDate" type="date" :disabled="cashierHistoryPending">
         </label>
         <label>
           <span>Sampai tanggal</span>
-          <input v-model="cashierToDate" type="date" :disabled="cashierOrdersPending">
+          <input v-model="cashierToDate" type="date" :disabled="cashierHistoryPending">
         </label>
         <div class="cashier-date-actions">
-          <button type="submit" class="secondary" :disabled="cashierOrdersPending">
-            {{ cashierOrdersPending ? "Memuat..." : "Filter tanggal" }}
+          <button type="submit" class="secondary" :disabled="cashierHistoryPending">
+            {{ cashierHistoryPending ? "Memuat..." : "Filter tanggal" }}
           </button>
           <button
             type="button"
             class="secondary"
-            :disabled="cashierOrdersPending || (!cashierFromDate && !cashierToDate)"
+            :disabled="cashierHistoryPending || (!cashierFromDate && !cashierToDate)"
             @click="clearCashierDateFilter"
           >
             Reset
           </button>
         </div>
         <p class="cashier-date-note">
-          Untuk satu hari, isi tanggal yang sama pada kedua kolom. Tanpa filter, ditampilkan 100 transaksi terbaru.
+          Untuk satu hari, isi tanggal yang sama pada kedua kolom. Tanpa filter, ditampilkan maksimal 100 data terbaru.
         </p>
       </form>
 
-      <div v-if="cashierOrdersError" class="history-error-actions">
-        <button type="button" class="secondary" @click="loadCashierOrders">Coba lagi</button>
-      </div>
-      <p v-if="cashierOrderMessage" class="notice success" role="status">
-        {{ cashierOrderMessage }}
-      </p>
-      <div v-if="cashierOrdersPending && !cashierOrders.length" class="panel state-message" role="status">
-        Memuat History Kasir…
-      </div>
-      <div v-else-if="!cashierOrdersPending && !cashierOrdersError && !cashierOrders.length" class="panel state-message">
-        Belum ada transaksi Kasir.
-      </div>
-      <div v-else-if="cashierOrders.length" class="panel table-scroll">
-        <table class="history-table cashier-orders-table">
-          <thead>
-            <tr>
-              <th>No. Pesanan</th>
-              <th>Pelanggan</th>
-              <th>Jenis</th>
-              <th>Total</th>
-              <th>Waktu</th>
-              <th>Nota</th>
-              <th>Aksi</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="order in cashierOrders" :key="order.id">
-              <td>#{{ order.displayOrderNumber ?? order.id }}</td>
-              <td>{{ order.customer_name || "—" }}</td>
-              <td>{{ order.order_type || "—" }}</td>
-              <td>{{ formatRupiah(order.total) }}</td>
-              <td>{{ formatTimestamp(order.created_at) }}</td>
-              <td>
-                <button type="button" class="order-detail-button" @click="selectedCashierOrder = order">
-                  Detail Nota
-                </button>
-              </td>
-              <td>
-                <button
-                  type="button"
-                  class="delete-button"
-                  :disabled="cashierOrderDeletePending"
-                  @click="startDeleteCashierOrder(order)"
-                >
-                  Hapus
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <template v-if="cashierHistoryTab === 'orders'">
+        <div v-if="cashierOrdersError" class="history-error-actions">
+          <button type="button" class="secondary" @click="loadCashierOrders">Coba lagi</button>
+        </div>
+        <p v-if="cashierOrderMessage" class="notice success" role="status">
+          {{ cashierOrderMessage }}
+        </p>
+        <div v-if="cashierOrdersPending && !cashierOrders.length" class="panel state-message" role="status">
+          Memuat History Kasir…
+        </div>
+        <div v-else-if="!cashierOrdersPending && !cashierOrdersError && !cashierOrders.length" class="panel state-message">
+          Belum ada transaksi Kasir.
+        </div>
+        <div v-else-if="cashierOrders.length" class="panel table-scroll">
+          <table class="history-table cashier-orders-table">
+            <thead>
+              <tr>
+                <th>No. Pesanan</th>
+                <th>Pelanggan</th>
+                <th>Jenis</th>
+                <th>Total</th>
+                <th>Waktu</th>
+                <th>Nota</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="order in cashierOrders" :key="order.id">
+                <td>#{{ order.displayOrderNumber ?? order.id }}</td>
+                <td>{{ order.customer_name || "—" }}</td>
+                <td>{{ order.order_type || "—" }}</td>
+                <td>{{ formatRupiah(order.total) }}</td>
+                <td>{{ formatTimestamp(order.created_at) }}</td>
+                <td>
+                  <button type="button" class="order-detail-button" @click="selectedCashierOrder = order">
+                    Detail Nota
+                  </button>
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    class="delete-button"
+                    :disabled="cashierOrderDeletePending"
+                    @click="startDeleteCashierOrder(order)"
+                  >
+                    Hapus
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <template v-else-if="cashierHistoryTab === 'shifts'">
+        <div v-if="cashierShiftsError" class="history-error-actions">
+          <button type="button" class="secondary" @click="loadCashierShifts">Coba lagi</button>
+        </div>
+        <p v-if="cashierShiftMessage" class="notice success" role="status">
+          {{ cashierShiftMessage }}
+        </p>
+        <div v-if="cashierShiftsPending && !cashierShifts.length" class="panel state-message" role="status">
+          Memuat History Shift…
+        </div>
+        <div v-else-if="!cashierShiftsPending && !cashierShiftsError && !cashierShifts.length" class="panel state-message">
+          Belum ada riwayat shift Kasir.
+        </div>
+        <div v-else-if="cashierShifts.length" class="panel table-scroll">
+          <table class="history-table cashier-shifts-table">
+            <thead>
+              <tr>
+                <th>Kasir</th>
+                <th>Mulai</th>
+                <th>Selesai</th>
+                <th>Kas awal</th>
+                <th>Kas akhir</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="shift in cashierShifts" :key="shift.id">
+                <td>{{ shift.employee_name || "Kasir" }}</td>
+                <td>{{ formatTimestamp(shift.started_at) }}</td>
+                <td>{{ formatTimestamp(shift.ended_at) }}</td>
+                <td>{{ formatRupiah(shift.opening_cash) }}</td>
+                <td>{{ shift.closing_cash === null ? "—" : formatRupiah(shift.closing_cash) }}</td>
+                <td>
+                  <button
+                    type="button"
+                    class="delete-button"
+                    :disabled="cashierShiftDeletePending"
+                    :aria-label="`Hapus riwayat shift ${shift.employee_name || 'Kasir'} ${formatTimestamp(shift.ended_at)}`"
+                    @click="startDeleteCashierShift(shift)"
+                  >
+                    Hapus
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+
+      <template v-else>
+        <div v-if="cashierRefundsError" class="history-error-actions">
+          <button type="button" class="secondary" @click="loadCashierRefunds">Coba lagi</button>
+        </div>
+        <div v-if="cashierRefundsPending && !cashierRefunds.length" class="panel state-message" role="status">
+          Memuat History Refund…
+        </div>
+        <div v-else-if="!cashierRefundsPending && !cashierRefundsError && !cashierRefunds.length" class="panel state-message">
+          Belum ada riwayat refund Kasir.
+        </div>
+        <div v-else-if="cashierRefunds.length" class="panel table-scroll">
+          <table class="history-table cashier-refunds-table">
+            <thead>
+              <tr>
+                <th>Waktu refund</th>
+                <th>No. Pesanan</th>
+                <th>Pelanggan</th>
+                <th>Item</th>
+                <th>Qty refund</th>
+                <th>Nominal refund</th>
+                <th>Alasan</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="refund in cashierRefunds" :key="refund.id">
+                <td>{{ formatTimestamp(refund.created_at) }}</td>
+                <td>{{ refund.order_item?.order?.display_order_number ?? refund.order_item?.order?.id ?? "—" }}</td>
+                <td>{{ refund.order_item?.order?.customer_name || "—" }}</td>
+                <td>{{ refund.order_item?.product_name || "—" }}</td>
+                <td>{{ refund.quantity }}</td>
+                <td>{{ formatRupiah(refund.amount) }}</td>
+                <td>{{ refund.reason || "—" }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
     </section>
 
     <div v-if="deletingDate" class="confirmation-backdrop" role="presentation">
@@ -1251,6 +1529,43 @@ onUnmounted(() => {
       </section>
     </div>
 
+    <div v-if="deletingCashierShift" class="confirmation-backdrop" role="presentation">
+      <section
+        class="confirmation-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-cashier-shift-title"
+        aria-describedby="delete-cashier-shift-description delete-cashier-shift-warning"
+      >
+        <h2 id="delete-cashier-shift-title">Hapus Riwayat Shift?</h2>
+        <p id="delete-cashier-shift-description">
+          Riwayat shift {{ deletingCashierShift.employee_name || "Kasir" }} yang selesai
+          {{ formatTimestamp(deletingCashierShift.ended_at) }} akan dihapus permanen.
+        </p>
+        <p id="delete-cashier-shift-warning" class="dependency-warning" role="note">
+          Transaksi terkait tidak ikut dihapus, tetapi tautannya ke shift ini akan dilepas.
+        </p>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            class="secondary"
+            :disabled="cashierShiftDeletePending"
+            @click="cancelDeleteCashierShift"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            class="delete-button"
+            :disabled="cashierShiftDeletePending"
+            @click="confirmDeleteCashierShift"
+          >
+            {{ cashierShiftDeletePending ? "Menghapus…" : "Hapus permanen" }}
+          </button>
+        </div>
+      </section>
+    </div>
+
     <OrderDetailsDialog
       :order="selectedCashierOrder"
       :can-refund="false"
@@ -1294,6 +1609,19 @@ onUnmounted(() => {
 
 .cashier-history-heading h2 {
   margin: 0.15rem 0 0.35rem;
+}
+
+.cashier-history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cashier-history-tabs button.active,
+.cashier-history-tabs button.active:hover:not(:disabled) {
+  border-color: #176b58;
+  background: #176b58;
+  color: #fff;
 }
 
 .cashier-date-filter {
@@ -1465,6 +1793,14 @@ onUnmounted(() => {
 
 .cashier-orders-table {
   min-width: 800px;
+}
+
+.cashier-shifts-table {
+  min-width: 720px;
+}
+
+.cashier-refunds-table {
+  min-width: 920px;
 }
 
 .history-table th,
