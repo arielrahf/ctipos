@@ -147,6 +147,7 @@ input:focus-visible, button:focus-visible {
 }
 
 .user-panel { justify-content: flex-end; }
+.web-push-button { white-space: nowrap; }
 .user-identity { text-align: right; }
 .user-identity strong { font-size: 13px; }
 
@@ -371,6 +372,7 @@ td input { min-width: 100px; }
   .app-header { align-items: flex-start; flex-wrap: wrap; }
   .brand-logo { width: 76px; }
   .user-panel { width: 100%; justify-content: space-between; }
+  .web-push-button { padding: 8px 10px; font-size: 12px; }
   .user-identity { text-align: left; }
   .section-heading { flex-wrap: wrap; }
   .catalog-add { grid-template-columns: minmax(0, 1fr); }

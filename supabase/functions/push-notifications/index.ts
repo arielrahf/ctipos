@@ -306,10 +306,34 @@ async function getFcmAccessToken(serviceAccount: any) {
   return result.access_token as string;
 }
 
-async function sendFcmMessage(admin: any, accessToken: string, projectId: string, token: string, event: any) {
+async function sendFcmMessage(
+  admin: any,
+  accessToken: string,
+  projectId: string,
+  device: { token: string; platform: string },
+  event: any
+) {
   const data = Object.fromEntries(
     Object.entries(event.data || {}).map(([key, value]) => [key, String(value)])
   );
+  const isWeb = device.platform === "web";
+  const message: JsonObject = {
+    token: device.token,
+    data: isWeb
+      ? { ...data, title: String(event.title), body: String(event.body) }
+      : data
+  };
+  if (isWeb) {
+    message.webpush = {
+      headers: { Urgency: "high", TTL: "86400" }
+    };
+  } else {
+    message.notification = { title: event.title, body: event.body };
+    message.android = {
+      priority: "HIGH",
+      notification: { channel_id: PUSH_CHANNEL_ID, tag: event.id }
+    };
+  }
   const response = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
     {
@@ -318,17 +342,7 @@ async function sendFcmMessage(admin: any, accessToken: string, projectId: string
         authorization: `Bearer ${accessToken}`,
         "content-type": "application/json"
       },
-      body: JSON.stringify({
-        message: {
-          token,
-          notification: { title: event.title, body: event.body },
-          data,
-          android: {
-            priority: "HIGH",
-            notification: { channel_id: PUSH_CHANNEL_ID, tag: event.id }
-          }
-        }
-      })
+      body: JSON.stringify({ message })
     }
   );
   const responseText = await response.text();
@@ -337,7 +351,7 @@ async function sendFcmMessage(admin: any, accessToken: string, projectId: string
     const { error } = await admin
       .from("push_notification_devices")
       .delete()
-      .eq("token", token);
+      .eq("token", device.token);
     if (error) throw error;
     return;
   }
@@ -358,11 +372,11 @@ async function dispatchOutbox(admin: any, serviceAccount: any) {
     try {
       const { data: devices, error: deviceError } = await admin
         .from("push_notification_devices")
-        .select("token")
+        .select("token, platform")
         .eq("user_id", event.recipient_user_id);
       if (deviceError) throw deviceError;
       for (const device of devices || []) {
-        await sendFcmMessage(admin, accessToken, serviceAccount.project_id, device.token, event);
+        await sendFcmMessage(admin, accessToken, serviceAccount.project_id, device, event);
       }
       const { error: updateError } = await admin
         .from("push_notification_outbox")

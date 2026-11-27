@@ -6114,9 +6114,14 @@ grant execute on function public.attendance_clock_out(text) to authenticated;
 create table if not exists public.push_notification_devices (
   token text primary key check (char_length(token) between 32 and 4096),
   user_id uuid not null references auth.users(id) on delete cascade,
-  platform text not null default 'android' check (platform = 'android'),
+  platform text not null default 'android' check (platform in ('android', 'web')),
   updated_at timestamptz not null default now()
 );
+alter table public.push_notification_devices
+  drop constraint if exists push_notification_devices_platform_check;
+alter table public.push_notification_devices
+  add constraint push_notification_devices_platform_check
+  check (platform in ('android', 'web'));
 create index if not exists push_notification_devices_user_idx
   on public.push_notification_devices(user_id);
 alter table public.push_notification_devices enable row level security;
@@ -6210,6 +6215,38 @@ $$;
 alter function public.register_push_notification_device(text) owner to postgres;
 revoke all on function public.register_push_notification_device(text) from public, anon;
 grant execute on function public.register_push_notification_device(text) to authenticated;
+
+create or replace function public.register_web_push_notification_device(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+begin
+  if actor_id is null then
+    raise exception 'Login diperlukan untuk mendaftarkan perangkat notifikasi.';
+  end if;
+  if actor_role not in ('admin', 'waiter', 'kitchen', 'barista') then
+    raise exception 'Role akun tidak menerima notifikasi push.';
+  end if;
+  if p_token is null or char_length(trim(p_token)) not between 32 and 4096 then
+    raise exception 'Token perangkat push tidak valid.';
+  end if;
+
+  insert into public.push_notification_devices(token, user_id, platform, updated_at)
+  values (trim(p_token), actor_id, 'web', now())
+  on conflict (token) do update
+  set user_id = excluded.user_id,
+      platform = excluded.platform,
+      updated_at = excluded.updated_at;
+end;
+$$;
+alter function public.register_web_push_notification_device(text) owner to postgres;
+revoke all on function public.register_web_push_notification_device(text) from public, anon;
+grant execute on function public.register_web_push_notification_device(text) to authenticated;
 
 create or replace function public.unregister_push_notification_device(p_token text)
 returns void

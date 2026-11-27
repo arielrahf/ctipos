@@ -10,8 +10,12 @@ import {
 } from "./domain/loginSession.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
 import {
+  canOfferWebPush,
   connectPushNotifications,
+  disableWebPushNotifications,
   disconnectPushNotifications,
+  enableWebPushNotifications,
+  getWebPushPermission,
   initializePushNotificationListeners
 } from "./domain/pushNotifications.js";
 import { showToast, watchForToast } from "./domain/toast.js";
@@ -77,6 +81,8 @@ const email = ref("");
 const password = ref("");
 const rememberMe = ref(false);
 const user = ref(null);
+const webPushActive = ref(false);
+const webPushPending = ref(false);
 const activePage = ref("dashboard");
 const loginPending = ref(false);
 const sessionPending = ref(true);
@@ -200,6 +206,16 @@ function clearLoginCredentialsWhenNotRemembered() {
 }
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
+const canManageWebPush = computed(() =>
+  canOfferWebPush() &&
+  ["admin", "waiter", "barista", "kitchen"].includes(role.value.toLowerCase())
+);
+const webPushButtonLabel = computed(() => {
+  if (webPushPending.value) return "Memproses notifikasi...";
+  if (webPushActive.value) return "Matikan notifikasi";
+  if (getWebPushPermission() === "denied") return "Izin notifikasi diblokir";
+  return "Aktifkan notifikasi";
+});
 const activeScheduleNotice = computed(() => [
   ...pendingShiftSwapNotices.value.map(request => ({ type: "swap", request })),
   ...pendingLeaveNotices.value.map(request => ({ type: "leave", request }))
@@ -801,7 +817,11 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     return;
   }
   if (!await configureLoginExpiry(nextUser, freshLogin)) return;
-  void connectPushNotifications(supabase, nextUser).catch(error => {
+  void connectPushNotifications(supabase, nextUser).then(enabled => {
+    if (user.value?.id === nextUser.id && canOfferWebPush()) {
+      webPushActive.value = enabled;
+    }
+  }).catch(error => {
     console.error("Registrasi push notification gagal:", error);
     pageError.value = `Notifikasi push gagal diaktifkan: ${error.message}`;
   });
@@ -878,6 +898,26 @@ async function logout() {
   clearLoginExpiry();
   clearLoginCredentialsWhenNotRemembered();
   user.value = null;
+  webPushActive.value = false;
+}
+
+async function toggleWebPushNotifications() {
+  if (!user.value || webPushPending.value) return;
+  webPushPending.value = true;
+  pageError.value = "";
+  try {
+    if (webPushActive.value) {
+      await disableWebPushNotifications();
+      webPushActive.value = false;
+    } else {
+      webPushActive.value = await enableWebPushNotifications(supabase, user.value);
+    }
+  } catch (error) {
+    console.error("Pengaturan Web Push gagal:", error);
+    pageError.value = `Notifikasi push: ${error.message}`;
+  } finally {
+    webPushPending.value = false;
+  }
 }
 
 function navigateTo(pageId) {
@@ -1588,6 +1628,24 @@ onMounted(async () => {
   }
   window.addEventListener("storage", onLoginActivityStorage);
   document.addEventListener("visibilitychange", onLoginVisibilityChange);
+  const pushParams = new URLSearchParams(window.location.search);
+  const pushData = {};
+  for (const key of ["page", "request_type", "request_id", "operational_date", "reminder_type"]) {
+    const value = pushParams.get(`push_${key}`);
+    if (value) {
+      pushData[key] = value;
+      pushParams.delete(`push_${key}`);
+    }
+  }
+  if (pushData.page) pendingPushNavigation = pushData;
+  if (pushData.page) {
+    const search = pushParams.toString();
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`
+    );
+  }
   try {
     await initializePushNotificationListeners();
   } catch (error) {
@@ -1605,6 +1663,7 @@ onMounted(async () => {
       clearLoginExpiry();
       clearLoginCredentialsWhenNotRemembered();
       user.value = null;
+      webPushActive.value = false;
       pendingShiftSwapNotices.value = [];
       shiftSwapFocusRequestId.value = "";
       shiftSwapNotificationSuppressed.value = false;
@@ -1776,6 +1835,15 @@ onUnmounted(() => {
           <strong>{{ displayName }}</strong>
           <small>{{ roleLabels[role] || role }}</small>
         </span>
+        <button
+          v-if="canManageWebPush"
+          class="secondary-button web-push-button"
+          type="button"
+          :disabled="webPushPending"
+          @click="toggleWebPushNotifications"
+        >
+          {{ webPushButtonLabel }}
+        </button>
         <button class="secondary-button" type="button" @click="logout">Keluar</button>
       </div>
     </header>
