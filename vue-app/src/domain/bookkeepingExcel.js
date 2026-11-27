@@ -293,36 +293,43 @@ function addReportSheets(workbook, report) {
   items.autoFilter.to.row = Math.max(1, itemTotals.number - 1);
 
   const nominal = workbook.addWorksheet("Rekap Nominal");
-  nominal.mergeCells("A1:E1");
+  nominal.mergeCells("A1:H1");
   nominal.getCell("A1").value =
-    "Nilai penjualan item adalah subtotal produk; nominal refund mengikuti nilai refund aktual termasuk alokasi pajak/biaya.";
+    "Penjualan item bersih mengurangi nilai produk yang direfund (sebelum pajak/biaya); nominal refund mencakup alokasi pajak/biaya.";
   nominal.getCell("A1").font = { italic: true, color: { argb: "FF596B63" } };
-  nominal.columns = [34, 22, 14, 24, 22].map(width => ({ width }));
+  nominal.columns = [34, 22, 14, 14, 14, 24, 22, 24].map(width => ({ width }));
   nominal.addRow([]);
   nominal.addRow([
-    "Item Name", "Category", "Qty Sold", "Nilai Penjualan Item", "Nominal Refund"
+    "Item Name", "Category", "Qty Terjual", "Qty Refund", "Qty Bersih",
+    "Penjualan Item Kotor", "Nominal Refund", "Penjualan Item Bersih"
   ]);
   styleHeader(nominal.getRow(3));
   nominal.views = [{ state: "frozen", ySplit: 3 }];
   nominal.autoFilter = {
     from: { row: 3, column: 1 },
-    to: { row: 3, column: 5 }
+    to: { row: 3, column: 8 }
   };
   report.itemRows.forEach(item => nominal.addRow([
     item.name,
     item.category,
     item.quantitySold,
+    item.quantityRefunded,
+    item.netQuantity,
     item.itemSalesAmount,
-    item.refundAmount
+    item.refundAmount,
+    item.netItemSalesAmount
   ]));
   const nominalTotals = nominal.addRow([
     "Totals:", "",
     report.totals.quantitySold,
+    report.totals.quantityRefunded,
+    report.totals.quantitySold - report.totals.quantityRefunded,
     report.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0),
-    report.totals.refundAmount
+    report.totals.refundAmount,
+    report.itemRows.reduce((total, item) => total + item.netItemSalesAmount, 0)
   ]);
   styleTotal(nominalTotals);
-  addCurrencyFormat(nominal, [4, 5], nominal.rowCount, 4);
+  addCurrencyFormat(nominal, [6, 7, 8], nominal.rowCount, 4);
   nominal.autoFilter.from.row = 3;
   nominal.autoFilter.to.row = Math.max(3, nominalTotals.number - 1);
 

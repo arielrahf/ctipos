@@ -54,11 +54,16 @@ function chargeLabel(charge) {
   return Number.isFinite(percentage) ? `${title} (${Math.trunc(percentage)}%)` : title;
 }
 
-function refundChargeLabel(charge) {
-  const percentage = Number(charge.percentage);
-  const suffix = charge.percentage === null || !Number.isFinite(percentage)
+export function formatReceiptChargePercentage(value) {
+  const percentage = Number(value);
+  return value == null || value === "" || !Number.isFinite(percentage)
     ? ""
-    : ` (${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%)`;
+    : `${Math.trunc(percentage)}%`;
+}
+
+function refundChargeLabel(charge) {
+  const percentage = formatReceiptChargePercentage(charge.percentage);
+  const suffix = percentage ? ` (${percentage})` : "";
   return `${charge.title}${suffix}`;
 }
 

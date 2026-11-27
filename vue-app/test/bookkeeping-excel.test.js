@@ -35,8 +35,17 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
       id: 10,
       product_id: 1,
       product_name: "Kopi Susu",
+      quantity: 2,
       price: 10000,
-      order: { id: 1, payment_method_title: "Tunai" }
+      subtotal: 20000,
+      order: {
+        id: 1,
+        payment_method_title: "Tunai",
+        subtotal: 20000,
+        tax: 2000,
+        additional_fee: 0,
+        order_charges: [{ charge_type: "tax", charge_title: "Pajak", amount: 2000 }]
+      },
     }
   }], "2026-11-11", "2026-11-12");
 
@@ -65,11 +74,14 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.equal(workbook.getWorksheet("Ringkasan").getCell("B21").value, 2);
   assert.equal(workbook.getWorksheet("Ringkasan").getCell("A24").value, "Rincian Transaksi");
   assert.equal(workbook.getWorksheet("Ringkasan").getCell("O27").value, "Kopi Susu");
-  assert.equal(workbook.getWorksheet("Ringkasan").getCell("F27").value, 11000);
+  assert.equal(workbook.getWorksheet("Ringkasan").getCell("F27").value, 0);
+  assert.equal(workbook.getWorksheet("Ringkasan").getCell("F28").value, 11000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("Q4").value, "Payment Method");
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("O5").value, "Kopi Susu");
-  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F5").value, 11000);
-  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J5").value, 11000);
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F5").value, 0);
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J5").value, 22000);
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F6").value, 11000);
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J6").value, -11000);
   assert.equal(workbook.getWorksheet("Rekap Harian").getCell("G4").value, 10000);
   assert.equal(workbook.getWorksheet("Rekap Item").getCell("A2").value, "Kopi Susu");
   assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("A1").value, "Tanggal");

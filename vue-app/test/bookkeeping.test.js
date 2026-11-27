@@ -27,6 +27,7 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
         product_id: 7,
         product_name: "Kopi Susu",
         quantity: 2,
+        price: 15000,
         subtotal: 30000,
         product: { sku: "KP7", category: { name: "Kopi" } }
       }]
@@ -50,6 +51,8 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
     order_item: {
       product_id: 7,
       product_name: "Kopi Susu",
+      quantity: 2,
+      price: 15000,
       product: { sku: "KP7", category: { name: "Kopi" } },
       order: { payment_method_title: "Tunai" }
     }
@@ -84,7 +87,8 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
     quantityRefunded: 1,
     itemSalesAmount: 41000,
     refundAmount: 16500,
-    netQuantity: 2
+    netQuantity: 2,
+    netItemSalesAmount: 26000
   }]);
   assert.deepEqual(report.totals, {
     orderCount: 2,
@@ -217,6 +221,10 @@ test("bookkeeping builds export detail rows with allocated charges and older-ord
     tax: 3150,
     additional_fee: 1500,
     total: 34650,
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", amount: 3150 },
+      { charge_type: "additional_fee", charge_title: "Biaya Service", amount: 1500 }
+    ],
     order_items: [
       {
         id: 101,
@@ -239,14 +247,25 @@ test("bookkeeping builds export detail rows with allocated charges and older-ord
     ]
   }], [
     {
-      created_at: "2026-11-11T04:00:00.000Z",
+      created_at: "2026-11-12T04:00:00.000Z",
       quantity: 1,
       amount: 11000,
       order_item: {
         id: 102,
         product_name: "Roti",
         price: 10000,
-        order: { id: 11, payment_method_title: "QRIS" }
+        subtotal: 20000,
+        order: {
+          id: 11,
+          payment_method_title: "QRIS",
+          subtotal: 30000,
+          tax: 3150,
+          additional_fee: 1500,
+          order_charges: [
+            { charge_type: "tax", charge_title: "PPN", amount: 3150 },
+            { charge_type: "additional_fee", charge_title: "Biaya Service", amount: 1500 }
+          ]
+        }
       }
     },
     {
@@ -278,7 +297,8 @@ test("bookkeeping builds export detail rows with allocated charges and older-ord
     row.totalAmount
   ]), [
     ["2026-11-11", "Kopi Susu", 10000, 0, 10000, 500, 1050, 11550],
-    ["2026-11-11", "Roti", 20000, 11000, 10000, 677.42, 1422.58, 12100],
+    ["2026-11-11", "Roti", 20000, 0, 20000, 1000, 2100, 23100],
+    ["2026-11-12", "Roti", 0, 11000, -10000, -322.58, -677.42, -11000],
     ["2026-11-12", "Menu lama", 0, 5000, 0, 0, 0, -5000]
   ]);
 });

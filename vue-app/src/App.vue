@@ -1928,7 +1928,7 @@ onUnmounted(() => {
             <template v-else>
               <div class="dashboard-sales-stats">
                 <article class="card dashboard-sales-stat highlight">
-                  <small>Total penjualan</small>
+                  <small>Penjualan setelah refund</small>
                   <strong>{{ formatCurrency(dashboardSales.total_sales) }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">
@@ -2237,7 +2237,7 @@ onUnmounted(() => {
         </section>
       </main>
     </div>
-    <footer class="app-footer">Versi Vue · tahap verifikasi sebelum cutover.</footer>
+    <footer class="app-footer">KoPinisi Hub v1.0</footer>
   </div>
 </template>
 

@@ -21,6 +21,9 @@ let requestVersion = 0;
 
 watchForToast(errorMessage);
 
+const totalNetItemSalesAmount = computed(() =>
+  report.value.itemRows.reduce((total, item) => total + item.netItemSalesAmount, 0)
+);
 const totalItemSalesAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0)
 );
@@ -198,8 +201,8 @@ onMounted(loadReport);
         <strong>{{ formatCount(report.totals.orderCount) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Item terjual</small>
-        <strong>{{ formatCount(report.totals.quantitySold) }}</strong>
+        <small>Item bersih terjual</small>
+        <strong>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
         <small>Item refund</small>
@@ -318,32 +321,41 @@ onMounted(loadReport);
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap nominal per item</h2>
-          <p>Nilai penjualan item adalah subtotal produk; nominal refund mengikuti refund aktual, termasuk alokasi pajak/biaya pesanan.</p>
+          <p>Penjualan item bersih mengurangi nilai produk yang direfund (sebelum pajak/biaya); nominal refund mencakup alokasi pajak/biaya.</p>
         </div>
       </div>
       <div class="bookkeeping-table-wrap">
         <table class="bookkeeping-table bookkeeping-nominal-table">
           <thead>
-            <tr><th>Item Name</th><th>Category</th><th>Qty Sold</th><th>Nilai Penjualan Item</th><th>Nominal Refund</th></tr>
+            <tr>
+              <th>Item Name</th><th>Category</th><th>Qty Terjual</th><th>Qty Refund</th>
+              <th>Qty Bersih</th><th>Penjualan Item Kotor</th><th>Nominal Refund</th><th>Penjualan Item Bersih</th>
+            </tr>
           </thead>
           <tbody>
             <tr v-for="item in report.itemRows" :key="item.id || item.name">
               <td>{{ item.name }}</td>
               <td>{{ item.category }}</td>
               <td>{{ formatCount(item.quantitySold) }}</td>
+              <td>{{ formatCount(item.quantityRefunded) }}</td>
+              <td>{{ formatCount(item.netQuantity) }}</td>
               <td>{{ formatCurrency(item.itemSalesAmount) }}</td>
               <td>{{ formatCurrency(item.refundAmount) }}</td>
+              <td>{{ formatCurrency(item.netItemSalesAmount) }}</td>
             </tr>
             <tr v-if="!report.itemRows.length">
-              <td colspan="5" class="bookkeeping-empty">Tidak ada nominal pada rentang tanggal ini.</td>
+              <td colspan="8" class="bookkeeping-empty">Tidak ada nominal pada rentang tanggal ini.</td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
               <th colspan="2">Totals:</th>
               <th>{{ formatCount(report.totals.quantitySold) }}</th>
+              <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
+              <th>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</th>
               <th>{{ formatCurrency(totalItemSalesAmount) }}</th>
               <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
+              <th>{{ formatCurrency(totalNetItemSalesAmount) }}</th>
             </tr>
           </tfoot>
         </table>

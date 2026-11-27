@@ -5,6 +5,7 @@ import {
   formatCrewTicketEscPos,
   formatCustomerReceipt,
   formatCustomerReceiptEscPos,
+  formatReceiptChargePercentage,
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
   getRefundReceiptItems,
@@ -345,6 +346,12 @@ test("refund preview allocates each refunded item's taxes from the order charges
   assert.equal(items[1].baseAmount, 20000);
 });
 
+test("refund receipt charge percentages omit fractional digits", () => {
+  assert.equal(formatReceiptChargePercentage(10.5), "10%");
+  assert.equal(formatReceiptChargePercentage(5), "5%");
+  assert.equal(formatReceiptChargePercentage(null), "");
+});
+
 test("refund ESC/POS receipt prints each refunded item's tax breakdown", () => {
   const receipt = formatRefundReceiptEscPos({
     displayOrderNumber: 123,
@@ -352,7 +359,7 @@ test("refund ESC/POS receipt prints each refunded item's tax breakdown", () => {
     tax: 3800,
     additional_fee: 1900,
     order_charges: [
-      { charge_type: "tax", charge_title: "PPN", percentage: 10, amount: 3800 },
+      { charge_type: "tax", charge_title: "PPN", percentage: 10.5, amount: 3800 },
       { charge_type: "additional_fee", charge_title: "Tax Service", percentage: 5, amount: 1900 }
     ],
     order_items: [
@@ -385,6 +392,7 @@ test("refund ESC/POS receipt prints each refunded item's tax breakdown", () => {
   assert.match(text, /Americano x 1\s+Rp 20\.000/);
   assert.doesNotMatch(text, /Kopi Susu x 1\s+Rp 20\.700/);
   assert.match(text, /PPN \(10%\)\s+Rp 1\.800/);
+  assert.doesNotMatch(text, /PPN \(10,5%\)/);
   assert.match(text, /Tax Service \(5%\)\s+Rp 900/);
   assert.ok(text.indexOf("Americano x 1") > text.indexOf("Tax Service (5%)"));
   assert.match(text, /Total Refund\s+Rp 43\.700/);

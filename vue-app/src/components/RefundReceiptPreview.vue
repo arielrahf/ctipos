@@ -4,6 +4,7 @@ import logoUrl from "../../../logo nota.webp";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatReceiptCustomerName,
+  formatReceiptChargePercentage,
   formatReceiptDate,
   formatReceiptTime,
   getRefundReceiptItems,
@@ -70,7 +71,7 @@ const refundDate = computed(() => items.value
         </div>
         <div v-if="props.showItemCharges && item.refundCharges.length" class="kasir-refund-receipt-item-charges">
           <small v-for="charge in item.refundCharges" :key="`${charge.title}-${charge.percentage}`">
-            {{ charge.title }}<template v-if="charge.percentage !== null"> ({{ Number(charge.percentage).toLocaleString("id-ID", { maximumFractionDigits: 2 }) }}%)</template>:
+            {{ charge.title }}<template v-if="formatReceiptChargePercentage(charge.percentage)"> ({{ formatReceiptChargePercentage(charge.percentage) }})</template>:
             {{ props.formatRupiah(charge.amount) }}
           </small>
         </div>

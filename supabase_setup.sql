@@ -2595,41 +2595,89 @@ begin
     where order_row.created_at >= (p_start_date::timestamp at time zone 'Asia/Jakarta')
       and order_row.created_at < ((p_end_date + 1)::timestamp at time zone 'Asia/Jakarta')
   ),
+  filtered_refunds as (
+    select refund_row.created_at,
+           order_row.order_type,
+           item.product_name,
+           refund_row.quantity,
+           refund_row.amount,
+           least(
+             greatest(refund_row.amount, 0),
+             greatest(item.price, 0) * refund_row.quantity
+           )::numeric as refunded_item_value
+    from public.order_item_refunds as refund_row
+    join public.order_items as item on item.id = refund_row.order_item_id
+    join public.orders as order_row on order_row.id = item.order_id
+    where refund_row.created_at >= (p_start_date::timestamp at time zone 'Asia/Jakarta')
+      and refund_row.created_at < ((p_end_date + 1)::timestamp at time zone 'Asia/Jakarta')
+  ),
+  product_activity as (
+    select item.product_name,
+           item.quantity::bigint as quantity_delta,
+           item.subtotal::numeric as sales_delta
+    from filtered_orders as order_row
+    join public.order_items as item on item.order_id = order_row.id
+    union all
+    select refund.product_name,
+           -refund.quantity::bigint as quantity_delta,
+           -refund.refunded_item_value as sales_delta
+    from filtered_refunds as refund
+  ),
+  daily_order_sales as (
+    select order_row.order_date as sale_date,
+           sum(order_row.total)::numeric as total_sales,
+           count(order_row.id)::integer as order_count
+    from filtered_orders as order_row
+    group by order_row.order_date
+  ),
+  daily_refund_sales as (
+    select (refund.created_at at time zone 'Asia/Jakarta')::date as sale_date,
+           sum(refund.amount)::numeric as refund_total
+    from filtered_refunds as refund
+    group by (refund.created_at at time zone 'Asia/Jakarta')::date
+  ),
   daily_sales as (
     select calendar.day::date as sale_date,
-           coalesce(sum(order_row.total), 0)::numeric as total_sales,
-           count(order_row.id)::integer as order_count
+           coalesce(order_sales.total_sales, 0) - coalesce(refund_sales.refund_total, 0) as total_sales,
+           coalesce(order_sales.order_count, 0)::integer as order_count
     from generate_series(
       p_start_date::timestamp,
       p_end_date::timestamp,
       interval '1 day'
     ) as calendar(day)
-    left join filtered_orders as order_row
-      on order_row.order_date = calendar.day::date
-    group by calendar.day
+    left join daily_order_sales as order_sales
+      on order_sales.sale_date = calendar.day::date
+    left join daily_refund_sales as refund_sales
+      on refund_sales.sale_date = calendar.day::date
   ),
   top_products as (
-    select item.product_name,
-           sum(item.quantity)::bigint as quantity_sold,
-           sum(item.subtotal)::numeric as sales_total
-    from filtered_orders as order_row
-    join public.order_items as item on item.order_id = order_row.id
-    group by item.product_name
-    order by sum(item.quantity) desc, sum(item.subtotal) desc, item.product_name
+    select activity.product_name,
+           sum(activity.quantity_delta)::bigint as quantity_sold,
+           greatest(sum(activity.sales_delta), 0)::numeric as sales_total
+    from product_activity as activity
+    group by activity.product_name
+    having sum(activity.quantity_delta) > 0
+    order by sum(activity.quantity_delta) desc, sum(activity.sales_delta) desc, activity.product_name
     limit 5
   )
   select jsonb_build_object(
     'total_sales',
-      coalesce((select sum(order_row.total) from filtered_orders as order_row), 0),
+      coalesce((select sum(order_row.total) from filtered_orders as order_row), 0)
+        - coalesce((select sum(refund.amount) from filtered_refunds as refund), 0),
     'order_count',
       (select count(*) from filtered_orders),
     'average_order',
-      coalesce((select avg(order_row.total) from filtered_orders as order_row), 0),
+      case
+        when (select count(*) from filtered_orders) = 0 then 0
+        else (
+          coalesce((select sum(order_row.total) from filtered_orders as order_row), 0)
+            - coalesce((select sum(refund.amount) from filtered_refunds as refund), 0)
+        ) / (select count(*) from filtered_orders)
+      end,
     'items_sold',
       coalesce((
-        select sum(item.quantity)
-        from filtered_orders as order_row
-        join public.order_items as item on item.order_id = order_row.id
+        select sum(activity.quantity_delta)
+        from product_activity as activity
       ), 0),
     'daily_sales',
       coalesce((
@@ -2662,6 +2710,8 @@ begin
           'total_sales',
             coalesce((
               select sum(total) from filtered_orders where order_type = 'Dine In'
+            ), 0) - coalesce((
+              select sum(amount) from filtered_refunds where order_type = 'Dine In'
             ), 0)
         ),
         'Take Away', jsonb_build_object(
@@ -2670,6 +2720,8 @@ begin
           'total_sales',
             coalesce((
               select sum(total) from filtered_orders where order_type = 'Take Away'
+            ), 0) - coalesce((
+              select sum(amount) from filtered_refunds where order_type = 'Take Away'
             ), 0)
         )
       )
