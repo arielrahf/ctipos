@@ -26,6 +26,7 @@ const actionPending = ref("");
 const photoAction = ref("");
 const cameraOpen = ref(false);
 const cameraStarting = ref(false);
+const cameraStatus = ref("");
 const cameraVideo = ref(null);
 const capturedPhoto = ref(null);
 const capturedPhotoUrl = ref("");
@@ -159,6 +160,7 @@ async function reloadAttendance() {
 
 function closeCamera() {
   cameraOpen.value = false;
+  cameraStatus.value = "";
   photoAction.value = "";
   cameraStream?.getTracks().forEach(track => track.stop());
   cameraStream = null;
@@ -212,6 +214,47 @@ function waitForVideoFrame(video) {
   });
 }
 
+function requestCameraStream() {
+  let settled = false;
+  let timeoutId;
+  const request = navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: "user" } }
+  });
+  return new Promise((resolve, reject) => {
+    timeoutId = window.setTimeout(() => {
+      settled = true;
+      reject(new Error("Permintaan kamera tidak merespons. Tutup lalu buka kembali aplikasi."));
+    }, 15000);
+    request.then(stream => {
+      if (settled) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timeoutId);
+      resolve(stream);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      reject(error);
+    });
+  });
+}
+
+function playVideoWithTimeout(video) {
+  let timeoutId;
+  return Promise.race([
+    video.play(),
+    new Promise((resolve, reject) => {
+      timeoutId = window.setTimeout(() => {
+        reject(new Error("Izin kamera diberikan, tetapi pratinjau video tidak dapat diputar."));
+      }, 8000);
+    })
+  ]).finally(() => window.clearTimeout(timeoutId));
+}
+
 async function choosePhoto(action) {
   if ((action === "clock_in" && !canClockIn.value) ||
       (action === "clock_out" && !canClockOut.value)) return;
@@ -223,17 +266,16 @@ async function choosePhoto(action) {
   photoAction.value = action;
   cameraOpen.value = true;
   cameraStarting.value = true;
+  cameraStatus.value = "Meminta akses kamera...";
   errorMessage.value = "";
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: "user" } }
-    });
+    const stream = await requestCameraStream();
     if (!cameraOpen.value) {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
     cameraStream = stream;
+    cameraStatus.value = "Menyiapkan pratinjau kamera...";
     await nextTick();
     if (!cameraVideo.value || !cameraOpen.value) {
       closeCamera();
@@ -245,7 +287,7 @@ async function choosePhoto(action) {
     video.playsInline = true;
     video.setAttribute("webkit-playsinline", "");
     video.srcObject = stream;
-    await video.play();
+    await playVideoWithTimeout(video);
     await waitForVideoFrame(video);
   } catch (error) {
     console.error("Akses kamera absensi gagal:", error);
@@ -253,6 +295,7 @@ async function choosePhoto(action) {
     errorMessage.value = cameraPermissionError(error);
   } finally {
     cameraStarting.value = false;
+    cameraStatus.value = "";
   }
 }
 
@@ -638,7 +681,7 @@ onUnmounted(closeCamera);
               <p>Ambil foto, periksa hasilnya, lalu kirim absensi. Kamu bisa mengambil ulang foto.</p>
             </div>
           </header>
-          <p v-if="cameraStarting" class="muted">Meminta izin dan menyalakan kamera...</p>
+          <p v-if="cameraStarting" class="muted">{{ cameraStatus }}</p>
           <video
             ref="cameraVideo"
             class="attendance-camera-preview"
