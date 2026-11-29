@@ -26,6 +26,7 @@ const actionPending = ref("");
 const photoAction = ref("");
 const cameraOpen = ref(false);
 const cameraStarting = ref(false);
+const cameraPreviewReady = ref(false);
 const cameraStatus = ref("");
 const cameraVideo = ref(null);
 const capturedPhoto = ref(null);
@@ -160,6 +161,7 @@ async function reloadAttendance() {
 
 function closeCamera() {
   cameraOpen.value = false;
+  cameraPreviewReady.value = false;
   cameraStatus.value = "";
   photoAction.value = "";
   cameraStream?.getTracks().forEach(track => track.stop());
@@ -287,15 +289,34 @@ async function choosePhoto(action) {
     video.playsInline = true;
     video.setAttribute("webkit-playsinline", "");
     video.srcObject = stream;
-    await playVideoWithTimeout(video);
-    await waitForVideoFrame(video);
+    cameraStatus.value = "Izin kamera aktif. Tekan Nyalakan kamera untuk membuka pratinjau.";
   } catch (error) {
     console.error("Akses kamera absensi gagal:", error);
     closeCamera();
     errorMessage.value = cameraPermissionError(error);
   } finally {
     cameraStarting.value = false;
+  }
+}
+
+async function startCameraPreview() {
+  const video = cameraVideo.value;
+  if (!cameraOpen.value || !cameraStream || !video || cameraStarting.value) return;
+  cameraStarting.value = true;
+  cameraStatus.value = "Menyalakan pratinjau kamera...";
+  errorMessage.value = "";
+  try {
+    await playVideoWithTimeout(video);
+    await waitForVideoFrame(video);
+    cameraPreviewReady.value = true;
     cameraStatus.value = "";
+  } catch (error) {
+    console.error("Pratinjau kamera absensi gagal diputar:", error);
+    cameraPreviewReady.value = false;
+    errorMessage.value = cameraPermissionError(error);
+    cameraStatus.value = "Tekan Nyalakan kamera untuk mencoba lagi.";
+  } finally {
+    cameraStarting.value = false;
   }
 }
 
@@ -306,11 +327,8 @@ async function captureAttendancePhoto() {
     errorMessage.value = "Kamera belum siap. Tutup lalu buka kamera kembali.";
     return;
   }
-  try {
-    await video.play();
-  } catch (error) {
-    console.error("Pratinjau kamera absensi belum dapat diputar:", error);
-    errorMessage.value = "Pratinjau kamera belum siap. Coba lagi atau tutup lalu buka kamera.";
+  if (!cameraPreviewReady.value) {
+    errorMessage.value = "Nyalakan pratinjau kamera terlebih dahulu.";
     return;
   }
   if (!video.videoWidth || !video.videoHeight) {
@@ -353,10 +371,12 @@ async function retakeAttendancePhoto() {
   }
 
   try {
-    await video.play();
+    await playVideoWithTimeout(video);
+    await waitForVideoFrame(video);
   } catch (error) {
     console.error("Pratinjau kamera absensi gagal dilanjutkan:", error);
-    errorMessage.value = "Pratinjau kamera belum siap. Coba lagi atau tutup lalu buka kamera.";
+    cameraPreviewReady.value = false;
+    errorMessage.value = cameraPermissionError(error);
   }
 }
 
@@ -681,7 +701,7 @@ onUnmounted(closeCamera);
               <p>Ambil foto, periksa hasilnya, lalu kirim absensi. Kamu bisa mengambil ulang foto.</p>
             </div>
           </header>
-          <p v-if="cameraStarting" class="muted">{{ cameraStatus }}</p>
+          <p v-if="cameraStatus" class="muted">{{ cameraStatus }}</p>
           <video
             ref="cameraVideo"
             class="attendance-camera-preview"
@@ -702,10 +722,10 @@ onUnmounted(closeCamera);
             <button
               class="primary-button attendance-capture-button"
               type="button"
-              :disabled="Boolean(actionPending)"
-              @click="capturedPhoto ? retakeAttendancePhoto() : captureAttendancePhoto()"
+              :disabled="Boolean(actionPending) || cameraStarting"
+              @click="capturedPhoto ? retakeAttendancePhoto() : cameraPreviewReady ? captureAttendancePhoto() : startCameraPreview()"
             >
-              {{ capturedPhoto ? "Ambil ulang" : "Ambil foto" }}
+              {{ capturedPhoto ? "Ambil ulang" : cameraPreviewReady ? "Ambil foto" : "Nyalakan kamera" }}
             </button>
             <button class="attendance-refresh" type="button" @click="closeCamera">Batal</button>
             <button
