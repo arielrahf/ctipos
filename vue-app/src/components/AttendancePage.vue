@@ -329,6 +329,17 @@ async function startCameraPreview() {
   cameraStatus.value = "Menyalakan pratinjau kamera...";
   errorMessage.value = "";
   try {
+    const activeTrack = cameraStream.getVideoTracks()[0];
+    if (!activeTrack || activeTrack.readyState !== "live") {
+      cameraStatus.value = "Membuka ulang koneksi kamera...";
+      const stream = await requestCameraStream();
+      if (!cameraOpen.value) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      cameraStream = stream;
+      video.srcObject = stream;
+    }
     await playAndWaitForVideoFrame(video);
     cameraPreviewReady.value = true;
     cameraStatus.value = "";
