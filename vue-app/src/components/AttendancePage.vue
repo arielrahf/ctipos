@@ -377,6 +377,8 @@ async function captureAttendancePhoto() {
     canvas.height = Math.round(video.videoHeight * scale);
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Perangkat tidak dapat memproses foto kamera.");
+    context.translate(canvas.width, 0);
+    context.scale(-1, 1);
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
     photoBlob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.86));
     if (!photoBlob) throw new Error("Foto kamera gagal dibuat.");
@@ -736,7 +738,7 @@ onUnmounted(closeCamera);
           <p v-if="cameraStatus" class="muted">{{ cameraStatus }}</p>
           <video
             ref="cameraVideo"
-            class="attendance-camera-preview"
+            class="attendance-camera-preview attendance-camera-live"
             v-show="!capturedPhotoUrl"
             autoplay
             playsinline
@@ -877,6 +879,7 @@ onUnmounted(closeCamera);
 .attendance-modal-close { width: 34px; height: 34px; border: 0; border-radius: 50%; background: #f1f5f4; color: #53656c; font-size: 23px; cursor: pointer; }
 .attendance-camera-modal { display: grid; gap: 12px; }
 .attendance-camera-preview { width: 100%; max-height: 60dvh; border-radius: 10px; background: #152729; object-fit: cover; }
+.attendance-camera-live { transform: scaleX(-1); }
 .attendance-camera-captured { object-fit: contain; }
 .attendance-camera-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .attendance-camera-actions button { min-height: 40px; }
