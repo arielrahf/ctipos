@@ -188,6 +188,30 @@ function cameraPermissionError(error) {
   return `Kamera gagal dibuka: ${error.message || "kesalahan tidak diketahui."}`;
 }
 
+function waitForVideoFrame(video) {
+  if (video.videoWidth && video.videoHeight) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let timeoutId;
+    const cleanup = () => {
+      window.clearTimeout(timeoutId);
+      video.removeEventListener("loadeddata", checkFrame);
+      video.removeEventListener("resize", checkFrame);
+    };
+    const checkFrame = () => {
+      if (!video.videoWidth || !video.videoHeight) return;
+      cleanup();
+      resolve();
+    };
+    video.addEventListener("loadeddata", checkFrame);
+    video.addEventListener("resize", checkFrame);
+    timeoutId = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("Kamera belum mengirimkan gambar. Tutup aplikasi kamera lain lalu coba lagi."));
+    }, 10000);
+    checkFrame();
+  });
+}
+
 async function choosePhoto(action) {
   if ((action === "clock_in" && !canClockIn.value) ||
       (action === "clock_out" && !canClockOut.value)) return;
@@ -215,16 +239,14 @@ async function choosePhoto(action) {
       closeCamera();
       return;
     }
-    cameraVideo.value.srcObject = stream;
-    const playback = cameraVideo.value.play();
-    if (playback && typeof playback.catch === "function") {
-      void playback.catch(error => {
-        console.error("Pratinjau kamera absensi gagal diputar:", error);
-        if (cameraOpen.value) {
-          errorMessage.value = "Pratinjau kamera belum siap. Coba ambil foto lagi atau tutup lalu buka kamera.";
-        }
-      });
-    }
+    const video = cameraVideo.value;
+    video.muted = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.setAttribute("webkit-playsinline", "");
+    video.srcObject = stream;
+    await video.play();
+    await waitForVideoFrame(video);
   } catch (error) {
     console.error("Akses kamera absensi gagal:", error);
     closeCamera();
