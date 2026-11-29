@@ -192,27 +192,62 @@ function cameraPermissionError(error) {
   return `Kamera gagal dibuka: ${error.message || "kesalahan tidak diketahui."}`;
 }
 
-function waitForVideoFrame(video) {
-  if (video.videoWidth && video.videoHeight) return Promise.resolve();
+function playAndWaitForVideoFrame(video) {
   return new Promise((resolve, reject) => {
+    let settled = false;
     let timeoutId;
+    let videoFrameCallbackId;
     const cleanup = () => {
       window.clearTimeout(timeoutId);
-      video.removeEventListener("loadeddata", checkFrame);
-      video.removeEventListener("resize", checkFrame);
+      video.removeEventListener("loadeddata", checkReady);
+      video.removeEventListener("playing", checkReady);
+      video.removeEventListener("resize", checkReady);
+      if (videoFrameCallbackId && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(videoFrameCallbackId);
+      }
     };
-    const checkFrame = () => {
-      if (!video.videoWidth || !video.videoHeight) return;
+    const finish = error => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      resolve();
+      if (error) reject(error);
+      else resolve();
     };
-    video.addEventListener("loadeddata", checkFrame);
-    video.addEventListener("resize", checkFrame);
+    const hasFrame = () =>
+      !video.paused &&
+      video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0;
+    const checkReady = () => {
+      if (hasFrame()) finish();
+    };
+    const checkVideoFrame = () => {
+      checkReady();
+      if (!settled && video.requestVideoFrameCallback) {
+        videoFrameCallbackId = video.requestVideoFrameCallback(checkVideoFrame);
+      }
+    };
+    video.addEventListener("loadeddata", checkReady);
+    video.addEventListener("playing", checkReady);
+    video.addEventListener("resize", checkReady);
     timeoutId = window.setTimeout(() => {
-      cleanup();
-      reject(new Error("Kamera belum mengirimkan gambar. Tutup aplikasi kamera lain lalu coba lagi."));
+      const track = video.srcObject?.getVideoTracks?.()[0];
+      finish(new Error(
+        `Pratinjau tidak menerima frame (kamera ${track?.readyState || "unknown"}, video ${video.videoWidth}x${video.videoHeight}).`
+      ));
     }, 10000);
-    checkFrame();
+    if (video.requestVideoFrameCallback) {
+      videoFrameCallbackId = video.requestVideoFrameCallback(checkVideoFrame);
+    }
+    try {
+      const playback = video.play();
+      if (playback && typeof playback.catch === "function") {
+        playback.catch(error => finish(error));
+      }
+    } catch (error) {
+      finish(error);
+    }
+    checkReady();
   });
 }
 
@@ -243,18 +278,6 @@ function requestCameraStream() {
       reject(error);
     });
   });
-}
-
-function playVideoWithTimeout(video) {
-  let timeoutId;
-  return Promise.race([
-    video.play(),
-    new Promise((resolve, reject) => {
-      timeoutId = window.setTimeout(() => {
-        reject(new Error("Izin kamera diberikan, tetapi pratinjau video tidak dapat diputar."));
-      }, 8000);
-    })
-  ]).finally(() => window.clearTimeout(timeoutId));
 }
 
 async function choosePhoto(action) {
@@ -306,8 +329,7 @@ async function startCameraPreview() {
   cameraStatus.value = "Menyalakan pratinjau kamera...";
   errorMessage.value = "";
   try {
-    await playVideoWithTimeout(video);
-    await waitForVideoFrame(video);
+    await playAndWaitForVideoFrame(video);
     cameraPreviewReady.value = true;
     cameraStatus.value = "";
   } catch (error) {
@@ -371,8 +393,7 @@ async function retakeAttendancePhoto() {
   }
 
   try {
-    await playVideoWithTimeout(video);
-    await waitForVideoFrame(video);
+    await playAndWaitForVideoFrame(video);
   } catch (error) {
     console.error("Pratinjau kamera absensi gagal dilanjutkan:", error);
     cameraPreviewReady.value = false;
