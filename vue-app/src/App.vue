@@ -2305,7 +2305,7 @@ onUnmounted(() => {
         </section>
       </main>
     </div>
-    <footer class="app-footer">KoPinisi Hub v1.0</footer>
+    <footer class="app-footer">KoPinisi Hub v1.1</footer>
   </div>
 </template>
 
