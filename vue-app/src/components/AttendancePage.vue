@@ -312,23 +312,6 @@ async function choosePhoto(action) {
     video.playsInline = true;
     video.setAttribute("webkit-playsinline", "");
     video.srcObject = stream;
-    cameraStatus.value = "Izin kamera aktif. Tekan Nyalakan kamera untuk membuka pratinjau.";
-  } catch (error) {
-    console.error("Akses kamera absensi gagal:", error);
-    closeCamera();
-    errorMessage.value = cameraPermissionError(error);
-  } finally {
-    cameraStarting.value = false;
-  }
-}
-
-async function startCameraPreview() {
-  const video = cameraVideo.value;
-  if (!cameraOpen.value || !cameraStream || !video || cameraStarting.value) return;
-  cameraStarting.value = true;
-  cameraStatus.value = "Menyalakan pratinjau kamera...";
-  errorMessage.value = "";
-  try {
     const activeTrack = cameraStream.getVideoTracks()[0];
     if (!activeTrack || activeTrack.readyState !== "live") {
       cameraStatus.value = "Membuka ulang koneksi kamera...";
@@ -344,10 +327,9 @@ async function startCameraPreview() {
     cameraPreviewReady.value = true;
     cameraStatus.value = "";
   } catch (error) {
-    console.error("Pratinjau kamera absensi gagal diputar:", error);
-    cameraPreviewReady.value = false;
+    console.error("Akses kamera absensi gagal:", error);
+    closeCamera();
     errorMessage.value = cameraPermissionError(error);
-    cameraStatus.value = "Tekan Nyalakan kamera untuk mencoba lagi.";
   } finally {
     cameraStarting.value = false;
   }
@@ -757,9 +739,9 @@ onUnmounted(closeCamera);
               class="primary-button attendance-capture-button"
               type="button"
               :disabled="Boolean(actionPending) || cameraStarting"
-              @click="capturedPhoto ? retakeAttendancePhoto() : cameraPreviewReady ? captureAttendancePhoto() : startCameraPreview()"
+              @click="capturedPhoto ? retakeAttendancePhoto() : captureAttendancePhoto()"
             >
-              {{ capturedPhoto ? "Ambil ulang" : cameraPreviewReady ? "Ambil foto" : "Nyalakan kamera" }}
+              {{ capturedPhoto ? "Ambil ulang" : "Ambil foto" }}
             </button>
             <button class="attendance-refresh" type="button" @click="closeCamera">Batal</button>
             <button
