@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { getBookkeepingDateRange } from "../domain/bookkeeping.js";
 import { watchForToast } from "../domain/toast.js";
@@ -41,6 +41,8 @@ const cashierReservationsError = ref("");
 const cashierHistoryTab = ref("orders");
 const cashierFromDate = ref("");
 const cashierToDate = ref("");
+const cashierPageSize = ref(10);
+const cashierPageIndex = ref(0);
 const cashierOrderMessage = ref("");
 const selectedCashierOrder = ref(null);
 const deletingCashierOrder = ref(null);
@@ -55,7 +57,9 @@ const deletingCashierReservation = ref(null);
 const cashierReservationDeletePending = ref(false);
 const cashierReservationDeleteError = ref("");
 const pageIndex = ref(0);
-const expandedDates = ref(new Set());
+const selectedDetailDay = ref(null);
+const historyDetailDialog = ref(null);
+const historyDetailTrigger = ref(null);
 const deletingDate = ref("");
 const deleteError = ref("");
 const requestVersion = ref(0);
@@ -119,6 +123,7 @@ const canExportDay = computed(() =>
   props.areas.includes(String(props.role || "").toLowerCase())
 );
 const canViewCashierHistory = computed(() => props.role === "admin");
+const cashierPageSizes = [10, 20, 30, 50, 100];
 const cashierHistoryPending = computed(() => {
   if (cashierHistoryTab.value === "shifts") {
     return cashierShiftsPending.value || cashierShiftDeletePending.value;
@@ -129,6 +134,30 @@ const cashierHistoryPending = computed(() => {
   }
   return cashierOrdersPending.value;
 });
+const activeCashierHistoryRows = computed(() => {
+  if (cashierHistoryTab.value === "shifts") return cashierShifts.value;
+  if (cashierHistoryTab.value === "refunds") return cashierRefunds.value;
+  if (cashierHistoryTab.value === "reservations") return cashierReservations.value;
+  return cashierOrders.value;
+});
+const cashierHistoryPageCount = computed(() =>
+  Math.max(1, Math.ceil(activeCashierHistoryRows.value.length / cashierPageSize.value))
+);
+const cashierHistoryPageRows = computed(() => {
+  const start = cashierPageIndex.value * cashierPageSize.value;
+  return activeCashierHistoryRows.value.slice(start, start + cashierPageSize.value);
+});
+const cashierHistoryRangeStart = computed(() =>
+  activeCashierHistoryRows.value.length
+    ? cashierPageIndex.value * cashierPageSize.value + 1
+    : 0
+);
+const cashierHistoryRangeEnd = computed(() =>
+  Math.min(
+    (cashierPageIndex.value + 1) * cashierPageSize.value,
+    activeCashierHistoryRows.value.length
+  )
+);
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
 
 const detailColumns = computed(() => {
@@ -520,12 +549,30 @@ function loadActiveCashierHistory() {
   }
 }
 
-watch(cashierHistoryTab, loadActiveCashierHistory);
+watch(cashierHistoryTab, () => {
+  cashierPageIndex.value = 0;
+  loadActiveCashierHistory();
+});
+watch(cashierPageSize, () => {
+  cashierPageIndex.value = 0;
+});
+watch(cashierHistoryPageCount, pageCount => {
+  if (cashierPageIndex.value >= pageCount) cashierPageIndex.value = pageCount - 1;
+});
+
+function changeCashierPage(pageIndex) {
+  cashierPageIndex.value = Math.max(0, Math.min(pageIndex, cashierHistoryPageCount.value - 1));
+}
+
+function applyCashierDateFilter() {
+  cashierPageIndex.value = 0;
+  loadActiveCashierHistory();
+}
 
 function clearCashierDateFilter() {
   cashierFromDate.value = "";
   cashierToDate.value = "";
-  loadActiveCashierHistory();
+  applyCashierDateFilter();
 }
 
 function changeArea(value) {
@@ -980,14 +1027,33 @@ function onSharedDataUpdated(event) {
 }
 
 function changeWeek(direction) {
+  closeDetails();
   pageIndex.value = Math.max(0, Math.min(weeks.value.length - 1, pageIndex.value + direction));
 }
 
-function toggleDetails(date) {
-  const next = new Set(expandedDates.value);
-  if (next.has(date)) next.delete(date);
-  else next.add(date);
-  expandedDates.value = next;
+function toggleDetails(day, event) {
+  if (selectedDetailDay.value?.date === day.date) {
+    closeDetails();
+    return;
+  }
+  historyDetailTrigger.value = event.currentTarget;
+  selectedDetailDay.value = day;
+}
+
+function closeDetails() {
+  const trigger = historyDetailTrigger.value;
+  const wasOpen = Boolean(selectedDetailDay.value);
+  historyDetailTrigger.value = null;
+  selectedDetailDay.value = null;
+  if (wasOpen && trigger) {
+    nextTick(() => {
+      if (trigger.isConnected) trigger.focus();
+    });
+  }
+}
+
+function handleHistoryDetailKeydown(event) {
+  if (event.key === "Escape") closeDetails();
 }
 
 function startDelete(day) {
@@ -1167,7 +1233,7 @@ async function confirmDelete() {
 
 watch(area, () => {
   pageIndex.value = 0;
-  expandedDates.value = new Set();
+  closeDetails();
   void loadHistory();
 });
 
@@ -1182,8 +1248,29 @@ onMounted(() => {
   void loadCashierOrders();
 });
 
+let previousBodyOverflow = "";
+let detailScrollLocked = false;
+watch(selectedDetailDay, async day => {
+  if (day) {
+    previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    detailScrollLocked = true;
+    window.addEventListener("keydown", handleHistoryDetailKeydown);
+    await nextTick();
+    historyDetailDialog.value?.focus();
+    return;
+  }
+  if (detailScrollLocked) {
+    document.body.style.overflow = previousBodyOverflow;
+    detailScrollLocked = false;
+  }
+  window.removeEventListener("keydown", handleHistoryDetailKeydown);
+});
+
 onUnmounted(() => {
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  window.removeEventListener("keydown", handleHistoryDetailKeydown);
+  if (detailScrollLocked) document.body.style.overflow = previousBodyOverflow;
 });
 </script>
 
@@ -1298,8 +1385,8 @@ onUnmounted(() => {
                     type="button"
                     class="view-button"
                     :aria-label="`Lihat detail inventory ${day.date}`"
-                    :aria-expanded="expandedDates.has(day.date)"
-                    @click="toggleDetails(day.date)"
+                    :aria-expanded="selectedDetailDay?.date === day.date"
+                    @click="toggleDetails(day, $event)"
                   >
                     <span aria-hidden="true">◉</span>
                   </button>
@@ -1315,53 +1402,86 @@ onUnmounted(() => {
                   </button>
                 </td>
               </tr>
-              <tr v-if="expandedDates.has(day.date)" class="detail-row">
-                <td :colspan="6 + (showLegacyDaily ? 2 : 0) + (canExportDay ? 1 : 0) + (canDelete ? 1 : 0)">
-                  <div class="detail-content">
-                    <section
-                      v-for="snapshot in shiftSnapshots(day)"
-                      :key="`${day.date}-${snapshot.label}`"
-                      class="shift-snapshot"
-                    >
-                      <h2>{{ snapshot.label }}</h2>
-                      <p class="snapshot-meta">
-                        Pengisi: {{ displayName(snapshot.by) }} · {{ formatTimestamp(snapshot.submittedAt) }}
-                      </p>
-                      <div class="table-scroll">
-                        <table class="items-table">
-                          <thead>
-                            <tr>
-                              <th v-for="column in detailColumns" :key="column.key">
-                                {{ column.label }}
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr v-for="(item, index) in snapshot.items || []" :key="`${item.name || 'item'}-${index}`">
-                              <td v-for="column in detailColumns" :key="column.key">
-                                {{ valueForCell(item, column, snapshot.label) }}
-                              </td>
-                            </tr>
-                            <tr v-if="!snapshot.items?.length">
-                              <td :colspan="detailColumns.length" class="empty-detail">
-                                Tidak ada rincian item pada snapshot ini.
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
-                    </section>
-                    <p v-if="!shiftSnapshots(day).length" class="empty-detail">
-                      Belum ada detail submit untuk tanggal ini.
-                    </p>
-                  </div>
-                </td>
-              </tr>
             </template>
           </tbody>
         </table>
       </div>
     </div>
+
+    <Teleport to="body">
+      <Transition name="history-detail">
+        <div
+          v-if="selectedDetailDay"
+          class="history-detail-overlay"
+          role="presentation"
+          @click.self="closeDetails"
+        >
+          <section
+            ref="historyDetailDialog"
+            class="history-detail-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="history-detail-title"
+            tabindex="-1"
+          >
+            <header class="history-detail-heading">
+              <div>
+                <p class="eyebrow">DETAIL HISTORY INVENTORY</p>
+                <h2 id="history-detail-title">Tanggal {{ selectedDetailDay.date }}</h2>
+              </div>
+              <button
+                type="button"
+                class="history-detail-close"
+                aria-label="Tutup detail history"
+                @click="closeDetails"
+              >
+                ×
+              </button>
+            </header>
+            <div class="history-detail-body">
+              <div class="detail-content">
+                <section
+                  v-for="snapshot in shiftSnapshots(selectedDetailDay)"
+                  :key="`${selectedDetailDay.date}-${snapshot.label}`"
+                  class="shift-snapshot"
+                >
+                  <h2>{{ snapshot.label }}</h2>
+                  <p class="snapshot-meta">
+                    Pengisi: {{ displayName(snapshot.by) }} · {{ formatTimestamp(snapshot.submittedAt) }}
+                  </p>
+                  <div class="table-scroll">
+                    <table class="items-table">
+                      <thead>
+                        <tr>
+                          <th v-for="column in detailColumns" :key="column.key">
+                            {{ column.label }}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="(item, index) in snapshot.items || []" :key="`${item.name || 'item'}-${index}`">
+                          <td v-for="column in detailColumns" :key="column.key">
+                            {{ valueForCell(item, column, snapshot.label) }}
+                          </td>
+                        </tr>
+                        <tr v-if="!snapshot.items?.length">
+                          <td :colspan="detailColumns.length" class="empty-detail">
+                            Tidak ada rincian item pada snapshot ini.
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+                <p v-if="!shiftSnapshots(selectedDetailDay).length" class="empty-detail">
+                  Belum ada detail submit untuk tanggal ini.
+                </p>
+              </div>
+            </div>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
 
     <section v-if="canViewCashierHistory" class="cashier-history-section">
       <header class="cashier-history-heading">
@@ -1415,7 +1535,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <form class="cashier-date-filter" @submit.prevent="loadActiveCashierHistory">
+      <form class="cashier-date-filter" @submit.prevent="applyCashierDateFilter">
         <label>
           <span>Dari tanggal</span>
           <input v-model="cashierFromDate" type="date" :disabled="cashierHistoryPending">
@@ -1469,7 +1589,7 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="order in cashierOrders" :key="order.id">
+              <tr v-for="order in cashierHistoryPageRows" :key="order.id">
                 <td>#{{ order.displayOrderNumber ?? order.id }}</td>
                 <td>{{ order.customer_name || "—" }}</td>
                 <td>{{ order.order_type || "—" }}</td>
@@ -1522,7 +1642,7 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="shift in cashierShifts" :key="shift.id">
+              <tr v-for="shift in cashierHistoryPageRows" :key="shift.id">
                 <td>{{ shift.employee_name || "Kasir" }}</td>
                 <td>{{ formatTimestamp(shift.started_at) }}</td>
                 <td>{{ formatTimestamp(shift.ended_at) }}</td>
@@ -1580,7 +1700,7 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="reservation in cashierReservations" :key="reservation.id">
+              <tr v-for="reservation in cashierHistoryPageRows" :key="reservation.id">
                 <td>{{ reservation.customer_name }}</td>
                 <td>{{ formatTimestamp(reservation.reserved_at) }}</td>
                 <td>{{ reservation.party_size }} orang</td>
@@ -1634,7 +1754,7 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="refund in cashierRefunds" :key="refund.id">
+              <tr v-for="refund in cashierHistoryPageRows" :key="refund.id">
                 <td>{{ formatTimestamp(refund.created_at) }}</td>
                 <td>{{ refund.order_item?.order?.display_order_number ?? refund.order_item?.order?.id ?? "—" }}</td>
                 <td>{{ refund.order_item?.order?.customer_name || "—" }}</td>
@@ -1647,6 +1767,55 @@ onUnmounted(() => {
           </table>
         </div>
       </template>
+      <div v-if="activeCashierHistoryRows.length" class="cashier-pagination">
+        <p class="cashier-pagination-range" role="status">
+          Menampilkan {{ cashierHistoryRangeStart }}–{{ cashierHistoryRangeEnd }}
+          dari {{ activeCashierHistoryRows.length }} data
+        </p>
+        <label class="cashier-page-size">
+          Baris per halaman
+          <select
+            v-model.number="cashierPageSize"
+            aria-label="Jumlah data History Kasir per halaman"
+            :disabled="cashierHistoryPending"
+          >
+            <option v-for="size in cashierPageSizes" :key="size" :value="size">{{ size }}</option>
+          </select>
+        </label>
+        <nav class="pagination cashier-pagination-controls" aria-label="Navigasi halaman History Kasir">
+          <button
+            type="button"
+            :disabled="cashierHistoryPending || cashierPageIndex === 0"
+            aria-label="Halaman pertama"
+            @click="changeCashierPage(0)"
+          >
+            Pertama
+          </button>
+          <button
+            type="button"
+            :disabled="cashierHistoryPending || cashierPageIndex === 0"
+            @click="changeCashierPage(cashierPageIndex - 1)"
+          >
+            Sebelumnya
+          </button>
+          <span>Halaman {{ cashierPageIndex + 1 }} dari {{ cashierHistoryPageCount }}</span>
+          <button
+            type="button"
+            :disabled="cashierHistoryPending || cashierPageIndex >= cashierHistoryPageCount - 1"
+            @click="changeCashierPage(cashierPageIndex + 1)"
+          >
+            Berikutnya
+          </button>
+          <button
+            type="button"
+            :disabled="cashierHistoryPending || cashierPageIndex >= cashierHistoryPageCount - 1"
+            aria-label="Halaman terakhir"
+            @click="changeCashierPage(cashierHistoryPageCount - 1)"
+          >
+            Terakhir
+          </button>
+        </nav>
+      </div>
     </section>
 
     <div v-if="deletingDate" class="confirmation-backdrop" role="presentation">
@@ -1890,6 +2059,54 @@ onUnmounted(() => {
   font-size: 0.82rem;
 }
 
+.cashier-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #e5ebe7;
+  border-radius: 0.75rem;
+  background: #fff;
+}
+
+.cashier-pagination-range {
+  margin: 0;
+  color: #66756e;
+  font-size: 0.84rem;
+}
+
+.cashier-page-size {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #52635b;
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+
+.cashier-page-size select {
+  min-height: 2.4rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid #ced8d2;
+  border-radius: 0.55rem;
+  background: #fff;
+  color: #23332d;
+  font: inherit;
+}
+
+.cashier-pagination-controls {
+  flex: 1 1 auto;
+  gap: 0.5rem;
+}
+
+.cashier-pagination-controls span {
+  color: #66756e;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+
 .eyebrow {
   margin: 0;
   color: #64746d;
@@ -2071,15 +2288,82 @@ onUnmounted(() => {
   color: #a4352a !important;
 }
 
-.detail-row > td {
-  padding: 0;
-  background: #fbfcfb;
+.history-detail-overlay {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: 1rem;
+  background: rgb(18 31 25 / 68%);
+}
+
+.history-detail-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(100%, 1100px);
+  max-height: calc(100vh - 2rem);
+  overflow: hidden;
+  border: 1px solid #e0e7e2;
+  border-radius: 0.9rem;
+  outline: none;
+  background: #fff;
+  box-shadow: 0 1.25rem 3rem rgb(0 0 0 / 28%);
+}
+
+.history-detail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid #e5ebe7;
+}
+
+.history-detail-heading h2 {
+  margin: 0.2rem 0 0;
+  font-size: 1.2rem;
+}
+
+.history-detail-close {
+  flex: 0 0 auto;
+  width: 2.5rem;
+  min-height: 2.5rem !important;
+  padding: 0 !important;
+  font-size: 1.6rem !important;
+  line-height: 1;
+}
+
+.history-detail-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem 1.25rem;
+}
+
+.history-detail-enter-active,
+.history-detail-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.history-detail-enter-active .history-detail-dialog,
+.history-detail-leave-active .history-detail-dialog {
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.history-detail-enter-from,
+.history-detail-leave-to {
+  opacity: 0;
+}
+
+.history-detail-enter-from .history-detail-dialog,
+.history-detail-leave-to .history-detail-dialog {
+  transform: translateY(14px) scale(0.97);
 }
 
 .detail-content {
   display: grid;
   gap: 1rem;
-  padding: 1rem;
 }
 
 .shift-snapshot {

@@ -1582,7 +1582,9 @@ drop policy if exists "shift swap participants can read requests" on public.sche
 create policy "shift swap participants can read requests"
 on public.schedule_shift_swap_requests for select
 to authenticated using (
-  requester_id = auth.uid() or recipient_id = auth.uid()
+  requester_id = auth.uid()
+  or recipient_id = auth.uid()
+  or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
 );
 
 drop policy if exists "leave requesters and admins can read leave requests" on public.schedule_leave_requests;

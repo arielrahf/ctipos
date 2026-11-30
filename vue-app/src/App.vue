@@ -79,6 +79,7 @@ const pages = [
 ];
 const email = ref("");
 const password = ref("");
+const showPassword = ref(false);
 const rememberMe = ref(false);
 const user = ref(null);
 const webPushActive = ref(false);
@@ -196,12 +197,12 @@ function updateRememberMe() {
   if (!rememberMe.value) password.value = "";
 }
 
-function clearLoginCredentialsWhenNotRemembered() {
+function resetLoginForm() {
   if (rememberMe.value) {
     persistRememberedLogin();
-    return;
+  } else {
+    email.value = "";
   }
-  email.value = "";
   password.value = "";
 }
 
@@ -674,7 +675,7 @@ async function expireLoginSession(userId) {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
     clearLoginExpiry();
-    clearLoginCredentialsWhenNotRemembered();
+    resetLoginForm();
     user.value = null;
     loginError.value = "Sesi login berakhir setelah 8 jam tanpa aktivitas. Silakan masuk kembali.";
   } catch (error) {
@@ -794,7 +795,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   user.value = nextUser;
   if (!nextUser) {
     clearLoginExpiry();
-    clearLoginCredentialsWhenNotRemembered();
+    resetLoginForm();
     activePage.value = "dashboard";
     dashboardRows.value = [];
     catalogRows.value = [];
@@ -811,7 +812,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   if (nextRole && !Object.hasOwn(roleLabels, nextRole)) {
     clearLoginExpiry();
     await supabase.auth.signOut();
-    clearLoginCredentialsWhenNotRemembered();
+    resetLoginForm();
     user.value = null;
     loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
     return;
@@ -896,7 +897,7 @@ async function logout() {
     return;
   }
   clearLoginExpiry();
-  clearLoginCredentialsWhenNotRemembered();
+  resetLoginForm();
   user.value = null;
   webPushActive.value = false;
 }
@@ -1661,7 +1662,7 @@ onMounted(async () => {
         console.error("Gagal menghapus registrasi push setelah sesi berakhir:", error);
       });
       clearLoginExpiry();
-      clearLoginCredentialsWhenNotRemembered();
+      resetLoginForm();
       user.value = null;
       webPushActive.value = false;
       pendingShiftSwapNotices.value = [];
@@ -1794,21 +1795,41 @@ onUnmounted(() => {
             :disabled="!supabase || sessionPending"
           />
         </label>
-        <label>
-          Password
-          <input
-            v-model="password"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            placeholder="Password akun"
-            required
-            :disabled="!supabase || sessionPending"
-          />
-        </label>
+        <div class="login-password-field">
+          <label for="login-password">Password</label>
+          <div class="login-password-control">
+            <input
+              id="login-password"
+              v-model="password"
+              name="password"
+              :type="showPassword ? 'text' : 'password'"
+              autocomplete="current-password"
+              placeholder="Password akun"
+              required
+              :disabled="!supabase || sessionPending"
+            />
+            <button
+              type="button"
+              class="login-password-toggle"
+              :aria-label="showPassword ? 'Sembunyikan password' : 'Tampilkan password'"
+              :aria-pressed="showPassword"
+              :disabled="!supabase || sessionPending"
+              @click="showPassword = !showPassword"
+            >
+              <svg v-if="showPassword" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8" />
+                <path d="M9.9 5.2A10.8 10.8 0 0112 5c6.4 0 10 7 10 7a15.7 15.7 0 01-3 3.7M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1 0 2-.2 2.9-.5" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
         <label class="login-remember">
           <input v-model="rememberMe" type="checkbox" @change="updateRememberMe" />
-          <span>Ingat saya di perangkat ini</span>
+          <span>Ingat email di perangkat ini</span>
         </label>
         <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
           {{ sessionPending ? "Memeriksa sesi..." : loginPending ? "Memproses..." : "Masuk" }}

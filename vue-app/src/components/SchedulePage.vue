@@ -204,7 +204,7 @@ function leaveRequestMatchesEmployee(request, employee) {
 function getCellLeaveRequest(employee, date) {
   return leaveRequests.value.find(request =>
     request.leave_date === date &&
-    request.status === "pending" &&
+    ["pending", "approved"].includes(request.status) &&
     leaveRequestMatchesEmployee(request, employee)
   ) || null;
 }
@@ -213,12 +213,23 @@ function getCellLeaveClasses(employee, date) {
   const request = getCellLeaveRequest(employee, date);
   return {
     "leave-request-pending": request?.status === "pending",
+    "leave-request-approved": request?.status === "approved",
     "leave-request-focused": request?.id === focusedLeaveRequestId.value
   };
 }
 
 function getCellSwapRequest(employee, date) {
   return getScheduleSwapForCell(swapRequests.value, employee, date);
+}
+
+function getCellSwapPartnerName(employee, date) {
+  const request = getCellSwapRequest(employee, date);
+  if (!request) return "";
+  const employeeId = String(employee.account_id || "");
+  const isRequester = employeeId
+    ? employeeId === request.requester_id
+    : scheduleIdentity(employee.name) === scheduleIdentity(request.requester_employee_name);
+  return isRequester ? request.recipient_employee_name : request.requester_employee_name;
 }
 
 function getCellSwapClasses(employee, date) {
@@ -1020,6 +1031,9 @@ onUnmounted(() => {
       <p v-if="isTester" class="muted">Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.</p>
       <div v-if="displayedSchedule && !pending && dates.length === 7" class="schedule-table-scroll">
         <p class="muted">{{ dateLabel(displayedSchedule.week_start) }} – {{ dateLabel(displayedSchedule.week_end) }}</p>
+        <p v-if="canManage" id="schedule-shift-key" class="muted schedule-shift-key">
+          Ubah shift langsung di sel tanggal. Kode: M (Morning), E (Evening), MD (Middle), MS (Morning Split), OFF, IZIN.
+        </p>
         <div v-if="canUseShiftActions" class="schedule-action-controls" role="group" aria-label="Aksi jadwal shift">
           <button
             class="secondary-button"
@@ -1044,69 +1058,89 @@ onUnmounted(() => {
           Mode {{ shiftActionMode === "swap" ? "Tukar Shift" : "Ajukan izin" }} aktif.
           Klik shift kerja kamu untuk memilih tanggal; klik tombol aktif lagi untuk batal.
         </p>
-        <table class="schedule-table">
-          <thead>
-            <tr><th rowspan="2">{{ canManage ? "Nama / Akun" : "Nama" }}</th><th rowspan="2">Divisi</th><th v-for="(date, index) in dates" :key="`day-${date}`">{{ ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index] }}</th></tr>
-            <tr><th v-for="date in dates" :key="date">{{ dateLabel(date) }}</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="(employee, index) in employees" :key="`${employee.name}-${index}`">
-              <td>
-                <select
-                  v-if="canManage && !isPendingPreview"
-                  class="schedule-account-select"
-                  :value="employee.account_id || ''"
-                  :aria-label="`Akun untuk ${employee.name}`"
-                  :disabled="saving || !accounts.length"
-                  @change="saveEmployeeAccount(index, $event.target.value, $event.target)"
-                >
-                  <option value="">Nama manual · {{ employee.unlinked_name || employee.name }}</option>
-                  <option
-                    v-if="employee.account_id && !accounts.some(account => account.id === employee.account_id)"
-                    :value="employee.account_id"
-                  >
-                    {{ employee.name }} · akun tertaut
-                  </option>
-                  <option v-for="account in accounts" :key="account.id" :value="account.id">
-                    {{ accountOptionLabel(account) }}
-                  </option>
-                </select>
-                <span v-else>{{ employee.name }}</span>
-              </td>
-              <td>{{ employee.division }}</td>
-              <td
-                v-for="date in dates"
-                :key="date"
-                :class="[
-                  { 'off-shift': employee.shifts?.[date] === 'OFF' },
-                  { 'schedule-action-cell-selectable': isShiftActionSelectable(employee, date) },
-                  getCellSwapClasses(employee, date),
-                  getCellLeaveClasses(employee, date)
-                ]"
-                :data-swap-request-id="getCellSwapRequest(employee, date)?.id || ''"
-                :data-leave-request-id="getCellLeaveRequest(employee, date)?.id || ''"
-                :tabindex="isShiftActionSelectable(employee, date) ? 0 : undefined"
-                :aria-label="isShiftActionSelectable(employee, date) ? `${dateLabel(date)} ${employee.shifts?.[date]}, pilih tanggal` : undefined"
-                @click="selectShiftActionCell(employee, date)"
-                @keydown.enter.prevent="selectShiftActionCell(employee, date)"
-                @keydown.space.prevent="selectShiftActionCell(employee, date)"
-              >
-                <div class="schedule-shift-cell">
+        <div class="schedule-table-frame">
+          <table class="schedule-table">
+            <thead>
+              <tr><th rowspan="2">{{ canManage ? "Nama / Akun" : "Nama" }}</th><th rowspan="2">Divisi</th><th v-for="(date, index) in dates" :key="`day-${date}`">{{ ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index] }}</th></tr>
+              <tr><th v-for="date in dates" :key="date">{{ dateLabel(date) }}</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(employee, index) in employees" :key="`${employee.name}-${index}`">
+                <td>
                   <select
                     v-if="canManage && !isPendingPreview"
-                    :value="employee.shifts?.[date] || ''"
-                    :aria-label="`Shift ${employee.name} ${date}`"
-                    :disabled="new Date(`${date}T00:00:00Z`).getUTCDay() === 0 || saving"
-                    @change="saveShift(index, date, $event.target.value)"
+                    class="schedule-account-select"
+                    :value="employee.account_id || ''"
+                    :aria-label="`Akun untuk ${employee.name}`"
+                    :disabled="saving || !accounts.length"
+                    @change="saveEmployeeAccount(index, $event.target.value, $event.target)"
                   >
-                    <option v-for="[value, label] in SHIFT_OPTIONS" :key="`${value}-${label}`" :value="value">{{ label }}</option>
+                    <option value="">Nama manual · {{ employee.unlinked_name || employee.name }}</option>
+                    <option
+                      v-if="employee.account_id && !accounts.some(account => account.id === employee.account_id)"
+                      :value="employee.account_id"
+                    >
+                      {{ employee.name }} · akun tertaut
+                    </option>
+                    <option v-for="account in accounts" :key="account.id" :value="account.id">
+                      {{ accountOptionLabel(account) }}
+                    </option>
                   </select>
-                  <span v-else>{{ employee.shifts?.[date] || "" }}</span>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                  <span v-else>{{ employee.name }}</span>
+                </td>
+                <td>{{ employee.division }}</td>
+                <td
+                  v-for="date in dates"
+                  :key="date"
+                  :class="[
+                    { 'off-shift': employee.shifts?.[date] === 'OFF' },
+                    { 'schedule-action-cell-selectable': isShiftActionSelectable(employee, date) },
+                    getCellSwapClasses(employee, date),
+                    getCellLeaveClasses(employee, date)
+                  ]"
+                  :data-swap-request-id="getCellSwapRequest(employee, date)?.id || ''"
+                  :data-leave-request-id="getCellLeaveRequest(employee, date)?.id || ''"
+                  :tabindex="isShiftActionSelectable(employee, date) ? 0 : undefined"
+                  :aria-label="isShiftActionSelectable(employee, date) ? `${dateLabel(date)} ${employee.shifts?.[date]}, pilih tanggal` : undefined"
+                  @click="selectShiftActionCell(employee, date)"
+                  @keydown.enter.prevent="selectShiftActionCell(employee, date)"
+                  @keydown.space.prevent="selectShiftActionCell(employee, date)"
+                >
+                  <div class="schedule-shift-cell">
+                    <select
+                      v-if="canManage && !isPendingPreview"
+                      class="schedule-shift-select"
+                      :value="employee.shifts?.[date] || ''"
+                      :aria-label="`Shift ${employee.name} ${date}`"
+                      :aria-describedby="canManage ? 'schedule-shift-key' : undefined"
+                      :title="SHIFT_OPTIONS.find(([value]) => value === employee.shifts?.[date])?.[1] || 'Belum ada shift'"
+                      :disabled="new Date(`${date}T00:00:00Z`).getUTCDay() === 0 || saving"
+                      @change="saveShift(index, date, $event.target.value)"
+                    >
+                      <option v-for="[value, label] in SHIFT_OPTIONS" :key="`${value}-${label}`" :value="value">{{ value || "—" }}</option>
+                    </select>
+                    <span v-else>{{ employee.shifts?.[date] || "" }}</span>
+                    <span
+                      v-if="getCellSwapRequest(employee, date)"
+                      class="schedule-cell-status schedule-cell-swap-status"
+                      :class="{ 'schedule-cell-swap-status-accepted': getCellSwapRequest(employee, date).status === 'accepted' }"
+                      :title="`Tukar shift: ${getCellSwapRequest(employee, date).requester_employee_name} ↔ ${getCellSwapRequest(employee, date).recipient_employee_name} · ${getCellSwapRequest(employee, date).status === 'accepted' ? 'diterima' : 'menunggu'}`"
+                    >
+                      ↔ {{ getCellSwapPartnerName(employee, date) }}
+                    </span>
+                    <span
+                      v-if="getCellLeaveRequest(employee, date)"
+                      class="schedule-cell-status schedule-cell-leave-status"
+                      :title="`Izin ${getCellLeaveRequest(employee, date).employee_name} · ${getCellLeaveRequest(employee, date).status === 'approved' ? 'disetujui' : 'menunggu'}`"
+                    >
+                      {{ getCellLeaveRequest(employee, date).status === "approved" ? "Izin" : "Izin · tunggu" }}
+                    </span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-if="canManage && isPendingPreview" class="schedule-save-actions">
           <button class="primary-button" type="button" :disabled="saving" @click="saveSchedule">
             {{ saving ? "Mengirim jadwal..." : "Submit Jadwal Excel" }}
@@ -1194,26 +1228,50 @@ onUnmounted(() => {
 .schedule-account-error { margin: 0; color: #a33; }
 .schedule-upload input { max-width: 100%; }
 .schedule-card h2 { margin: 0; }
-.schedule-table-scroll { overflow: auto; margin-top: 12px; }
-.schedule-table { min-width: 1120px; }
-.schedule-table th, .schedule-table td { min-width: 105px; }
+.schedule-table-scroll { margin-top: 12px; }
+.schedule-shift-key { margin: -4px 0 10px; font-size: 12px; }
+.schedule-table-frame { overflow: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
+.schedule-table { min-width: 965px; table-layout: fixed; }
+.schedule-table th, .schedule-table td { min-width: 0; }
+.schedule-table th:first-child, .schedule-table td:first-child { width: 230px; }
+.schedule-table th:nth-child(2), .schedule-table td:nth-child(2) { width: 78px; }
+.schedule-table th:nth-child(n + 3), .schedule-table td:nth-child(n + 3) { width: 94px; }
 .schedule-table th:first-child, .schedule-table td:first-child { position: sticky; left: 0; z-index: 1; background: #fff; }
 .schedule-table th:first-child { background: #f7faf9; z-index: 2; }
-.schedule-table select { min-width: 130px; }
-.schedule-table .schedule-account-select { min-width: 250px; }
+.schedule-table select { width: 100%; min-width: 0; padding: 8px 6px; font-size: 12px; }
+.schedule-table .schedule-account-select { min-width: 0; }
+.schedule-table .schedule-shift-select {
+  appearance: none;
+  padding: 8px 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+}
+.schedule-table .schedule-shift-select:hover { border-color: #cbe8db; border-radius: 6px; }
+.schedule-table .schedule-shift-select:focus-visible { outline: 2px solid #6c9b8c; outline-offset: -2px; }
 .schedule-save-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .schedule-action-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .schedule-action-active { border-color: #31574e; background: #e2f0eb; color: #31574e; box-shadow: 0 0 0 2px rgb(49 87 78 / 18%); }
 .schedule-action-hint { margin: 0 0 10px; color: #31574e; font-size: 0.92rem; }
 .off-shift { background: #fff3ed; color: #994c30; }
 .schedule-shift-cell { display: grid; justify-items: center; gap: 5px; }
+.schedule-cell-status { max-width: 100%; padding: 1px 4px; border-radius: 4px; font-size: 10px; line-height: 1.3; }
+.schedule-cell-swap-status { background: rgb(255 255 255 / 62%); color: #6b5514; }
+.schedule-cell-swap-status-accepted { border: 1px solid #d5b941; background: #fff0a8; color: #473b16; font-weight: 700; }
+.schedule-cell-leave-status { background: #f2eafb; color: #684790; }
 .schedule-action-cell-selectable { cursor: pointer; background: #f2f8f6; box-shadow: inset 0 0 0 2px #6c9b8c; }
 .schedule-action-cell-selectable:hover { background: #e2f0eb; }
 .schedule-action-cell-selectable:focus-visible { outline: 3px solid #31574e; outline-offset: -3px; }
 .swap-request-pending { animation: shift-swap-pending-pulse 1.8s ease-in-out infinite; }
 .swap-request-accepted { background: #fff0a8 !important; color: #473b16; animation: shift-swap-accepted 720ms ease-out; }
+.schedule-table td.swap-request-accepted { background: #fff0a8 !important; color: #473b16; }
 .swap-request-focused { box-shadow: inset 0 0 0 3px #31574e; }
 .leave-request-pending { animation: leave-request-pulse 1.8s ease-in-out infinite; }
+.leave-request-approved { background: #f3edfa; color: #684790; }
 .leave-request-focused { box-shadow: inset 0 0 0 3px #77569a; }
 .shift-swap-requests { display: grid; gap: 10px; margin-bottom: 14px; }
 .shift-swap-requests h2,
