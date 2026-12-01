@@ -11,6 +11,7 @@ import { watchForToast } from "../domain/toast.js";
 const ATTENDANCE_PHOTO_BUCKET = "attendance-photos";
 const MAX_PHOTO_SIZE = 5 * 1024 * 1024;
 const ATTENDANCE_GEOFENCE_RADIUS_METERS = 100;
+const ATTENDANCE_GEOFENCE_RADIUS_OPTIONS = [50, 100, 150, 200, 300];
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -24,6 +25,7 @@ const startDate = ref(`${today.value.slice(0, 7)}-01`);
 const endDate = ref(today.value);
 const records = ref([]);
 const attendanceLocation = ref(null);
+const attendanceRadiusDraft = ref(ATTENDANCE_GEOFENCE_RADIUS_METERS);
 const locationLoading = ref(false);
 const locationPending = ref(false);
 const locationChecking = ref(false);
@@ -113,6 +115,7 @@ async function loadAttendanceLocation() {
       .maybeSingle();
     if (error) throw error;
     attendanceLocation.value = data;
+    attendanceRadiusDraft.value = Number(data?.radius_m) || ATTENDANCE_GEOFENCE_RADIUS_METERS;
   } catch (error) {
     console.error("Gagal memuat lokasi absensi:", error);
     locationError.value = `Pengaturan lokasi absensi gagal dimuat: ${error.message}`;
@@ -131,15 +134,50 @@ async function setAttendanceLocation() {
     const coordinates = await getDeviceCoordinates();
     const { error } = await supabase.rpc("set_attendance_location", {
       p_latitude: coordinates.latitude,
-      p_longitude: coordinates.longitude
+      p_longitude: coordinates.longitude,
+      p_radius_m: attendanceRadiusDraft.value
     });
     if (error) throw error;
     await loadAttendanceLocation();
     if (locationError.value) throw new Error(locationError.value);
-    statusMessage.value = `Lokasi kerja berhasil disimpan dengan radius ${ATTENDANCE_GEOFENCE_RADIUS_METERS} meter.`;
+    statusMessage.value = `Lokasi kerja berhasil disimpan dengan radius ${attendanceRadiusDraft.value} meter.`;
   } catch (error) {
     console.error("Gagal menyimpan lokasi kerja:", error);
     locationError.value = `Lokasi kerja gagal disimpan: ${error.message}`;
+  } finally {
+    locationPending.value = false;
+  }
+}
+
+async function saveAttendanceRadius() {
+  if (
+    !canManageAttendanceLocation.value ||
+    !attendanceLocation.value ||
+    locationPending.value
+  ) return;
+  const radius = Number(attendanceRadiusDraft.value);
+  if (!ATTENDANCE_GEOFENCE_RADIUS_OPTIONS.includes(radius)) {
+    locationError.value = "Pilih radius yang tersedia.";
+    return;
+  }
+
+  locationPending.value = true;
+  locationError.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const { error } = await supabase.rpc("set_attendance_location", {
+      p_latitude: Number(attendanceLocation.value.latitude),
+      p_longitude: Number(attendanceLocation.value.longitude),
+      p_radius_m: radius
+    });
+    if (error) throw error;
+    await loadAttendanceLocation();
+    if (locationError.value) throw new Error(locationError.value);
+    statusMessage.value = `Radius absensi diperbarui menjadi ${radius} meter.`;
+  } catch (error) {
+    console.error("Gagal menyimpan radius absensi:", error);
+    locationError.value = `Radius absensi gagal disimpan: ${error.message}`;
   } finally {
     locationPending.value = false;
   }
@@ -725,8 +763,35 @@ onUnmounted(closeCamera);
         :disabled="locationPending || locationLoading"
         @click="setAttendanceLocation"
       >
-        {{ locationPending ? "Menyimpan lokasi..." : attendanceLocation ? "Perbarui dari lokasi ini" : "Atur dari lokasi ini" }}
+        {{ locationPending ? "Menyimpan..." : attendanceLocation ? "Atur/perbarui titik lokasi" : "Atur lokasi kerja" }}
       </button>
+      <label class="attendance-radius-control">
+        Radius absensi
+        <select
+          v-model.number="attendanceRadiusDraft"
+          :disabled="locationPending || locationLoading"
+        >
+          <option
+            v-for="radius in ATTENDANCE_GEOFENCE_RADIUS_OPTIONS"
+            :key="radius"
+            :value="radius"
+          >
+            {{ radius }} meter
+          </option>
+        </select>
+      </label>
+      <button
+        v-if="attendanceLocation && attendanceRadiusDraft !== Number(attendanceLocation.radius_m)"
+        class="secondary-button"
+        type="button"
+        :disabled="locationPending || locationLoading"
+        @click="saveAttendanceRadius"
+      >
+        {{ locationPending ? "Menyimpan..." : "Simpan radius" }}
+      </button>
+      <p class="attendance-radius-help">
+        Radius memakai perkiraan GPS perangkat; akurasinya dapat berubah tergantung kondisi lokasi.
+      </p>
       <p v-if="locationError" class="attendance-error" role="alert">{{ locationError }}</p>
     </section>
 
@@ -968,6 +1033,9 @@ onUnmounted(closeCamera);
 .attendance-location-card h2 { margin: 0; font-size: 16px; }
 .attendance-location-card p { margin: 5px 0 0; color: #6b7b82; font-size: 12px; }
 .attendance-location-card > .attendance-error { flex: 1 1 100%; }
+.attendance-radius-control { display: grid; min-width: 150px; gap: 5px; color: #53656c; font-size: 12px; font-weight: 700; }
+.attendance-radius-control select { min-height: 38px; padding: 7px 10px; border: 1px solid #dfe7e6; border-radius: 9px; background: #fff; color: #172a33; font: inherit; }
+.attendance-radius-help { flex: 1 1 100%; }
 .attendance-location-note { margin: 0; color: #6b7b82; font-size: 12px; }
 .attendance-clock-status { display: grid; gap: 5px; }
 .attendance-clock-status > span, .attendance-date-filter label { color: #53656c; font-size: 12px; font-weight: 700; }

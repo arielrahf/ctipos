@@ -6433,9 +6433,11 @@ $$;
 alter function public.attendance_location_is_within(double precision, double precision) owner to postgres;
 revoke all on function public.attendance_location_is_within(double precision, double precision) from public, anon, authenticated;
 
+drop function if exists public.set_attendance_location(double precision, double precision);
 create or replace function public.set_attendance_location(
   p_latitude double precision,
-  p_longitude double precision
+  p_longitude double precision,
+  p_radius_m integer
 )
 returns void
 language plpgsql
@@ -6454,11 +6456,14 @@ begin
     or p_longitude not between -180 and 180 then
     raise exception 'Koordinat lokasi kerja tidak valid.';
   end if;
+  if p_radius_m is null or p_radius_m not in (50, 100, 150, 200, 300) then
+    raise exception 'Radius absensi harus 50, 100, 150, 200, atau 300 meter.';
+  end if;
 
   insert into public.attendance_location_settings (
     id, latitude, longitude, radius_m, updated_by, updated_at
   ) values (
-    true, p_latitude, p_longitude, 100, actor_id, now()
+    true, p_latitude, p_longitude, p_radius_m, actor_id, now()
   )
   on conflict (id) do update
   set latitude = excluded.latitude,
@@ -6469,9 +6474,9 @@ begin
 end;
 $$;
 
-alter function public.set_attendance_location(double precision, double precision) owner to postgres;
-revoke all on function public.set_attendance_location(double precision, double precision) from public, anon;
-grant execute on function public.set_attendance_location(double precision, double precision) to authenticated;
+alter function public.set_attendance_location(double precision, double precision, integer) owner to postgres;
+revoke all on function public.set_attendance_location(double precision, double precision, integer) from public, anon;
+grant execute on function public.set_attendance_location(double precision, double precision, integer) to authenticated;
 
 drop function if exists public.attendance_clock_in(text);
 create or replace function public.attendance_clock_in(
