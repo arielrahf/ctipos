@@ -2,10 +2,15 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { formatAttendanceTime, getJakartaDate } from "../domain/attendance.js";
+import {
+  getDistanceBetweenCoordinatesMeters,
+  isWithinAttendanceGeofence
+} from "../domain/attendanceGeofence.js";
 import { watchForToast } from "../domain/toast.js";
 
 const ATTENDANCE_PHOTO_BUCKET = "attendance-photos";
 const MAX_PHOTO_SIZE = 5 * 1024 * 1024;
+const ATTENDANCE_GEOFENCE_RADIUS_METERS = 100;
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -18,6 +23,11 @@ const today = ref(getJakartaDate());
 const startDate = ref(`${today.value.slice(0, 7)}-01`);
 const endDate = ref(today.value);
 const records = ref([]);
+const attendanceLocation = ref(null);
+const locationLoading = ref(false);
+const locationPending = ref(false);
+const locationChecking = ref(false);
+const locationError = ref("");
 const currentRecord = ref(null);
 const openRecord = ref(null);
 const loadingRecords = ref(false);
@@ -43,8 +53,12 @@ const deletingRecord = ref(null);
 const deletePending = ref(false);
 const deleteError = ref("");
 let cameraStream = null;
+const canManageAttendanceLocation = computed(() => props.role === "superadmin");
 
 const canClockIn = computed(() =>
+  Boolean(attendanceLocation.value) &&
+  !locationLoading.value &&
+  !locationChecking.value &&
   !currentRecord.value &&
   !openRecord.value &&
   !actionPending.value &&
@@ -52,6 +66,9 @@ const canClockIn = computed(() =>
   !todayError.value
 );
 const canClockOut = computed(() =>
+  Boolean(attendanceLocation.value) &&
+  !locationLoading.value &&
+  !locationChecking.value &&
   Boolean(openRecord.value) &&
   !actionPending.value &&
   !loadingToday.value &&
@@ -60,6 +77,88 @@ const canClockOut = computed(() =>
 
 watchForToast(errorMessage);
 watchForToast(statusMessage, "success");
+
+function getDeviceCoordinates() {
+  if (!navigator.geolocation) {
+    return Promise.reject(new Error("Perangkat tidak mendukung layanan lokasi."));
+  }
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      position => resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude
+      }),
+      error => {
+        const message = error.code === error.PERMISSION_DENIED
+          ? "Izin lokasi ditolak. Aktifkan izin lokasi untuk melakukan absensi."
+          : error.code === error.POSITION_UNAVAILABLE
+            ? "Lokasi perangkat tidak tersedia. Periksa GPS lalu coba lagi."
+            : "Lokasi perangkat tidak merespons. Coba lagi di area dengan sinyal GPS yang baik.";
+        reject(new Error(message));
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    );
+  });
+}
+
+async function loadAttendanceLocation() {
+  locationLoading.value = true;
+  locationError.value = "";
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const { data, error } = await supabase
+      .from("attendance_location_settings")
+      .select("id, latitude, longitude, radius_m, updated_at")
+      .eq("id", true)
+      .maybeSingle();
+    if (error) throw error;
+    attendanceLocation.value = data;
+  } catch (error) {
+    console.error("Gagal memuat lokasi absensi:", error);
+    locationError.value = `Pengaturan lokasi absensi gagal dimuat: ${error.message}`;
+  } finally {
+    locationLoading.value = false;
+  }
+}
+
+async function setAttendanceLocation() {
+  if (!canManageAttendanceLocation.value || locationPending.value) return;
+  locationPending.value = true;
+  locationError.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const coordinates = await getDeviceCoordinates();
+    const { error } = await supabase.rpc("set_attendance_location", {
+      p_latitude: coordinates.latitude,
+      p_longitude: coordinates.longitude
+    });
+    if (error) throw error;
+    await loadAttendanceLocation();
+    if (locationError.value) throw new Error(locationError.value);
+    statusMessage.value = `Lokasi kerja berhasil disimpan dengan radius ${ATTENDANCE_GEOFENCE_RADIUS_METERS} meter.`;
+  } catch (error) {
+    console.error("Gagal menyimpan lokasi kerja:", error);
+    locationError.value = `Lokasi kerja gagal disimpan: ${error.message}`;
+  } finally {
+    locationPending.value = false;
+  }
+}
+
+function assertWithinAttendanceLocation(coordinates) {
+  if (!attendanceLocation.value) {
+    throw new Error("Lokasi kerja absensi belum diatur oleh Superadmin.");
+  }
+  if (!isWithinAttendanceGeofence(coordinates, attendanceLocation.value)) {
+    const distance = Math.round(getDistanceBetweenCoordinatesMeters(
+      coordinates,
+      attendanceLocation.value
+    ));
+    throw new Error(
+      `Kamu berada sekitar ${distance} meter dari lokasi kerja. Absensi hanya bisa dilakukan dalam radius ${attendanceLocation.value.radius_m} meter.`
+    );
+  }
+}
 
 function formatDate(value) {
   if (!value) return "—";
@@ -283,6 +382,16 @@ function requestCameraStream() {
 async function choosePhoto(action) {
   if ((action === "clock_in" && !canClockIn.value) ||
       (action === "clock_out" && !canClockOut.value)) return;
+  locationChecking.value = true;
+  errorMessage.value = "";
+  try {
+    assertWithinAttendanceLocation(await getDeviceCoordinates());
+  } catch (error) {
+    errorMessage.value = error.message;
+    locationChecking.value = false;
+    return;
+  }
+  locationChecking.value = false;
   if (!navigator.mediaDevices?.getUserMedia) {
     errorMessage.value = "Akses kamera langsung tidak tersedia. Gunakan aplikasi atau browser yang mendukung izin kamera.";
     return;
@@ -417,6 +526,8 @@ async function saveAttendancePhoto(photoBlob, action) {
   const photoPath = `${props.user.id}/${crypto.randomUUID()}-${action === "clock_in" ? "clock-in" : "clock-out"}.jpg`;
   try {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const coordinates = await getDeviceCoordinates();
+    assertWithinAttendanceLocation(coordinates);
     const storage = supabase.storage.from(ATTENDANCE_PHOTO_BUCKET);
     const { error: uploadError } = await storage.upload(photoPath, photoBlob, {
       cacheControl: "60",
@@ -427,7 +538,11 @@ async function saveAttendancePhoto(photoBlob, action) {
 
     const { data, error } = await supabase.rpc(
       action === "clock_in" ? "attendance_clock_in" : "attendance_clock_out",
-      { p_photo_path: photoPath }
+      {
+        p_photo_path: photoPath,
+        p_latitude: coordinates.latitude,
+        p_longitude: coordinates.longitude
+      }
     );
     if (error) {
       try {
@@ -578,7 +693,7 @@ async function confirmDeleteRecord() {
 }
 
 onMounted(() => {
-  void reloadAttendance();
+  void Promise.all([reloadAttendance(), loadAttendanceLocation()]);
 });
 
 onUnmounted(closeCamera);
@@ -593,6 +708,27 @@ onUnmounted(closeCamera);
         <p class="muted">Tanggal dan waktu mengikuti zona Asia/Jakarta.</p>
       </div>
     </header>
+
+    <section v-if="canManageAttendanceLocation" class="card attendance-location-card">
+      <div>
+        <h2>Lokasi Absensi</h2>
+        <p v-if="attendanceLocation">
+          Area absen aktif dengan radius {{ attendanceLocation.radius_m }} meter.
+          Terakhir diatur {{ formatTimestamp(attendanceLocation.updated_at) }}.
+        </p>
+        <p v-else-if="!locationLoading && !locationError">Lokasi kerja belum diatur.</p>
+        <p v-else-if="locationLoading">Memeriksa pengaturan lokasi...</p>
+      </div>
+      <button
+        class="secondary-button"
+        type="button"
+        :disabled="locationPending || locationLoading"
+        @click="setAttendanceLocation"
+      >
+        {{ locationPending ? "Menyimpan lokasi..." : attendanceLocation ? "Perbarui dari lokasi ini" : "Atur dari lokasi ini" }}
+      </button>
+      <p v-if="locationError" class="attendance-error" role="alert">{{ locationError }}</p>
+    </section>
 
     <section class="card attendance-clock-card">
       <div class="attendance-clock-status">
@@ -609,23 +745,32 @@ onUnmounted(closeCamera);
         Clock In tanggal {{ formatDate(openRecord.attendance_date) }} masih belum di-Clock Out.
         Selesaikan Clock Out sebelum memulai absensi hari ini.
       </p>
+      <p v-if="!attendanceLocation && !locationLoading && !locationError" class="attendance-pending-note">
+        Absensi belum tersedia karena lokasi kerja belum diatur oleh Superadmin.
+      </p>
+      <p v-else-if="attendanceLocation" class="attendance-location-note">
+        Clock In dan Clock Out hanya bisa dilakukan dalam radius {{ attendanceLocation.radius_m }} meter dari lokasi kerja.
+      </p>
+      <p v-if="locationError && !canManageAttendanceLocation" class="attendance-error" role="alert">
+        {{ locationError }}
+      </p>
 
       <div class="attendance-actions">
         <button
           class="primary-button"
           type="button"
-          :disabled="!canClockIn || loadingToday"
+          :disabled="!canClockIn || loadingToday || locationPending"
           @click="choosePhoto('clock_in')"
         >
-          {{ actionPending === "clock_in" ? "Menyimpan..." : "Clock In" }}
+          {{ locationChecking && !photoAction ? "Memeriksa lokasi..." : actionPending === "clock_in" ? "Menyimpan..." : "Clock In" }}
         </button>
         <button
           class="secondary-button"
           type="button"
-          :disabled="!canClockOut || loadingToday"
+          :disabled="!canClockOut || loadingToday || locationPending"
           @click="choosePhoto('clock_out')"
         >
-          {{ actionPending === "clock_out" ? "Menyimpan..." : "Clock Out" }}
+          {{ locationChecking && !photoAction ? "Memeriksa lokasi..." : actionPending === "clock_out" ? "Menyimpan..." : "Clock Out" }}
         </button>
         <button class="attendance-refresh" type="button" :disabled="loadingRecords" @click="reloadAttendance">
           {{ loadingRecords ? "Memuat..." : "Muat ulang" }}
@@ -819,6 +964,11 @@ onUnmounted(closeCamera);
 <style scoped>
 .attendance-page { display: grid; gap: 14px; }
 .attendance-clock-card { display: grid; gap: 14px; }
+.attendance-location-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.attendance-location-card h2 { margin: 0; font-size: 16px; }
+.attendance-location-card p { margin: 5px 0 0; color: #6b7b82; font-size: 12px; }
+.attendance-location-card > .attendance-error { flex: 1 1 100%; }
+.attendance-location-note { margin: 0; color: #6b7b82; font-size: 12px; }
 .attendance-clock-status { display: grid; gap: 5px; }
 .attendance-clock-status > span, .attendance-date-filter label { color: #53656c; font-size: 12px; font-weight: 700; }
 .attendance-clock-status strong { font-size: 20px; }

@@ -95,6 +95,15 @@ create table if not exists public.attendance_records (
 create index if not exists attendance_records_date_time_idx
   on public.attendance_records(attendance_date desc, clock_in_at desc);
 
+create table if not exists public.attendance_location_settings (
+  id boolean primary key default true check (id),
+  latitude double precision not null check (latitude between -90 and 90),
+  longitude double precision not null check (longitude between -180 and 180),
+  radius_m integer not null default 100 check (radius_m between 25 and 5000),
+  updated_by uuid references auth.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.inventory_daily_movements (
   operational_date date not null,
   area text not null check (area in ('waiter', 'kitchen', 'barista')),
@@ -1407,6 +1416,9 @@ alter table public.attendance_records enable row level security;
 revoke insert, update, delete on public.attendance_records from anon, authenticated;
 grant select on public.attendance_records to authenticated;
 grant delete on public.attendance_records to authenticated;
+alter table public.attendance_location_settings enable row level security;
+revoke all on public.attendance_location_settings from anon, authenticated;
+grant select on public.attendance_location_settings to authenticated;
 alter table public.inventory_daily_movements enable row level security;
 grant select, insert, update, delete on public.inventory_daily_movements to authenticated;
 alter table public.inventory_area_columns enable row level security;
@@ -1434,6 +1446,13 @@ create policy "admin users can delete attendance records"
 on public.attendance_records for delete
 to authenticated using (
   lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+);
+
+drop policy if exists "attendance users can read location settings" on public.attendance_location_settings;
+create policy "attendance users can read location settings"
+on public.attendance_location_settings for select
+to authenticated using (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
 );
 
 -- Role Admin/Superadmin harus diset pada app_metadata melalui jalur tepercaya
@@ -6367,7 +6386,99 @@ alter function public.delete_kasir_reservation_history(uuid) owner to postgres;
 revoke all on function public.delete_kasir_reservation_history(uuid) from public, anon;
 grant execute on function public.delete_kasir_reservation_history(uuid) to authenticated;
 
-create or replace function public.attendance_clock_in(p_photo_path text)
+create or replace function public.attendance_location_is_within(
+  p_latitude double precision,
+  p_longitude double precision
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  work_latitude double precision;
+  work_longitude double precision;
+  radius_m integer;
+  latitude_radians double precision;
+  longitude_radians double precision;
+  haversine double precision;
+begin
+  if p_latitude is null or p_longitude is null
+    or p_latitude not between -90 and 90
+    or p_longitude not between -180 and 180 then
+    return false;
+  end if;
+
+  select location.latitude, location.longitude, location.radius_m
+  into work_latitude, work_longitude, radius_m
+  from public.attendance_location_settings as location
+  where location.id = true;
+  if not found then
+    return false;
+  end if;
+
+  latitude_radians := radians(p_latitude - work_latitude);
+  longitude_radians := radians(p_longitude - work_longitude);
+  haversine :=
+    sin(latitude_radians / 2) * sin(latitude_radians / 2)
+    + cos(radians(work_latitude)) * cos(radians(p_latitude))
+    * sin(longitude_radians / 2) * sin(longitude_radians / 2);
+
+  return 2 * 6371000 * asin(sqrt(least(1::double precision, greatest(0::double precision, haversine))))
+    <= radius_m;
+end;
+$$;
+
+alter function public.attendance_location_is_within(double precision, double precision) owner to postgres;
+revoke all on function public.attendance_location_is_within(double precision, double precision) from public, anon, authenticated;
+
+create or replace function public.set_attendance_location(
+  p_latitude double precision,
+  p_longitude double precision
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+begin
+  if actor_id is null or actor_role <> 'superadmin' then
+    raise exception 'Hanya Superadmin yang dapat mengatur lokasi absensi.';
+  end if;
+  if p_latitude is null or p_longitude is null
+    or p_latitude not between -90 and 90
+    or p_longitude not between -180 and 180 then
+    raise exception 'Koordinat lokasi kerja tidak valid.';
+  end if;
+
+  insert into public.attendance_location_settings (
+    id, latitude, longitude, radius_m, updated_by, updated_at
+  ) values (
+    true, p_latitude, p_longitude, 100, actor_id, now()
+  )
+  on conflict (id) do update
+  set latitude = excluded.latitude,
+      longitude = excluded.longitude,
+      radius_m = excluded.radius_m,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at;
+end;
+$$;
+
+alter function public.set_attendance_location(double precision, double precision) owner to postgres;
+revoke all on function public.set_attendance_location(double precision, double precision) from public, anon;
+grant execute on function public.set_attendance_location(double precision, double precision) to authenticated;
+
+drop function if exists public.attendance_clock_in(text);
+create or replace function public.attendance_clock_in(
+  p_photo_path text,
+  p_latitude double precision,
+  p_longitude double precision
+)
 returns uuid
 language plpgsql
 security definer
@@ -6385,6 +6496,9 @@ begin
   end if;
   if actor_role = 'kasir' then
     raise exception 'Role Kasir tidak menggunakan fitur absensi ini.';
+  end if;
+  if not public.attendance_location_is_within(p_latitude, p_longitude) then
+    raise exception 'Lokasi di luar radius absensi atau lokasi kerja belum diatur.';
   end if;
   if p_photo_path is null or p_photo_path !~
     ('^' || actor_id::text ||
@@ -6430,11 +6544,16 @@ exception
 end;
 $$;
 
-alter function public.attendance_clock_in(text) owner to postgres;
-revoke all on function public.attendance_clock_in(text) from public, anon;
-grant execute on function public.attendance_clock_in(text) to authenticated;
+alter function public.attendance_clock_in(text, double precision, double precision) owner to postgres;
+revoke all on function public.attendance_clock_in(text, double precision, double precision) from public, anon;
+grant execute on function public.attendance_clock_in(text, double precision, double precision) to authenticated;
 
-create or replace function public.attendance_clock_out(p_photo_path text)
+drop function if exists public.attendance_clock_out(text);
+create or replace function public.attendance_clock_out(
+  p_photo_path text,
+  p_latitude double precision,
+  p_longitude double precision
+)
 returns uuid
 language plpgsql
 security definer
@@ -6450,6 +6569,9 @@ begin
   end if;
   if actor_role = 'kasir' then
     raise exception 'Role Kasir tidak menggunakan fitur absensi ini.';
+  end if;
+  if not public.attendance_location_is_within(p_latitude, p_longitude) then
+    raise exception 'Lokasi di luar radius absensi atau lokasi kerja belum diatur.';
   end if;
   if p_photo_path is null or p_photo_path !~
     ('^' || actor_id::text ||
@@ -6487,9 +6609,9 @@ begin
 end;
 $$;
 
-alter function public.attendance_clock_out(text) owner to postgres;
-revoke all on function public.attendance_clock_out(text) from public, anon;
-grant execute on function public.attendance_clock_out(text) to authenticated;
+alter function public.attendance_clock_out(text, double precision, double precision) owner to postgres;
+revoke all on function public.attendance_clock_out(text, double precision, double precision) from public, anon;
+grant execute on function public.attendance_clock_out(text, double precision, double precision) to authenticated;
 
 create table if not exists public.push_notification_devices (
   token text primary key check (char_length(token) between 32 and 4096),
