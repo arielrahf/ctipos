@@ -182,6 +182,7 @@ test("inventory rows carry forward closing stock but keep token stock manual", (
   assert.equal(rows[0].opening, 8);
   assert.equal(rows[1].opening, "");
   assert.equal(rows[0].out, 0);
+  assert.equal(rows[0].unpredicted_out, 0);
 });
 
 test("checkout movement creates an inventory history record without fake submissions", () => {
@@ -305,8 +306,56 @@ test("Barista physical closing variance and middle columns match inventory rules
   assert.equal(formatSignedVariance(item.spoiled), "-3");
   assert.deepEqual(
     inventoryColumns("barista", "Middle").map(column => column.key),
-    ["name", "in", "out"]
+    ["name", "in", "out", "unpredicted_out"]
   );
+});
+
+test("manual unpredicted Out is available in all areas and deducted from stock", () => {
+  for (const area of ["waiter", "barista", "kitchen"]) {
+    assert.equal(
+      inventoryColumns(area, "Middle").find(column => column.key === "unpredicted_out")?.label,
+      "Out (Unpredicted)"
+    );
+  }
+
+  const item = { opening: 20, in: 2, out: 5, unpredicted_out: 0, ending: 14 };
+  applyInventoryEdit(item, "unpredicted_out", "2", {
+    area: "barista",
+    shift: "Closing",
+    isToken: false
+  });
+
+  assert.equal(item.out, 5);
+  assert.equal(item.unpredicted_out, 2);
+  assert.equal(calcStockEnding(item), 15);
+  assert.equal(item.spoiled, -1);
+});
+
+test("unpredicted Out survives daily movement history and counts toward usage", () => {
+  const [day] = buildInventoryHistoryRecords(
+    [{
+      operational_date: "2026-11-23",
+      area: "waiter",
+      shift: "Opening",
+      submitted_at: "2026-11-23T02:00:00Z",
+      is_submitted: true,
+      items: [{ name: "Sugar", opening: 10, in: 0, out: 0, ending: "" }]
+    }],
+    [{
+      operational_date: "2026-11-23",
+      area: "waiter",
+      updated_at: "2026-11-23T05:00:00Z",
+      items: [{ name: "Sugar", in: 0, out: 3, unpredicted_out: 2 }]
+    }]
+  );
+
+  assert.equal(day.hasMovement, true);
+  assert.equal(day.items[0].unpredicted_out, 2);
+  assert.equal(day.movementSnapshotItems[0].unpredicted_out, 2);
+  assert.equal(day.nextOpeningItems[0].ending, 5);
+  assert.deepEqual(summarizeInventoryMovements([day], "waiter"), [
+    { name: "Sugar", in: 0, out: 5, spoiled: 0 }
+  ]);
 });
 
 test("Waiter and Kitchen closing Spoiled follows Barista variance rules", () => {
@@ -381,6 +430,10 @@ test("saved inventory layout is exportable with custom columns and item name anc
     ["name", "unit", "out", "custom_12345678-1234-1234-1234-123456789abc", "in"]
   );
   assert.equal(headers[3].label, "Catatan Barista");
+  assert.equal(
+    headers.find(column => column.key === "unpredicted_out")?.label,
+    "Out (Unpredicted)"
+  );
 });
 
 test("inventory movement summary includes spoiled stock and item trend keeps missing days blank", () => {

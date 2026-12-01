@@ -633,7 +633,12 @@ async function submitInventory() {
             operational_date: selectedDate.value,
             area: props.selectedArea,
             items: cleanRemovedCustomFields(items.value).map(item => {
-              const movement = { name: item.name, in: item.in ?? "", out: item.out ?? "" };
+              const movement = {
+                name: item.name,
+                in: item.in ?? "",
+                out: item.out ?? "",
+                unpredicted_out: item.unpredicted_out ?? ""
+              };
               if (item.recipe_out_unit) movement.recipe_out_unit = item.recipe_out_unit;
               if (item.kasir_recipe_out !== undefined) {
                 movement.kasir_recipe_out = item.kasir_recipe_out;
@@ -855,6 +860,9 @@ onUnmounted(() => {
       <p v-else class="muted">
         Tata kolom dibagikan oleh Admin dan role operasional. Mode Testing hanya membaca konfigurasi ini.
       </p>
+      <p class="muted">
+        Isi Out (Unpredicted) untuk pemakaian tambahan yang tidak tercatat dari Kasir. Nilainya terpisah dari Out otomatis.
+      </p>
       <div class="table-scroll">
         <table class="inventory-table">
           <thead>
@@ -915,7 +923,7 @@ onUnmounted(() => {
                   v-else-if="column.type === 'text' || column.key === 'note' || column.key === 'order'"
                   :value="item[column.key]"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'unpredicted_out', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <input
@@ -925,7 +933,7 @@ onUnmounted(() => {
                   min="0"
                   step="any"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'unpredicted_out', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <small v-if="column.key === 'out' && isRecipeOutLocked(item)" class="recipe-out-lock">

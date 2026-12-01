@@ -160,6 +160,7 @@ export function inventoryColumns(area, shift) {
       ["opening", "Stock Awal"],
       ["in", "In"],
       ["out", "Out"],
+      ["unpredicted_out", "Out (Unpredicted)"],
       ["ending", "Stock Akhir"],
       ["spoiled", "Spoiled"],
       ["note", "Keterangan"],
@@ -171,6 +172,7 @@ export function inventoryColumns(area, shift) {
       ["opening", "Stock Awal"],
       ["in", "In"],
       ["out", "Out"],
+      ["unpredicted_out", "Out (Unpredicted)"],
       ["ending", "Stock Akhir"],
       ["spoiled", "Spoiled"],
       ["note", "Keterangan"]
@@ -181,6 +183,7 @@ export function inventoryColumns(area, shift) {
       ["opening", "Stock Awal"],
       ["in", "In"],
       ["out", "Out"],
+      ["unpredicted_out", "Out (Unpredicted)"],
       ["ending", "Stock Akhir"],
       ["spoiled", "Spoiled"],
       ["note", "Keterangan"]
@@ -301,7 +304,7 @@ export function summarizeInventoryMovements(records, area) {
       if (!name) continue;
       const total = totals.get(name) || { name, in: 0, out: 0, spoiled: 0 };
       total.in += inventoryNumber(item.in);
-      total.out += inventoryNumber(item.out);
+      total.out += inventoryNumber(item.out) + inventoryNumber(item.unpredicted_out);
       const closingVariance = day.closingSubmittedAt
         ? inventoryNumber(baristaClosingVariance(item))
         : 0;
@@ -344,13 +347,14 @@ export function createInventoryItems(catalog, existingItems = [], previousItems 
   const previousByName = new Map(previousItems.map(item => [item.name, item]));
   return sortInventoryItemsByName(catalog).map(({ name }) => {
     const existing = existingByName.get(name);
-    if (existing) return { ...existing };
+    if (existing) return { unpredicted_out: 0, ...existing };
     const previous = previousByName.get(name);
     return {
       name,
       opening: name.toLowerCase().includes("token") ? "" : (previous?.ending ?? ""),
       in: 0,
       out: 0,
+      unpredicted_out: 0,
       spoiled: 0,
       ending: "",
       note: "",
@@ -366,7 +370,7 @@ function inventoryValueOrNull(value) {
 }
 
 function hasInventoryMovement(item) {
-  return ["in", "out", "kasir_recipe_out"].some(key =>
+  return ["in", "out", "unpredicted_out", "kasir_recipe_out"].some(key =>
     inventoryNumber(item?.[key]) !== 0
   );
 }
@@ -495,7 +499,7 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
           target = { ...item, opening: "", ending: "" };
           day.items.push(target);
         }
-        for (const field of ["in", "out", "spoiled", "note"]) {
+        for (const field of ["in", "out", "unpredicted_out", "spoiled", "note"]) {
           if (Object.prototype.hasOwnProperty.call(item, field)) target[field] = item[field];
         }
         for (const [field, value] of Object.entries(item)) {
@@ -586,7 +590,8 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
             stock.set(item.name, Math.max(0,
               stock.get(item.name) +
               inventoryNumber(movementItem.in) -
-              inventoryNumber(movementItem.out)
+              inventoryNumber(movementItem.out) -
+              inventoryNumber(movementItem.unpredicted_out)
             ));
           }
         }
@@ -609,7 +614,8 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
         stock.set(item.name, Math.max(0,
           stock.get(item.name) +
           inventoryNumber(item.in) -
-          inventoryNumber(item.out)
+          inventoryNumber(item.out) -
+          inventoryNumber(item.unpredicted_out)
         ));
       }
     }
@@ -625,7 +631,8 @@ export function calcStockEnding(item) {
     0,
     (Number(item.opening) || 0) +
     (Number(item.in) || 0) -
-    (Number(item.out) || 0)
+    (Number(item.out) || 0) -
+    (Number(item.unpredicted_out) || 0)
   );
 }
 
@@ -636,7 +643,8 @@ export function baristaClosingVariance(item) {
   return ending - (
     (Number(item.opening) || 0) +
     (Number(item.in) || 0) -
-    (Number(item.out) || 0)
+    (Number(item.out) || 0) -
+    (Number(item.unpredicted_out) || 0)
   );
 }
 
@@ -660,7 +668,7 @@ export function applyInventoryEdit(item, field, value, { area, shift, isToken, f
   if (field === "ending" && shift === "Closing") {
     if (isToken) updateTokenMovementFromManualStock(item);
     item.spoiled = baristaClosingVariance(item);
-  } else if (shift === "Closing" && ["in", "out"].includes(field)) {
+  } else if (shift === "Closing" && ["in", "out", "unpredicted_out"].includes(field)) {
     item.spoiled = baristaClosingVariance(item);
   }
   return item;

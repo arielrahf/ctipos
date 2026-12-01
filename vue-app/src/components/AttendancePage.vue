@@ -1,5 +1,10 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
+import markerIconUrl from "leaflet/dist/images/marker-icon.png";
+import markerIconRetinaUrl from "leaflet/dist/images/marker-icon-2x.png";
+import markerShadowUrl from "leaflet/dist/images/marker-shadow.png";
 import { supabase } from "../supabase";
 import { formatAttendanceTime, getJakartaDate } from "../domain/attendance.js";
 import {
@@ -26,6 +31,9 @@ const endDate = ref(today.value);
 const records = ref([]);
 const attendanceLocation = ref(null);
 const attendanceRadiusDraft = ref(ATTENDANCE_GEOFENCE_RADIUS_METERS);
+const attendanceMapElement = ref(null);
+const attendanceMapDraft = ref(null);
+const mapLocationChecking = ref(false);
 const locationLoading = ref(false);
 const locationPending = ref(false);
 const locationChecking = ref(false);
@@ -55,7 +63,32 @@ const deletingRecord = ref(null);
 const deletePending = ref(false);
 const deleteError = ref("");
 let cameraStream = null;
+let attendanceMap = null;
+let attendanceMapMarker = null;
+let attendanceMapRadius = null;
 const canManageAttendanceLocation = computed(() => props.role === "superadmin");
+const canSaveAttendanceMapLocation = computed(() =>
+  Boolean(attendanceMapDraft.value) &&
+  !mapLocationChecking.value &&
+  !locationPending.value &&
+  !locationLoading.value
+);
+const attendanceMapMatchesSavedLocation = computed(() => {
+  const saved = attendanceLocation.value;
+  const draft = attendanceMapDraft.value;
+  return !saved || !draft ||
+    (Number(saved.latitude) === draft.latitude &&
+      Number(saved.longitude) === draft.longitude);
+});
+const attendanceMapMarkerIcon = L.icon({
+  iconUrl: markerIconUrl,
+  iconRetinaUrl: markerIconRetinaUrl,
+  shadowUrl: markerShadowUrl,
+  iconSize: [25, 41],
+  iconAnchor: [12, 41],
+  popupAnchor: [1, -34],
+  shadowSize: [41, 41]
+});
 
 const canClockIn = computed(() =>
   Boolean(attendanceLocation.value) &&
@@ -103,6 +136,106 @@ function getDeviceCoordinates() {
   });
 }
 
+function updateAttendanceMapSelection(coordinates) {
+  const latitude = Number(coordinates.latitude ?? coordinates.lat);
+  const longitude = Number(coordinates.longitude ?? coordinates.lng);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180
+  ) {
+    throw new Error("Koordinat titik pada peta tidak valid.");
+  }
+
+  attendanceMapDraft.value = { latitude, longitude };
+  if (!attendanceMap) return;
+
+  const mapPoint = [latitude, longitude];
+  if (!attendanceMapMarker) {
+    attendanceMapMarker = L.marker(mapPoint, {
+      draggable: true,
+      icon: attendanceMapMarkerIcon,
+      title: "Titik lokasi kerja"
+    }).addTo(attendanceMap);
+    attendanceMapMarker.on("dragend", event => {
+      const position = event.target.getLatLng();
+      updateAttendanceMapSelection({
+        latitude: position.lat,
+        longitude: position.lng
+      });
+    });
+  } else {
+    attendanceMapMarker.setLatLng(mapPoint);
+  }
+
+  if (!attendanceMapRadius) {
+    attendanceMapRadius = L.circle(mapPoint, {
+      radius: Number(attendanceRadiusDraft.value),
+      color: "#16803c",
+      fillColor: "#16803c",
+      fillOpacity: 0.14,
+      weight: 2
+    }).addTo(attendanceMap);
+  } else {
+    attendanceMapRadius.setLatLng(mapPoint);
+    attendanceMapRadius.setRadius(Number(attendanceRadiusDraft.value));
+  }
+}
+
+function initializeAttendanceMap() {
+  if (!canManageAttendanceLocation.value || !attendanceMapElement.value || attendanceMap) return;
+  const savedLocation = attendanceMapDraft.value;
+  const initialCenter = savedLocation
+    ? [savedLocation.latitude, savedLocation.longitude]
+    : [-2.5, 118];
+  try {
+    attendanceMap = L.map(attendanceMapElement.value).setView(
+      initialCenter,
+      savedLocation ? 17 : 5
+    );
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(attendanceMap);
+    attendanceMap.on("click", event => {
+      updateAttendanceMapSelection(event.latlng);
+    });
+    if (savedLocation) updateAttendanceMapSelection(savedLocation);
+  } catch (error) {
+    console.error("Gagal menampilkan peta lokasi absensi:", error);
+    locationError.value = `Peta lokasi absensi gagal ditampilkan: ${error.message}`;
+  }
+}
+
+function updateAttendanceMapRadius() {
+  if (attendanceMapRadius) {
+    attendanceMapRadius.setRadius(Number(attendanceRadiusDraft.value));
+  }
+}
+
+function formatMapCoordinates(coordinates) {
+  return `${Number(coordinates.latitude).toFixed(6)}, ${Number(coordinates.longitude).toFixed(6)}`;
+}
+
+async function centerAttendanceMapOnDevice() {
+  if (!canManageAttendanceLocation.value || mapLocationChecking.value) return;
+  mapLocationChecking.value = true;
+  locationError.value = "";
+  statusMessage.value = "";
+  try {
+    const coordinates = await getDeviceCoordinates();
+    updateAttendanceMapSelection(coordinates);
+    attendanceMap?.setView([coordinates.latitude, coordinates.longitude], 17);
+    statusMessage.value = "Lokasi perangkat ditampilkan di peta. Sesuaikan penanda jika perlu, lalu simpan titik.";
+  } catch (error) {
+    console.error("Gagal mengambil lokasi perangkat untuk peta:", error);
+    locationError.value = `Lokasi perangkat gagal diambil: ${error.message}`;
+  } finally {
+    mapLocationChecking.value = false;
+  }
+}
+
 async function loadAttendanceLocation() {
   locationLoading.value = true;
   locationError.value = "";
@@ -116,6 +249,19 @@ async function loadAttendanceLocation() {
     if (error) throw error;
     attendanceLocation.value = data;
     attendanceRadiusDraft.value = Number(data?.radius_m) || ATTENDANCE_GEOFENCE_RADIUS_METERS;
+    if (data) {
+      updateAttendanceMapSelection({
+        latitude: data.latitude,
+        longitude: data.longitude
+      });
+      attendanceMap?.setView([data.latitude, data.longitude], 17);
+    } else {
+      attendanceMapDraft.value = null;
+      if (attendanceMapMarker) attendanceMap.removeLayer(attendanceMapMarker);
+      if (attendanceMapRadius) attendanceMap.removeLayer(attendanceMapRadius);
+      attendanceMapMarker = null;
+      attendanceMapRadius = null;
+    }
   } catch (error) {
     console.error("Gagal memuat lokasi absensi:", error);
     locationError.value = `Pengaturan lokasi absensi gagal dimuat: ${error.message}`;
@@ -124,26 +270,47 @@ async function loadAttendanceLocation() {
   }
 }
 
+async function persistAttendanceLocation(coordinates) {
+  if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+  const { error } = await supabase.rpc("set_attendance_location", {
+    p_latitude: coordinates.latitude,
+    p_longitude: coordinates.longitude,
+    p_radius_m: attendanceRadiusDraft.value
+  });
+  if (error) throw error;
+  await loadAttendanceLocation();
+  if (locationError.value) throw new Error(locationError.value);
+  statusMessage.value = `Lokasi kerja berhasil disimpan dengan radius ${attendanceRadiusDraft.value} meter.`;
+}
+
 async function setAttendanceLocation() {
   if (!canManageAttendanceLocation.value || locationPending.value) return;
   locationPending.value = true;
   locationError.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     const coordinates = await getDeviceCoordinates();
-    const { error } = await supabase.rpc("set_attendance_location", {
-      p_latitude: coordinates.latitude,
-      p_longitude: coordinates.longitude,
-      p_radius_m: attendanceRadiusDraft.value
-    });
-    if (error) throw error;
-    await loadAttendanceLocation();
-    if (locationError.value) throw new Error(locationError.value);
-    statusMessage.value = `Lokasi kerja berhasil disimpan dengan radius ${attendanceRadiusDraft.value} meter.`;
+    updateAttendanceMapSelection(coordinates);
+    attendanceMap?.setView([coordinates.latitude, coordinates.longitude], 17);
+    await persistAttendanceLocation(coordinates);
   } catch (error) {
     console.error("Gagal menyimpan lokasi kerja:", error);
     locationError.value = `Lokasi kerja gagal disimpan: ${error.message}`;
+  } finally {
+    locationPending.value = false;
+  }
+}
+
+async function saveAttendanceMapLocation() {
+  if (!canManageAttendanceLocation.value || !attendanceMapDraft.value || locationPending.value) return;
+  locationPending.value = true;
+  locationError.value = "";
+  statusMessage.value = "";
+  try {
+    await persistAttendanceLocation(attendanceMapDraft.value);
+  } catch (error) {
+    console.error("Gagal menyimpan titik peta absensi:", error);
+    locationError.value = `Titik peta gagal disimpan: ${error.message}`;
   } finally {
     locationPending.value = false;
   }
@@ -732,9 +899,14 @@ async function confirmDeleteRecord() {
 
 onMounted(() => {
   void Promise.all([reloadAttendance(), loadAttendanceLocation()]);
+  void nextTick(initializeAttendanceMap);
 });
 
-onUnmounted(closeCamera);
+onUnmounted(() => {
+  closeCamera();
+  attendanceMap?.remove();
+  attendanceMap = null;
+});
 </script>
 
 <template>
@@ -760,16 +932,17 @@ onUnmounted(closeCamera);
       <button
         class="secondary-button"
         type="button"
-        :disabled="locationPending || locationLoading"
+        :disabled="locationPending || locationLoading || mapLocationChecking"
         @click="setAttendanceLocation"
       >
-        {{ locationPending ? "Menyimpan..." : attendanceLocation ? "Atur/perbarui titik lokasi" : "Atur lokasi kerja" }}
+        {{ locationPending ? "Menyimpan..." : "Simpan lokasi perangkat saat ini" }}
       </button>
       <label class="attendance-radius-control">
         Radius absensi
         <select
           v-model.number="attendanceRadiusDraft"
           :disabled="locationPending || locationLoading"
+          @change="updateAttendanceMapRadius"
         >
           <option
             v-for="radius in ATTENDANCE_GEOFENCE_RADIUS_OPTIONS"
@@ -781,7 +954,7 @@ onUnmounted(closeCamera);
         </select>
       </label>
       <button
-        v-if="attendanceLocation && attendanceRadiusDraft !== Number(attendanceLocation.radius_m)"
+        v-if="attendanceLocation && attendanceRadiusDraft !== Number(attendanceLocation.radius_m) && attendanceMapMatchesSavedLocation"
         class="secondary-button"
         type="button"
         :disabled="locationPending || locationLoading"
@@ -790,7 +963,40 @@ onUnmounted(closeCamera);
         {{ locationPending ? "Menyimpan..." : "Simpan radius" }}
       </button>
       <p class="attendance-radius-help">
-        Radius memakai perkiraan GPS perangkat; akurasinya dapat berubah tergantung kondisi lokasi.
+        Titik dapat dipilih di peta atau memakai lokasi perangkat. Lingkaran menunjukkan radius absensi.
+      </p>
+      <div class="attendance-map-picker">
+        <div>
+          <h3>Pilih titik kerja di peta</h3>
+          <p>Klik peta atau geser penanda; jika titik berubah, simpan titik dan radius bersama-sama.</p>
+        </div>
+        <div class="attendance-map-actions">
+          <button
+            class="attendance-refresh"
+            type="button"
+            :disabled="mapLocationChecking || locationLoading || locationPending"
+            @click="centerAttendanceMapOnDevice"
+          >
+            {{ mapLocationChecking ? "Mencari lokasi..." : "Pusatkan ke lokasi perangkat" }}
+          </button>
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="!canSaveAttendanceMapLocation"
+            @click="saveAttendanceMapLocation"
+          >
+            {{ locationPending ? "Menyimpan..." : "Simpan titik pilihan" }}
+          </button>
+        </div>
+      </div>
+      <div
+        ref="attendanceMapElement"
+        class="attendance-location-map"
+        role="application"
+        aria-label="Peta untuk memilih titik lokasi kerja"
+      ></div>
+      <p v-if="attendanceMapDraft" class="attendance-map-coordinates">
+        Titik terpilih: {{ formatMapCoordinates(attendanceMapDraft) }}
       </p>
       <p v-if="locationError" class="attendance-error" role="alert">{{ locationError }}</p>
     </section>
@@ -1036,6 +1242,12 @@ onUnmounted(closeCamera);
 .attendance-radius-control { display: grid; min-width: 150px; gap: 5px; color: #53656c; font-size: 12px; font-weight: 700; }
 .attendance-radius-control select { min-height: 38px; padding: 7px 10px; border: 1px solid #dfe7e6; border-radius: 9px; background: #fff; color: #172a33; font: inherit; }
 .attendance-radius-help { flex: 1 1 100%; }
+.attendance-map-picker { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.attendance-map-picker h3 { margin: 0; font-size: 14px; }
+.attendance-map-picker p, .attendance-map-coordinates { margin: 4px 0 0; color: #6b7b82; font-size: 12px; }
+.attendance-map-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.attendance-location-map { z-index: 0; flex: 1 1 100%; width: 100%; height: 360px; min-height: 280px; border: 1px solid #dfe7e6; border-radius: 10px; background: #eef3f2; }
+.attendance-map-coordinates { flex: 1 1 100%; }
 .attendance-location-note { margin: 0; color: #6b7b82; font-size: 12px; }
 .attendance-clock-status { display: grid; gap: 5px; }
 .attendance-clock-status > span, .attendance-date-filter label { color: #53656c; font-size: 12px; font-weight: 700; }
