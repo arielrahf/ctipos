@@ -1,5 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import packageMetadata from "../package.json";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import { getAttendanceCompletion } from "./domain/attendance.js";
@@ -39,6 +40,7 @@ const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"
 const BookkeepingPage = defineAsyncComponent(() => import("./components/BookkeepingPage.vue"));
 
 const managementPageIds = new Set(["categories", "catalog", "users"]);
+const appVersion = packageMetadata.version;
 const operationalPageIds = new Set(["inventory", "requestOrder", "history"]);
 const dashboardSalesPeriods = [
   { id: "today", label: "Hari ini" },
@@ -2350,7 +2352,7 @@ onUnmounted(() => {
         </section>
       </main>
     </div>
-    <footer class="app-footer">KoPinisi Hub v1.1</footer>
+    <footer class="app-footer">KoPinisi Hub v{{ appVersion }}</footer>
   </div>
 </template>
 
