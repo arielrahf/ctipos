@@ -9,6 +9,8 @@ import {
 test("Admin can edit recipes in either area", () => {
   assert.equal(canEditSharedRecipe("admin", { recipe_area: "barista" }), true);
   assert.equal(canEditSharedRecipe("admin", { recipe_area: "kitchen" }), true);
+  assert.equal(canEditSharedRecipe("superadmin", { recipe_area: "barista" }), true);
+  assert.equal(canEditSharedRecipe("superadmin", { recipe_area: "kitchen" }), true);
 });
 
 test("Barista and Kitchen can edit recipes only in their own area", () => {
@@ -32,4 +34,6 @@ test("Menu availability controls are limited to each role's area", () => {
   assert.equal(canManageSharedMenuAvailability("kitchen", "barista"), false);
   assert.equal(canManageSharedMenuAvailability("admin", "barista"), true);
   assert.equal(canManageSharedMenuAvailability("admin", "kitchen"), true);
+  assert.equal(canManageSharedMenuAvailability("superadmin", "barista"), true);
+  assert.equal(canManageSharedMenuAvailability("superadmin", "kitchen"), true);
 });

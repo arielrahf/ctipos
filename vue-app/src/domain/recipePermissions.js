@@ -1,6 +1,6 @@
 export function canEditSharedRecipe(role, recipe) {
   const normalizedRole = String(role || "").trim().toLowerCase();
-  if (normalizedRole === "admin") return true;
+  if (normalizedRole === "admin" || normalizedRole === "superadmin") return true;
   if (!recipe) return false;
   return normalizedRole === recipe.recipe_area &&
     (normalizedRole === "barista" || normalizedRole === "kitchen");
@@ -13,7 +13,7 @@ export function canCreateSharedPrepRecipe(role) {
 
 export function canManageSharedMenuAvailability(role, recipeArea) {
   const normalizedRole = String(role || "").trim().toLowerCase();
-  if (normalizedRole === "admin") {
+  if (normalizedRole === "admin" || normalizedRole === "superadmin") {
     return recipeArea === "barista" || recipeArea === "kitchen";
   }
   return (normalizedRole === "barista" || normalizedRole === "kitchen") &&

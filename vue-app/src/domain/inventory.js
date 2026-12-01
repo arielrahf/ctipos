@@ -79,7 +79,7 @@ export function getInventoryShiftAccess({
   const allShifts = [...INVENTORY_SHIFTS];
   if (role === "tester") return { shifts: allShifts, message: "" };
 
-  if (role === "admin") {
+  if (role === "admin" || role === "superadmin") {
     const shifts = closingSubmitted
       ? allShifts.filter(shift => shift !== "Middle")
       : allShifts;

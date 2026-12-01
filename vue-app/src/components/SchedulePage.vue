@@ -51,7 +51,7 @@ const focusedLeaveRequestId = ref("");
 const shiftActionMode = ref("");
 watchForToast(errorMessage);
 
-const canManage = computed(() => props.role === "admin");
+const canManage = computed(() => ["admin", "superadmin"].includes(props.role));
 const displayedSchedule = computed(() => pendingSchedule.value || schedule.value);
 const employees = computed(() => displayedSchedule.value?.schedule?.employees || []);
 const dates = computed(() => scheduleDates(displayedSchedule.value?.week_start));

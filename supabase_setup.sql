@@ -574,7 +574,7 @@ begin
     new.submitted_by_name := array_to_string(contributor_names, ' & ');
   end if;
   actor_role := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter');
-  if actor_role not in ('admin', 'waiter', 'kitchen', 'barista', 'tester') then
+  if actor_role not in ('admin', 'superadmin', 'waiter', 'kitchen', 'barista', 'tester') then
     actor_role := 'waiter';
   end if;
   new.submitted_by_role := actor_role;
@@ -1077,7 +1077,7 @@ begin
   if actor_id is null or p_request_id is null or p_approve is null then
     raise exception 'Data keputusan izin tidak valid.';
   end if;
-  if actor_role <> 'admin' then
+  if actor_role not in ('admin', 'superadmin') then
     raise exception 'Hanya Admin yang dapat memutuskan pengajuan izin.';
   end if;
 
@@ -1236,10 +1236,10 @@ begin
   if p_inventory_shift not in ('Opening', 'Closing', 'Middle') then
     raise exception 'Shift inventory tidak valid.';
   end if;
-  if actor_role not in ('admin', 'tester', 'waiter', 'kitchen', 'barista') then
+  if actor_role not in ('admin', 'superadmin', 'tester', 'waiter', 'kitchen', 'barista') then
     raise exception 'Role akun tidak memiliki akses inventory.';
   end if;
-  if actor_role not in ('admin', 'tester') and p_inventory_area <> actor_role then
+  if actor_role not in ('admin', 'superadmin', 'tester') and p_inventory_area <> actor_role then
     raise exception 'Area inventory tidak sesuai dengan role akun.';
   end if;
   if p_inventory_shift = 'Middle' and exists (
@@ -1251,7 +1251,7 @@ begin
   ) then
     raise exception 'Middle tidak dapat diubah setelah Closing disubmit.';
   end if;
-  if actor_role in ('admin', 'tester') then
+  if actor_role in ('admin', 'superadmin', 'tester') then
     return;
   end if;
   if extract(dow from p_operational_date) = 0
@@ -1380,7 +1380,7 @@ begin
 
   update public.inventory_sessions as session
   set submitted_by_role = case
-    when auth_user.raw_app_meta_data ->> 'role' in ('admin', 'waiter', 'kitchen', 'barista')
+    when auth_user.raw_app_meta_data ->> 'role' in ('admin', 'superadmin', 'waiter', 'kitchen', 'barista')
       then auth_user.raw_app_meta_data ->> 'role'
     else 'waiter'
   end
@@ -1425,7 +1425,7 @@ to authenticated using (
   lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
   and (
     user_id = auth.uid()
-    or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+    or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   )
 );
 
@@ -1433,10 +1433,10 @@ drop policy if exists "admin users can delete attendance records" on public.atte
 create policy "admin users can delete attendance records"
 on public.attendance_records for delete
 to authenticated using (
-  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
--- Role admin harus diset pada app_metadata melalui jalur tepercaya
+-- Role Admin/Superadmin harus diset pada app_metadata melalui jalur tepercaya
 -- (Supabase Admin API/server), bukan user_metadata yang dapat diubah user.
 drop policy if exists "authenticated users can read inventory" on public.inventory_sessions;
 drop policy if exists "admin users can read inventory" on public.inventory_sessions;
@@ -1444,7 +1444,7 @@ drop policy if exists "users can read their inventory area" on public.inventory_
 create policy "users can read their inventory area"
 on public.inventory_sessions for select
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
 );
 
@@ -1455,7 +1455,7 @@ on public.inventory_sessions for insert
 to authenticated with check (
   submitted_by = auth.uid()
   and (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
   )
 );
@@ -1464,13 +1464,13 @@ drop policy if exists "users can update their inventory area" on public.inventor
 create policy "users can update their inventory area"
 on public.inventory_sessions for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
 )
 with check (
   submitted_by = auth.uid()
   and (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
   )
 );
@@ -1479,7 +1479,7 @@ drop policy if exists "admin users can delete inventory history" on public.inven
 create policy "admin users can delete inventory history"
 on public.inventory_sessions for delete
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "authenticated users can read inventory area columns" on public.inventory_area_columns;
@@ -1493,7 +1493,7 @@ on public.inventory_area_columns for insert
 to authenticated with check (
   updated_by = auth.uid()
   and (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
   )
 );
@@ -1502,13 +1502,13 @@ drop policy if exists "users can update inventory area columns" on public.invent
 create policy "users can update inventory area columns"
 on public.inventory_area_columns for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
 )
 with check (
   updated_by = auth.uid()
   and (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
   )
 );
@@ -1517,7 +1517,7 @@ drop policy if exists "users can read daily inventory movements" on public.inven
 create policy "users can read daily inventory movements"
 on public.inventory_daily_movements for select
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
 );
 
@@ -1527,7 +1527,7 @@ on public.inventory_daily_movements for insert
 to authenticated with check (
   updated_by = auth.uid()
   and (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
   )
 );
@@ -1536,13 +1536,13 @@ drop policy if exists "users can update daily inventory movements" on public.inv
 create policy "users can update daily inventory movements"
 on public.inventory_daily_movements for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
 )
 with check (
   updated_by = auth.uid()
   and (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
   )
 );
@@ -1551,7 +1551,7 @@ drop policy if exists "admin users can delete daily inventory movements" on publ
 create policy "admin users can delete daily inventory movements"
 on public.inventory_daily_movements for delete
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "authenticated users can read work schedules" on public.work_schedules;
@@ -1563,7 +1563,7 @@ drop policy if exists "admin users can upload work schedules" on public.work_sch
 create policy "admin users can upload work schedules"
 on public.work_schedules for insert
 to authenticated with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   and uploaded_by = auth.uid()
 );
 
@@ -1571,10 +1571,10 @@ drop policy if exists "admin users can update work schedules" on public.work_sch
 create policy "admin users can update work schedules"
 on public.work_schedules for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 )
 with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   and uploaded_by = auth.uid()
 );
 
@@ -1584,7 +1584,7 @@ on public.schedule_shift_swap_requests for select
 to authenticated using (
   requester_id = auth.uid()
   or recipient_id = auth.uid()
-  or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "leave requesters and admins can read leave requests" on public.schedule_leave_requests;
@@ -1592,7 +1592,7 @@ create policy "leave requesters and admins can read leave requests"
 on public.schedule_leave_requests for select
 to authenticated using (
   requester_id = auth.uid()
-  or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "authenticated users can read inventory catalog" on public.inventory_catalog_items;
@@ -1604,7 +1604,7 @@ drop policy if exists "barista users can read shared recipes" on public.barista_
 create policy "barista users can read shared recipes"
 on public.barista_recipes_shared for select
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or (
     coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'tester'
     and recipe_area = 'barista'
@@ -1639,7 +1639,7 @@ as $$
 declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
 begin
-  if actor_role not in ('Kasir', 'admin') then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') then
     raise exception 'Hanya Kasir atau admin yang dapat memuat pilihan menu.';
   end if;
   if p_recipe_area is null or p_recipe_area not in ('barista', 'kitchen') then
@@ -1690,7 +1690,7 @@ on public.barista_recipes_shared for insert
 to authenticated with check (
   updated_by = auth.uid()
   and (
-    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or (
       lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'barista'
       and recipe_area = 'barista'
@@ -1710,7 +1710,7 @@ drop policy if exists "recipe roles can update shared recipes" on public.barista
 create policy "recipe roles can update shared recipes"
 on public.barista_recipes_shared for update
 to authenticated using (
-  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   or (
     lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'barista'
     and recipe_area = 'barista'
@@ -1723,7 +1723,7 @@ to authenticated using (
 with check (
   updated_by = auth.uid()
   and (
-    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
     or (
       lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'barista'
       and recipe_area = 'barista'
@@ -1744,7 +1744,7 @@ as $$
 declare
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
 begin
-  if auth.uid() is null or actor_role = 'admin' then
+  if auth.uid() is null or actor_role in ('admin', 'superadmin') then
     return new;
   end if;
 
@@ -1779,7 +1779,7 @@ drop policy if exists "admin users can insert inventory catalog" on public.inven
 create policy "admin users can insert inventory catalog"
 on public.inventory_catalog_items for insert
 to authenticated with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   and updated_by = auth.uid()
 );
 
@@ -1787,10 +1787,10 @@ drop policy if exists "admin users can update inventory catalog" on public.inven
 create policy "admin users can update inventory catalog"
 on public.inventory_catalog_items for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 )
 with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   and updated_by = auth.uid()
 );
 
@@ -1798,21 +1798,21 @@ drop policy if exists "admin users can delete inventory catalog" on public.inven
 create policy "admin users can delete inventory catalog"
 on public.inventory_catalog_items for delete
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "admin users can read inventory catalog source state" on public.inventory_catalog_source_state;
 create policy "admin users can read inventory catalog source state"
 on public.inventory_catalog_source_state for select
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "admin users can insert inventory catalog source state" on public.inventory_catalog_source_state;
 create policy "admin users can insert inventory catalog source state"
 on public.inventory_catalog_source_state for insert
 to authenticated with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   and updated_by = auth.uid()
 );
 
@@ -1820,10 +1820,10 @@ drop policy if exists "admin users can update inventory catalog source state" on
 create policy "admin users can update inventory catalog source state"
 on public.inventory_catalog_source_state for update
 to authenticated using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 )
 with check (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   and updated_by = auth.uid()
 );
 
@@ -1840,7 +1840,7 @@ declare
   deleted_sessions integer;
   deleted_movements integer;
 begin
-  if coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') <> 'admin' then
+  if lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) not in ('admin', 'superadmin') then
     raise exception 'Hanya admin yang dapat menghapus history inventory.';
   end if;
   if p_area not in ('waiter', 'kitchen', 'barista') then
@@ -1925,7 +1925,7 @@ begin
   if p_column_key !~ '^custom_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
     raise exception 'Kolom yang diminta bukan kolom custom yang valid.';
   end if;
-  if actor_role <> 'admin' and actor_role <> p_area then
+  if actor_role not in ('admin', 'superadmin') and actor_role <> p_area then
     raise exception 'Role akun tidak dapat mengubah kolom area ini.';
   end if;
 
@@ -2276,6 +2276,7 @@ create table if not exists public.orders (
   cash_received numeric(14, 2) not null default 0 check (cash_received >= 0),
   change_due numeric(14, 2) not null default 0 check (change_due >= 0),
   subtotal numeric(14, 2) not null default 0 check (subtotal >= 0),
+  discount_amount numeric(14, 2) not null default 0 check (discount_amount >= 0),
   tax numeric(14, 2) not null default 0 check (tax >= 0),
   additional_fee numeric(14, 2) not null default 0 check (additional_fee >= 0),
   total numeric(14, 2) not null default 0 check (total >= 0),
@@ -2317,6 +2318,9 @@ alter table public.orders
   add column if not exists additional_fee numeric(14, 2) not null default 0
     check (additional_fee >= 0);
 alter table public.orders
+  add column if not exists discount_amount numeric(14, 2) not null default 0
+    check (discount_amount >= 0);
+alter table public.orders
   add column if not exists deposit_applied numeric(14, 2) not null default 0
     check (deposit_applied >= 0);
 alter table public.orders
@@ -2338,6 +2342,8 @@ create table if not exists public.order_items (
   quantity integer not null check (quantity > 0),
   price numeric(12, 2) not null check (price >= 0),
   subtotal numeric(14, 2) not null check (subtotal >= 0),
+  discount_amount numeric(14, 2) not null default 0 check (discount_amount >= 0),
+  promo_free_quantity integer not null default 0 check (promo_free_quantity >= 0),
   notes text not null default '',
   recipe_choices jsonb not null default '[]'::jsonb
     check (jsonb_typeof(recipe_choices) = 'array'),
@@ -2348,6 +2354,12 @@ alter table public.order_items
   add column if not exists notes text not null default '';
 alter table public.order_items
   add column if not exists stock_reserved boolean not null default false;
+alter table public.order_items
+  add column if not exists discount_amount numeric(14, 2) not null default 0
+    check (discount_amount >= 0);
+alter table public.order_items
+  add column if not exists promo_free_quantity integer not null default 0
+    check (promo_free_quantity >= 0);
 alter table public.order_items
   add column if not exists recipe_choices jsonb not null default '[]'::jsonb
     check (jsonb_typeof(recipe_choices) = 'array');
@@ -2388,7 +2400,7 @@ as $$
 declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
 begin
-  if actor_role not in ('Kasir', 'admin') then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') then
     raise exception 'Hanya Kasir atau Admin yang dapat melihat peringkat menu.';
   end if;
   if (p_period_start is null) <> (p_period_end is null) then
@@ -2432,6 +2444,67 @@ create table if not exists public.kasir_charges (
   percentage numeric(7, 4) not null check (percentage >= 0 and percentage <= 100),
   is_active boolean not null default true,
   sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.kasir_promotions (
+  id bigint generated by default as identity primary key,
+  code text not null unique
+    check (code = upper(trim(code)) and code ~ '^[A-Z0-9%_-]{3,32}$'),
+  title text not null check (char_length(trim(title)) between 1 and 80),
+  promotion_type text not null check (
+    promotion_type in ('discount_percentage', 'buy_x_get_y', 'minimum_spend_gifts')
+  ),
+  discount_percentage numeric(7, 4),
+  buy_quantity integer,
+  reward_quantity integer,
+  qualifying_product_ids bigint[] not null default '{}'::bigint[],
+  reward_product_ids bigint[] not null default '{}'::bigint[],
+  spend_tiers jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(spend_tiers) = 'array'),
+  is_active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (array_position(qualifying_product_ids, null) is null),
+  check (array_position(reward_product_ids, null) is null),
+  check (
+    (promotion_type = 'discount_percentage'
+      and discount_percentage is not null
+      and discount_percentage > 0 and discount_percentage <= 100
+      and buy_quantity is null and reward_quantity is null
+      and cardinality(qualifying_product_ids) = 0
+      and cardinality(reward_product_ids) = 0
+      and jsonb_array_length(spend_tiers) = 0)
+    or
+    (promotion_type = 'buy_x_get_y'
+      and discount_percentage is null
+      and buy_quantity is not null and buy_quantity > 0
+      and reward_quantity is not null and reward_quantity > 0
+      and cardinality(qualifying_product_ids) > 0
+      and cardinality(reward_product_ids) > 0
+      and jsonb_array_length(spend_tiers) = 0)
+    or
+    (promotion_type = 'minimum_spend_gifts'
+      and discount_percentage is null
+      and buy_quantity is null and reward_quantity is null
+      and cardinality(reward_product_ids) > 0
+      and jsonb_array_length(spend_tiers) > 0)
+  )
+);
+
+create table if not exists public.order_promotions (
+  id bigint generated by default as identity primary key,
+  order_id bigint not null unique references public.orders(id) on delete cascade,
+  promotion_id bigint references public.kasir_promotions(id) on delete set null,
+  code text not null,
+  title text not null,
+  promotion_type text not null check (
+    promotion_type in ('discount_percentage', 'buy_x_get_y', 'minimum_spend_gifts')
+  ),
+  discount_amount numeric(14, 2) not null check (discount_amount >= 0),
+  details jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(details) = 'object'),
   created_at timestamptz not null default now()
 );
 
@@ -2489,6 +2562,8 @@ create index if not exists payment_methods_active_order_idx
   on public.payment_methods(is_active, sort_order, id);
 create index if not exists order_items_order_id_idx on public.order_items(order_id);
 create index if not exists order_charges_order_id_idx on public.order_charges(order_id);
+create index if not exists kasir_promotions_active_order_idx
+  on public.kasir_promotions(is_active, sort_order, id);
 create index if not exists kasir_charges_type_active_order_idx
   on public.kasir_charges(charge_type, is_active, sort_order);
 create index if not exists kasir_order_recipe_consumptions_order_id_idx
@@ -2558,6 +2633,14 @@ begin
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime'
         and schemaname = 'public'
+        and tablename = 'kasir_promotions'
+    ) then
+      alter publication supabase_realtime add table public.kasir_promotions;
+    end if;
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
         and tablename = 'payment_methods'
     ) then
       alter publication supabase_realtime add table public.payment_methods;
@@ -2579,7 +2662,7 @@ declare
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
   result jsonb;
 begin
-  if actor_role <> 'admin' then
+  if actor_role not in ('admin', 'superadmin') then
     raise exception 'Hanya Admin yang dapat melihat ringkasan penjualan.';
   end if;
   if p_start_date is null or p_end_date is null
@@ -2605,7 +2688,7 @@ begin
            refund_row.amount,
            least(
              greatest(refund_row.amount, 0),
-             greatest(item.price, 0) * refund_row.quantity
+             greatest(item.subtotal, 0) * refund_row.quantity / item.quantity
            )::numeric as refunded_item_value
     from public.order_item_refunds as refund_row
     join public.order_items as item on item.id = refund_row.order_item_id
@@ -2840,7 +2923,7 @@ declare
 begin
   foreach table_name in array array[
     'categories', 'products', 'orders', 'order_items', 'ingredients', 'stock_movements',
-    'payment_methods'
+    'payment_methods', 'kasir_promotions', 'order_promotions'
   ]
   loop
     sequence_name := pg_get_serial_sequence(
@@ -2867,6 +2950,8 @@ alter table public.kasir_shifts enable row level security;
 alter table public.order_items enable row level security;
 alter table public.order_item_refunds enable row level security;
 alter table public.kasir_charges enable row level security;
+alter table public.kasir_promotions enable row level security;
+alter table public.order_promotions enable row level security;
 alter table public.order_charges enable row level security;
 alter table public.payment_methods enable row level security;
 alter table public.kasir_order_recipe_consumptions enable row level security;
@@ -2883,7 +2968,9 @@ grant delete on public.kasir_shifts to authenticated;
 grant select on public.order_item_refunds to authenticated;
 grant select, insert, update, delete on public.kasir_charges to authenticated;
 grant usage, select on sequence public.kasir_charges_id_seq to authenticated;
-grant select on public.order_charges to authenticated;
+grant select, insert, update, delete on public.kasir_promotions to authenticated;
+grant usage, select on sequence public.kasir_promotions_id_seq to authenticated;
+grant select on public.order_promotions, public.order_charges to authenticated;
 grant select, insert, update, delete on public.payment_methods to authenticated;
 grant usage, select on sequence public.payment_methods_id_seq to authenticated;
 
@@ -2892,29 +2979,29 @@ create policy "Kasir can read own cashier shifts"
 on public.kasir_shifts for select to authenticated
 using (
   cashier_id = auth.uid()
-  and coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin')
+  and coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin')
 );
 
 drop policy if exists "Admin can read all cashier shifts" on public.kasir_shifts;
 create policy "Admin can read all cashier shifts"
 on public.kasir_shifts for select to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin');
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'));
 
 drop policy if exists "Admin can delete cashier shift history" on public.kasir_shifts;
 create policy "Admin can delete cashier shift history"
 on public.kasir_shifts for delete to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin');
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS categories" on public.categories;
 create policy "Kasir and admin can read POS categories"
 on public.categories for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS products" on public.products;
 create policy "Kasir and admin can read POS products"
 on public.products for select to authenticated
 using (
-  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin')
+  coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin')
   or (
     coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'barista'
     and recipe_area = 'barista'
@@ -2981,7 +3068,7 @@ using (
   and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
   and (
     (storage.foldername(name))[1] = auth.uid()::text
-    or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+    or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   )
 );
 
@@ -3018,28 +3105,28 @@ create policy "attendance admins can delete photos"
 on storage.objects for delete to authenticated
 using (
   bucket_id = 'attendance-photos'
-  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
 );
 
 drop policy if exists "Kasir and admin can read POS orders" on public.orders;
 create policy "Kasir and admin can read POS orders"
 on public.orders for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read reservations" on public.kasir_reservations;
 create policy "Kasir and admin can read reservations"
 on public.kasir_reservations for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read reservation deposits" on public.reservation_deposits;
 create policy "Kasir and admin can read reservation deposits"
 on public.reservation_deposits for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS order items" on public.order_items;
 create policy "Kasir and admin can read POS order items"
 on public.order_items for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS order item refunds" on public.order_item_refunds;
 create policy "Kasir and admin can read POS order item refunds"
@@ -3050,51 +3137,75 @@ using (
     from public.order_items as order_item
     join public.orders as order_row on order_row.id = order_item.order_id
     where order_item.id = order_item_refunds.order_item_id
-      and coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin')
+      and coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin')
   )
 );
 
 drop policy if exists "Kasir and admin can read POS charges" on public.kasir_charges;
 create policy "Kasir and admin can read POS charges"
 on public.kasir_charges for select to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin'));
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Admin can manage POS charges" on public.kasir_charges;
-create policy "Admin can manage POS charges"
+drop policy if exists "Superadmin can manage POS charges" on public.kasir_charges;
+create policy "Superadmin can manage POS charges"
 on public.kasir_charges for all to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin')
-with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin');
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin')
+with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin');
+
+drop policy if exists "Kasir and admin can read POS promotions" on public.kasir_promotions;
+create policy "Kasir and admin can read POS promotions"
+on public.kasir_promotions for select to authenticated
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin', 'superadmin'));
+
+drop policy if exists "Superadmin can manage POS promotions" on public.kasir_promotions;
+create policy "Superadmin can manage POS promotions"
+on public.kasir_promotions for all to authenticated
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin')
+with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin');
+
+drop policy if exists "Kasir and admin can read POS order promotions" on public.order_promotions;
+create policy "Kasir and admin can read POS order promotions"
+on public.order_promotions for select to authenticated
+using (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin', 'superadmin')
+  and exists (
+    select 1
+    from public.orders as order_row
+    where order_row.id = order_promotions.order_id
+  )
+);
 
 drop policy if exists "Kasir and admin can read POS order charges" on public.order_charges;
 create policy "Kasir and admin can read POS order charges"
 on public.order_charges for select to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin'));
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read payment methods" on public.payment_methods;
 create policy "Kasir and admin can read payment methods"
 on public.payment_methods for select to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin'));
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Admin can manage payment methods" on public.payment_methods;
 create policy "Admin can manage payment methods"
 on public.payment_methods for all to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin')
-with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'admin');
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'))
+with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS ingredients" on public.ingredients;
 create policy "Kasir and admin can read POS ingredients"
 on public.ingredients for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS recipes" on public.product_recipes;
 create policy "Kasir and admin can read POS recipes"
 on public.product_recipes for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS stock movements" on public.stock_movements;
 create policy "Kasir and admin can read POS stock movements"
 on public.stock_movements for select to authenticated
-using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin'));
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop function if exists public.update_kasir_product_stock(bigint, integer);
 
@@ -3110,7 +3221,7 @@ as $$
 declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
 begin
-  if actor_role <> 'admin' then
+  if actor_role not in ('admin', 'superadmin') then
     raise exception 'Hanya admin yang dapat mengubah harga produk Kasir.';
   end if;
   if p_product_id is null or p_product_id <= 0
@@ -3147,13 +3258,13 @@ declare
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
   target_area text;
 begin
-  if actor_role not in ('barista', 'kitchen', 'admin') then
+  if actor_role not in ('barista', 'kitchen', 'admin', 'superadmin') then
     raise exception 'Role ini tidak memiliki akses untuk mengatur ketersediaan menu.';
   end if;
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk tidak valid.';
   end if;
-  target_area := case when actor_role = 'admin' then 'barista' else actor_role end;
+  target_area := case when actor_role in ('admin', 'superadmin') then 'barista' else actor_role end;
 
   if p_action = 'set_stock' then
     if p_stock is null or p_stock < 0 then
@@ -3206,7 +3317,7 @@ declare
   image_area text;
   image_filename text;
 begin
-  if lower(actor_role) <> 'admin' then
+  if lower(actor_role) not in ('admin', 'superadmin') then
     raise exception 'Hanya admin yang dapat mengubah gambar menu.';
   end if;
   if p_product_id is null or p_product_id <= 0 then
@@ -3291,7 +3402,7 @@ declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   inserted_products integer;
 begin
-  if actor_role <> 'admin' then
+  if actor_role not in ('admin', 'superadmin') then
     raise exception 'Hanya admin yang dapat menyinkronkan menu dari resep.';
   end if;
   if coalesce(p_recipe_area, '') not in ('barista', 'kitchen') then
@@ -3586,7 +3697,7 @@ declare
   product_count integer;
   normalized_name text := trim(coalesce(p_name, ''));
 begin
-  if actor_role <> 'admin' then
+  if actor_role not in ('admin', 'superadmin') then
     raise exception 'Hanya Admin yang dapat mengelola kategori Kasir.';
   end if;
   if coalesce(p_action, '') not in ('create', 'update', 'delete') then
@@ -3798,7 +3909,7 @@ declare
   target_key text;
   label_key text;
 begin
-  if actor_role not in ('admin', 'barista', 'kitchen') then
+  if actor_role not in ('admin', 'superadmin', 'barista', 'kitchen') then
     raise exception 'Hanya Admin atau role area resep terkait yang dapat mengatur opsi Kasir.';
   end if;
   if p_recipe_id is null or jsonb_typeof(p_modifiers) is distinct from 'array'
@@ -3814,7 +3925,7 @@ begin
   if not found then
     raise exception 'Resep menu untuk opsi Kasir tidak ditemukan.';
   end if;
-  if actor_role <> 'admin' and actor_role <> recipe_row.recipe_area then
+  if actor_role not in ('admin', 'superadmin') and actor_role <> recipe_row.recipe_area then
     raise exception 'Role Anda tidak dapat mengatur opsi Kasir untuk area resep ini.';
   end if;
 
@@ -4444,6 +4555,12 @@ drop function if exists public.checkout_kasir_order(text, jsonb);
 drop function if exists public.checkout_kasir_order(uuid, text, jsonb);
 drop function if exists public.checkout_kasir_order(uuid, text, text, jsonb);
 drop function if exists public.checkout_kasir_order(uuid, text, text, jsonb, bigint);
+drop function if exists public.checkout_kasir_reservation_order(
+  uuid, text, text, jsonb, bigint, numeric, uuid
+);
+drop function if exists public.checkout_kasir_order(
+  uuid, text, text, jsonb, bigint, numeric
+);
 
 create or replace function public.get_kasir_current_shift()
 returns jsonb
@@ -4455,7 +4572,7 @@ declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   shift_row public.kasir_shifts%rowtype;
 begin
-  if actor_role not in ('Kasir', 'admin') then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') then
     raise exception 'Hanya role Kasir atau admin yang dapat melihat shift Kasir.';
   end if;
 
@@ -4492,7 +4609,7 @@ declare
   shift_started_at timestamptz := coalesce(p_started_at, now());
   existing_order_count integer;
 begin
-  if actor_role not in ('Kasir', 'admin') or auth.uid() is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or auth.uid() is null then
     raise exception 'Hanya role Kasir atau admin yang dapat memulai shift.';
   end if;
   if p_opening_cash is null or p_opening_cash < 0
@@ -4580,7 +4697,7 @@ declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   shift_row public.kasir_shifts%rowtype;
 begin
-  if actor_role not in ('Kasir', 'admin') or auth.uid() is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or auth.uid() is null then
     raise exception 'Hanya role Kasir atau admin yang dapat mengakhiri shift.';
   end if;
   if p_shift_id is null or p_closing_cash is null
@@ -4623,7 +4740,8 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     p_order_type text,
     p_items jsonb,
     p_payment_method_id bigint,
-    p_cash_received numeric
+    p_cash_received numeric,
+    p_promo_code text default null
   )
   returns jsonb
   language plpgsql
@@ -4641,7 +4759,10 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     requested_item record;
     expanded_ingredient record;
     charge_row record;
+    discount_item record;
     order_item_id bigint;
+    promo_row public.kasir_promotions%rowtype;
+    promo_tier jsonb;
     recipe_match_count integer;
     ingredient_entry jsonb;
     ingredient_name text;
@@ -4661,6 +4782,24 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     operational_date date := (now() at time zone 'Asia/Jakarta')::date;
     item_subtotal numeric(14, 2);
     order_subtotal numeric(14, 2) := 0;
+    promo_discount_amount numeric(14, 2) := 0;
+    promo_net_subtotal numeric(14, 2) := 0;
+    promo_item_discount numeric(14, 2) := 0;
+    promo_remaining_discount numeric(14, 2) := 0;
+    promo_remaining_subtotal numeric(14, 2) := 0;
+    promo_line_gross numeric(14, 2) := 0;
+    promo_qualifying_subtotal numeric(14, 2) := 0;
+    promo_qualifying_quantity bigint := 0;
+    promo_expected_gift_quantity integer := 0;
+    promo_selected_gift_quantity integer := 0;
+    promo_line_count integer := 0;
+    promo_line_index integer := 0;
+    promo_tier_minimum numeric(14, 2);
+    promo_tier_gift_quantity integer;
+    promo_previous_minimum numeric(14, 2) := 0;
+    promo_previous_gift_quantity integer := 0;
+    promo_code_normalized text := upper(trim(coalesce(p_promo_code, '')));
+    promo_details jsonb := '{}'::jsonb;
     order_tax numeric(14, 2) := 0;
     order_additional_fee numeric(14, 2) := 0;
     v_recipe_mismatch_count integer := 0;
@@ -4671,7 +4810,7 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     change_due_amount numeric(14, 2) := 0;
     v_display_order_number integer;
   begin
-    if actor_role not in ('Kasir', 'admin') then
+    if actor_role not in ('Kasir', 'admin', 'superadmin') then
       raise exception 'Hanya role Kasir atau admin yang dapat membuat pesanan.';
     end if;
     if p_order_type is null or p_order_type not in ('Dine In', 'Take Away') then
@@ -4691,6 +4830,37 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     if jsonb_array_length(p_items) = 0 then
       raise exception 'Keranjang masih kosong.';
     end if;
+    if length(promo_code_normalized) > 32 then
+      raise exception 'Kode Diskon/Promo tidak valid.';
+    end if;
+
+    if promo_code_normalized <> '' then
+      select * into promo_row
+      from public.kasir_promotions
+      where code = promo_code_normalized
+        and is_active
+      for share;
+      if not found then
+        raise exception 'Kode Diskon/Promo tidak ditemukan atau sedang nonaktif.';
+      end if;
+      if exists (
+        select 1
+        from unnest(
+          promo_row.qualifying_product_ids || promo_row.reward_product_ids
+        ) as configured_product(product_id)
+        left join public.products as product_row
+          on product_row.id = configured_product.product_id
+        where product_row.id is null or not product_row.is_active
+      ) then
+        raise exception 'Pengaturan produk dalam kode Diskon/Promo sudah tidak tersedia.';
+      end if;
+    elsif exists (
+      select 1
+      from jsonb_array_elements(p_items) as entry(value)
+      where coalesce(entry.value ->> 'promo_free_quantity', '0') <> '0'
+    ) then
+      raise exception 'Produk hadiah hanya dapat diterapkan bersama kode Diskon/Promo.';
+    end if;
 
     if exists (
       select 1
@@ -4708,6 +4878,24 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         or (
           entry.value ? 'recipe_choices'
           and jsonb_typeof(entry.value -> 'recipe_choices') is distinct from 'array'
+        )
+        or (
+          entry.value ? 'promo_free_quantity'
+          and (
+            jsonb_typeof(entry.value -> 'promo_free_quantity') is distinct from 'number'
+            or coalesce(entry.value ->> 'promo_free_quantity', '') !~ '^(0|[1-9][0-9]*)$'
+            or case
+              when coalesce(entry.value ->> 'promo_free_quantity', '') ~ '^(0|[1-9][0-9]*)$'
+                then (entry.value ->> 'promo_free_quantity')::numeric > 2147483647
+              else true
+            end
+            or case
+              when coalesce(entry.value ->> 'promo_free_quantity', '') ~ '^(0|[1-9][0-9]*)$'
+                and coalesce(entry.value ->> 'quantity', '') ~ '^[1-9][0-9]*$'
+                then (entry.value ->> 'promo_free_quantity')::numeric > (entry.value ->> 'quantity')::numeric
+              else false
+            end
+          )
         )
         or case
           when coalesce(entry.value ->> 'product_id', '') ~ '^[1-9][0-9]*$'
@@ -4761,11 +4949,14 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       select 1
       from (
         select (entry.value ->> 'product_id')::bigint as product_id,
-              sum((entry.value ->> 'quantity')::numeric) as quantity
+              sum((entry.value ->> 'quantity')::numeric) as quantity,
+              sum(coalesce((entry.value ->> 'promo_free_quantity')::numeric, 0)) as promo_free_quantity
         from jsonb_array_elements(p_items) as entry(value)
         group by (entry.value ->> 'product_id')::bigint
       ) as requested
       where requested.quantity > 2147483647
+        or requested.promo_free_quantity > requested.quantity
+        or requested.promo_free_quantity > 2147483647
     ) then
       raise exception 'Jumlah pesanan terlalu besar.';
     end if;
@@ -4782,6 +4973,7 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         'cash_received', existing_order.cash_received,
         'change_due', existing_order.change_due,
         'subtotal', existing_order.subtotal,
+        'discount_amount', existing_order.discount_amount,
         'tax', existing_order.tax,
         'additional_fee', existing_order.additional_fee,
         'total', existing_order.total,
@@ -4790,16 +4982,26 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       );
     end if;
 
-    if p_payment_method_id is null or p_payment_method_id <= 0 then
-      raise exception 'Pilih metode pembayaran yang valid.';
-    end if;
-    select title into payment_method_title
-    from public.payment_methods
-    where id = p_payment_method_id
-      and is_active
-    for share;
-    if not found then
-      raise exception 'Metode pembayaran tidak tersedia. Muat ulang pilihan dan coba lagi.';
+    if p_payment_method_id is null then
+      if promo_code_normalized <> ''
+        and promo_row.promotion_type = 'discount_percentage'
+        and promo_row.discount_percentage = 100 then
+        payment_method_title := 'Diskon/Promo';
+      else
+        raise exception 'Pilih metode pembayaran yang valid.';
+      end if;
+    else
+      if p_payment_method_id <= 0 then
+        raise exception 'Pilih metode pembayaran yang valid.';
+      end if;
+      select title into payment_method_title
+      from public.payment_methods
+      where id = p_payment_method_id
+        and is_active
+      for share;
+      if not found then
+        raise exception 'Metode pembayaran tidak tersedia. Muat ulang pilihan dan coba lagi.';
+      end if;
     end if;
 
     select * into shift_row
@@ -4822,6 +5024,7 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         'cash_received', existing_order.cash_received,
         'change_due', existing_order.change_due,
         'subtotal', existing_order.subtotal,
+        'discount_amount', existing_order.discount_amount,
         'tax', existing_order.tax,
         'additional_fee', existing_order.additional_fee,
         'total', existing_order.total,
@@ -4863,6 +5066,7 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         'cash_received', existing_order.cash_received,
         'change_due', existing_order.change_due,
         'subtotal', existing_order.subtotal,
+        'discount_amount', existing_order.discount_amount,
         'tax', existing_order.tax,
         'additional_fee', existing_order.additional_fee,
         'total', existing_order.total,
@@ -4875,7 +5079,8 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       select (entry.value ->> 'product_id')::bigint as product_id,
             trim(coalesce(entry.value ->> 'notes', '')) as notes,
             coalesce(entry.value -> 'recipe_choices', '[]'::jsonb) as recipe_choices,
-            sum((entry.value ->> 'quantity')::numeric)::integer as quantity
+            sum((entry.value ->> 'quantity')::numeric)::integer as quantity,
+            sum(coalesce((entry.value ->> 'promo_free_quantity')::numeric, 0))::integer as promo_free_quantity
       from jsonb_array_elements(p_items) as entry(value)
       group by (entry.value ->> 'product_id')::bigint,
               trim(coalesce(entry.value ->> 'notes', '')),
@@ -4936,13 +5141,18 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
 
       item_subtotal := product_row.price * requested_item.quantity;
       order_subtotal := order_subtotal + item_subtotal;
+      promo_item_discount := product_row.price * requested_item.promo_free_quantity;
+      promo_discount_amount := promo_discount_amount + promo_item_discount;
+      item_subtotal := item_subtotal - promo_item_discount;
 
       insert into public.order_items (
-        order_id, product_id, product_name, quantity, price, subtotal, notes,
+        order_id, product_id, product_name, quantity, price, subtotal, discount_amount,
+        promo_free_quantity, notes,
         recipe_choices, stock_reserved
       ) values (
         order_row_id, product_row.id, product_row.name, requested_item.quantity,
-        product_row.price, item_subtotal, requested_item.notes,
+        product_row.price, item_subtotal, promo_item_discount,
+        requested_item.promo_free_quantity, requested_item.notes,
         requested_item.recipe_choices, product_row.menu_stock_limit > 0
       )
       returning id into order_item_id;
@@ -5075,13 +5285,175 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     set recipe_mismatch_count = v_recipe_mismatch_count
     where id = order_row_id;
 
+    select coalesce(sum(promo_free_quantity), 0)::integer
+    into promo_selected_gift_quantity
+    from public.order_items
+    where order_id = order_row_id;
+
+    if promo_code_normalized <> '' then
+      if promo_row.promotion_type = 'discount_percentage' then
+        if promo_selected_gift_quantity <> 0 then
+          raise exception 'Kode diskon persentase tidak menerima produk hadiah.';
+        end if;
+        promo_discount_amount := round(
+          order_subtotal * promo_row.discount_percentage / 100,
+          0
+        );
+
+        select count(*) into promo_line_count
+        from public.order_items
+        where order_id = order_row_id;
+        promo_remaining_discount := promo_discount_amount;
+        promo_remaining_subtotal := order_subtotal;
+        promo_line_index := 0;
+        for discount_item in
+          select id, price * quantity as gross_subtotal
+          from public.order_items
+          where order_id = order_row_id
+          order by id
+        loop
+          promo_line_index := promo_line_index + 1;
+          promo_line_gross := discount_item.gross_subtotal;
+          if promo_line_index = promo_line_count then
+            promo_item_discount := promo_remaining_discount;
+          else
+            promo_item_discount := round(
+              promo_remaining_discount * promo_line_gross / promo_remaining_subtotal,
+              2
+            );
+          end if;
+          promo_item_discount := least(
+            greatest(promo_item_discount, 0),
+            promo_remaining_discount,
+            promo_line_gross
+          );
+          update public.order_items
+          set discount_amount = promo_item_discount,
+              subtotal = promo_line_gross - promo_item_discount
+          where id = discount_item.id;
+          promo_remaining_discount := promo_remaining_discount - promo_item_discount;
+          promo_remaining_subtotal := promo_remaining_subtotal - promo_line_gross;
+        end loop;
+      else
+        if exists (
+          select 1
+          from public.order_items as order_item
+          where order_item.order_id = order_row_id
+            and order_item.promo_free_quantity > 0
+            and not (order_item.product_id = any(promo_row.reward_product_ids))
+        ) then
+          raise exception 'Produk hadiah tidak termasuk dalam daftar promo.';
+        end if;
+
+        if promo_row.promotion_type = 'buy_x_get_y' then
+          select coalesce(sum(quantity - promo_free_quantity), 0)
+          into promo_qualifying_quantity
+          from public.order_items
+          where order_id = order_row_id
+            and product_id = any(promo_row.qualifying_product_ids);
+          promo_expected_gift_quantity :=
+            floor(promo_qualifying_quantity::numeric / promo_row.buy_quantity)
+            * promo_row.reward_quantity;
+        elsif promo_row.promotion_type = 'minimum_spend_gifts' then
+          select coalesce(sum(price * (quantity - promo_free_quantity)), 0)
+          into promo_qualifying_subtotal
+          from public.order_items
+          where order_id = order_row_id
+            and (
+              cardinality(promo_row.qualifying_product_ids) = 0
+              or product_id = any(promo_row.qualifying_product_ids)
+            );
+
+          if jsonb_array_length(promo_row.spend_tiers) = 0 then
+            raise exception 'Aturan tingkat minimal belanja promo tidak valid.';
+          end if;
+          for promo_tier in
+            select value
+            from jsonb_array_elements(promo_row.spend_tiers)
+          loop
+            if jsonb_typeof(promo_tier) is distinct from 'object'
+              or coalesce(promo_tier ->> 'minimum_spend', '') !~ '^[1-9][0-9]*([.][0-9]{1,2})?$'
+              or coalesce(promo_tier ->> 'gift_quantity', '') !~ '^[1-9][0-9]*$'
+              or (promo_tier ->> 'gift_quantity')::numeric > 2147483647 then
+              raise exception 'Konfigurasi tingkat minimal belanja promo tidak valid.';
+            end if;
+            promo_tier_minimum := (promo_tier ->> 'minimum_spend')::numeric;
+            promo_tier_gift_quantity := (promo_tier ->> 'gift_quantity')::integer;
+            if promo_tier_minimum <= promo_previous_minimum
+              or promo_tier_gift_quantity < promo_previous_gift_quantity then
+              raise exception 'Tingkat minimal belanja promo harus berurutan dan jumlah hadiah tidak boleh berkurang.';
+            end if;
+            promo_previous_minimum := promo_tier_minimum;
+            promo_previous_gift_quantity := promo_tier_gift_quantity;
+            if promo_qualifying_subtotal >= promo_tier_minimum then
+              promo_expected_gift_quantity := promo_tier_gift_quantity;
+            end if;
+          end loop;
+        else
+          raise exception 'Jenis Diskon/Promo tidak valid.';
+        end if;
+
+        if promo_expected_gift_quantity <= 0 then
+          raise exception 'Keranjang belum memenuhi syarat kode Diskon/Promo.';
+        end if;
+        if promo_selected_gift_quantity <> promo_expected_gift_quantity then
+          raise exception 'Pilih tepat % produk hadiah untuk kode Diskon/Promo ini.',
+            promo_expected_gift_quantity;
+        end if;
+        select coalesce(sum(price * promo_free_quantity), 0)
+        into promo_discount_amount
+        from public.order_items
+        where order_id = order_row_id;
+        if promo_discount_amount <= 0 then
+          raise exception 'Nilai produk hadiah harus lebih dari Rp0.';
+        end if;
+        update public.order_items
+        set discount_amount = price * promo_free_quantity,
+            subtotal = price * (quantity - promo_free_quantity)
+        where order_id = order_row_id
+          and promo_free_quantity > 0;
+      end if;
+
+      if promo_discount_amount <= 0 or promo_discount_amount > order_subtotal then
+        raise exception 'Nominal Diskon/Promo tidak valid.';
+      end if;
+      promo_details := jsonb_build_object(
+        'discount_percentage', case
+          when promo_row.promotion_type = 'discount_percentage'
+            then promo_row.discount_percentage
+          else null
+        end,
+        'qualifying_subtotal', promo_qualifying_subtotal,
+        'gift_quantity', promo_selected_gift_quantity,
+        'gift_items', coalesce((
+          select jsonb_agg(jsonb_build_object(
+            'product_id', product_id,
+            'product_name', product_name,
+            'quantity', promo_free_quantity,
+            'discount_amount', discount_amount
+          ))
+          from public.order_items
+          where order_id = order_row_id
+            and promo_free_quantity > 0
+        ), '[]'::jsonb)
+      );
+      insert into public.order_promotions (
+        order_id, promotion_id, code, title, promotion_type, discount_amount, details
+      ) values (
+        order_row_id, promo_row.id, promo_row.code, promo_row.title,
+        promo_row.promotion_type, promo_discount_amount, promo_details
+      );
+    end if;
+
+    promo_net_subtotal := order_subtotal - promo_discount_amount;
+
     for charge_row in
       select id, charge_type, title, percentage
       from public.kasir_charges
       where is_active
       order by charge_type, sort_order, id
     loop
-      charge_amount := round(order_subtotal * charge_row.percentage / 100, 0);
+      charge_amount := round(promo_net_subtotal * charge_row.percentage / 100, 0);
       if charge_row.charge_type = 'tax' then
         order_tax := order_tax + charge_amount;
       else
@@ -5098,25 +5470,26 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
 
     if lower(trim(payment_method_title)) = 'tunai' then
       if p_cash_received is null
-        or p_cash_received < order_subtotal + order_tax + order_additional_fee
+        or p_cash_received < promo_net_subtotal + order_tax + order_additional_fee
         or p_cash_received > 999999999999.99
         or p_cash_received <> trunc(p_cash_received) then
         raise exception 'Nominal tunai harus berupa angka bulat dan tidak boleh kurang dari total pesanan.';
       end if;
       cash_received_amount := p_cash_received;
       change_due_amount := p_cash_received
-        - order_subtotal - order_tax - order_additional_fee;
+        - promo_net_subtotal - order_tax - order_additional_fee;
     elsif p_cash_received is not null and p_cash_received <> 0 then
       raise exception 'Nominal uang tunai hanya boleh diisi untuk metode Tunai.';
     end if;
 
     update public.orders
     set subtotal = order_subtotal,
+        discount_amount = promo_discount_amount,
         tax = order_tax,
         additional_fee = order_additional_fee,
         cash_received = cash_received_amount,
         change_due = change_due_amount,
-        total = order_subtotal + order_tax + order_additional_fee
+        total = promo_net_subtotal + order_tax + order_additional_fee
     where id = order_row_id;
 
     return jsonb_build_object(
@@ -5128,18 +5501,21 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       'cash_received', cash_received_amount,
       'change_due', change_due_amount,
       'subtotal', order_subtotal,
+      'discount_amount', promo_discount_amount,
+      'promo_code', nullif(promo_code_normalized, ''),
+      'promo_title', case when promo_code_normalized = '' then null else promo_row.title end,
       'tax', order_tax,
       'additional_fee', order_additional_fee,
-      'total', order_subtotal + order_tax + order_additional_fee,
+      'total', promo_net_subtotal + order_tax + order_additional_fee,
       'display_order_number', v_display_order_number,
       'recipe_mismatch_count', v_recipe_mismatch_count
     );
   end;
   $$;
 
-  alter function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) owner to postgres;
-  revoke all on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) from public, anon;
-  grant execute on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric) to authenticated;
+  alter function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric, text) owner to postgres;
+  revoke all on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric, text) from public, anon;
+  grant execute on function public.checkout_kasir_order(uuid, text, text, jsonb, bigint, numeric, text) to authenticated;
 
 create or replace function public.refund_kasir_order_items(
   p_order_id bigint,
@@ -5176,7 +5552,7 @@ declare
   item_index integer;
   movement_item_found boolean;
 begin
-  if actor_role not in ('Kasir', 'admin') then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') then
     raise exception 'Hanya Kasir atau Admin yang dapat melakukan refund.';
   end if;
   if p_order_id is null or p_order_id <= 0 then
@@ -5357,11 +5733,13 @@ begin
     where refunded_item.order_id = p_order_id;
 
     refund_line_amount := round(
-      order_item.price * refund_quantity
+      order_item.subtotal * refund_quantity / order_item.quantity
       + case
-          when order_row.subtotal > 0 then
+          when order_row.subtotal > order_row.discount_amount then
             (order_row.tax + order_row.additional_fee)
-              * order_item.price * refund_quantity / order_row.subtotal
+              * order_item.subtotal * refund_quantity
+              / order_item.quantity
+              / (order_row.subtotal - order_row.discount_amount)
           else 0
         end,
       2
@@ -5584,7 +5962,7 @@ declare
   item_index integer;
   item_found boolean;
 begin
-  if lower(actor_role) <> 'admin' then
+  if lower(actor_role) not in ('admin', 'superadmin') then
     raise exception 'Hanya Admin yang dapat menghapus transaksi Kasir.';
   end if;
   if p_order_id is null or p_order_id <= 0 then
@@ -5943,7 +6321,7 @@ declare
   deleted_order_count integer := 0;
   deleted_deposit_count integer := 0;
 begin
-  if lower(actor_role) <> 'admin' then
+  if lower(actor_role) not in ('admin', 'superadmin') then
     raise exception 'Hanya Admin yang dapat menghapus riwayat reservasi.';
   end if;
   if p_reservation_id is null then
@@ -6199,7 +6577,7 @@ begin
   if actor_id is null then
     raise exception 'Login diperlukan untuk mendaftarkan perangkat notifikasi.';
   end if;
-  if actor_role not in ('admin', 'waiter', 'kitchen', 'barista') then
+  if actor_role not in ('admin', 'superadmin', 'waiter', 'kitchen', 'barista') then
     raise exception 'Role akun tidak menerima notifikasi push.';
   end if;
   if p_token is null or char_length(trim(p_token)) not between 32 and 4096 then
@@ -6231,7 +6609,7 @@ begin
   if actor_id is null then
     raise exception 'Login diperlukan untuk mendaftarkan perangkat notifikasi.';
   end if;
-  if actor_role not in ('admin', 'waiter', 'kitchen', 'barista') then
+  if actor_role not in ('admin', 'superadmin', 'waiter', 'kitchen', 'barista') then
     raise exception 'Role akun tidak menerima notifikasi push.';
   end if;
   if p_token is null or char_length(trim(p_token)) not between 32 and 4096 then
@@ -6374,7 +6752,7 @@ begin
     for admin_row in
       select id
       from auth.users
-      where raw_app_meta_data ->> 'role' = 'admin'
+      where raw_app_meta_data ->> 'role' in ('admin', 'superadmin')
     loop
       perform public.enqueue_push_notification(
         'shift-swap:new:admin:' || new.id::text || ':' || admin_row.id::text,
@@ -6441,7 +6819,7 @@ begin
     for admin_row in
       select id
       from auth.users
-      where raw_app_meta_data ->> 'role' = 'admin'
+      where raw_app_meta_data ->> 'role' in ('admin', 'superadmin')
     loop
       perform public.enqueue_push_notification(
         'schedule-leave:new:' || new.id::text || ':' || admin_row.id::text,
@@ -6506,7 +6884,7 @@ declare
   reservation_id uuid;
   payment_method_title text;
 begin
-  if actor_role not in ('Kasir', 'admin') or actor_id is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or actor_id is null then
     raise exception 'Hanya role Kasir atau admin yang dapat membuat reservasi.';
   end if;
   if p_customer_name is null or char_length(trim(p_customer_name)) not between 1 and 100
@@ -6601,7 +6979,7 @@ declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   reservation_row public.kasir_reservations%rowtype;
 begin
-  if actor_role not in ('Kasir', 'admin') or auth.uid() is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or auth.uid() is null then
     raise exception 'Hanya role Kasir atau admin yang dapat mengubah reservasi.';
   end if;
   if p_reservation_id is null
@@ -6671,7 +7049,7 @@ declare
   shift_row public.kasir_shifts%rowtype;
   payment_method_title text;
 begin
-  if actor_role not in ('Kasir', 'admin') or actor_id is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or actor_id is null then
     raise exception 'Hanya role Kasir atau admin yang dapat mencatat DP.';
   end if;
   if p_reservation_id is null or p_amount is null or p_amount <= 0
@@ -6739,7 +7117,7 @@ declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   reservation_row public.kasir_reservations%rowtype;
 begin
-  if actor_role not in ('Kasir', 'admin') or auth.uid() is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or auth.uid() is null then
     raise exception 'Hanya role Kasir atau admin yang dapat mengubah status reservasi.';
   end if;
   if p_reservation_id is null or p_status not in ('completed', 'cancelled') then
@@ -6778,7 +7156,8 @@ create or replace function public.checkout_kasir_reservation_order(
   p_items jsonb,
   p_payment_method_id bigint,
   p_cash_received numeric,
-  p_reservation_id uuid
+  p_reservation_id uuid,
+  p_promo_code text default null
 )
 returns jsonb
 language plpgsql
@@ -6800,7 +7179,7 @@ declare
   order_row_id bigint;
   reservation_status text;
 begin
-  if actor_role not in ('Kasir', 'admin') or auth.uid() is null then
+  if actor_role not in ('Kasir', 'admin', 'superadmin') or auth.uid() is null then
     raise exception 'Hanya role Kasir atau admin yang dapat checkout reservasi.';
   end if;
   if p_reservation_id is null then
@@ -6844,6 +7223,7 @@ begin
       'cash_received', existing_order.cash_received,
       'change_due', existing_order.change_due,
       'subtotal', existing_order.subtotal,
+      'discount_amount', existing_order.discount_amount,
       'tax', existing_order.tax,
       'additional_fee', existing_order.additional_fee,
       'total', existing_order.total,
@@ -6889,7 +7269,8 @@ begin
     p_order_type,
     p_items,
     base_method_id,
-    base_cash_received
+    base_cash_received,
+    p_promo_code
   );
   if checkout_result is null or checkout_result ->> 'order_id' is null then
     raise exception 'Respons checkout Kasir tidak valid.';
@@ -6925,7 +7306,8 @@ begin
       deposit_applied = deposit_applied_amount,
       payment_method_id = case when p_payment_method_id is null then null else base_method_id end,
       payment_method_title = case
-        when p_payment_method_id is null then 'DP Reservasi'
+        when p_payment_method_id is null and deposit_applied_amount > 0 then 'DP Reservasi'
+        when p_payment_method_id is null then 'Diskon/Promo'
         else base_method_title
       end,
       cash_received = actual_cash_received,
@@ -6956,11 +7338,11 @@ begin
 end;
 $$;
 alter function public.checkout_kasir_reservation_order(
-  uuid, text, text, jsonb, bigint, numeric, uuid
+  uuid, text, text, jsonb, bigint, numeric, uuid, text
 ) owner to postgres;
 revoke all on function public.checkout_kasir_reservation_order(
-  uuid, text, text, jsonb, bigint, numeric, uuid
+  uuid, text, text, jsonb, bigint, numeric, uuid, text
 ) from public, anon;
 grant execute on function public.checkout_kasir_reservation_order(
-  uuid, text, text, jsonb, bigint, numeric, uuid
+  uuid, text, text, jsonb, bigint, numeric, uuid, text
 ) to authenticated;

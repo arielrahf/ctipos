@@ -17,6 +17,8 @@ export function mergeShiftReportOrders(timeBasedOrders, linkedOrders) {
 
 export function buildShiftReport(orders, paymentMethods = [], refunds = [], deposits = []) {
   const paymentTotals = new Map();
+  const promotionTotals = new Map();
+  let discountTotal = 0;
   const ensurePaymentMethod = title => {
     const label = String(title || "").trim() || "Metode tidak diketahui";
     const key = normalizedTitle(label);
@@ -61,6 +63,32 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     const total = Math.max(0, Number(order.total) || 0);
     const depositApplied = Math.min(total, Math.max(0, Number(order.deposit_applied) || 0));
     payment.grossAmount += total - depositApplied;
+
+    const discountAmount = Math.max(0, Number(order.discount_amount) || 0);
+    if (discountAmount > 0) {
+      discountTotal += discountAmount;
+      const orderPromotion = Array.isArray(order.order_promotions)
+        ? order.order_promotions[0]
+        : order.order_promotions;
+      const code = String(orderPromotion?.code || "").trim();
+      const title = String(orderPromotion?.title || "").trim();
+      const key = code
+        ? `code:${normalizedTitle(code)}`
+        : title
+          ? `title:${normalizedTitle(title)}`
+          : "unknown";
+      if (!promotionTotals.has(key)) {
+        promotionTotals.set(key, {
+          code,
+          title: title || (code ? "" : "Promo tanpa rincian"),
+          amount: 0,
+          orderCount: 0
+        });
+      }
+      const promotion = promotionTotals.get(key);
+      promotion.amount += discountAmount;
+      promotion.orderCount += 1;
+    }
 
     for (const charge of order.order_charges || []) {
       if (!isShiftTaxCharge(charge)) continue;
@@ -148,6 +176,11 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
   return {
     paymentTotals: paymentSummary,
     itemSales,
+    discountTotal,
+    promotionTotals: [...promotionTotals.values()]
+      .sort((left, right) =>
+        (left.code || left.title).localeCompare(right.code || right.title, "id")
+      ),
     chargeTotals: taxSummary,
     cashTotal,
     refundTotal
@@ -167,6 +200,8 @@ export function createClosedShiftReportSnapshot(shift, report) {
   return {
     paymentTotals: Array.isArray(report?.paymentTotals) ? report.paymentTotals : [],
     itemSales: Array.isArray(report?.itemSales) ? report.itemSales : [],
+    discountTotal: Math.max(0, Number(report?.discountTotal) || 0),
+    promotionTotals: Array.isArray(report?.promotionTotals) ? report.promotionTotals : [],
     chargeTotals: Array.isArray(report?.chargeTotals) ? report.chargeTotals : [],
     expectedClosingCash,
     cashVariance: closingCash === null

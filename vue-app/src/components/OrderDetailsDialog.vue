@@ -330,6 +330,9 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                   <div>
                     <strong>{{ item.product_name }}</strong>
                     <p>{{ item.quantity }} × {{ formatRupiah(item.price) }}</p>
+                    <p v-if="item.promo_free_quantity">
+                      {{ item.promo_free_quantity }} item gratis
+                    </p>
                     <p v-if="refundedQuantity(item)" class="receipt-refunded">
                       Sudah refund {{ refundedQuantity(item) }} · sisa {{ Math.max(0, item.quantity - refundedQuantity(item)) }}
                     </p>
@@ -362,6 +365,15 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 
             <div class="receipt-totals">
               <div><span>Subtotal</span><strong>{{ formatRupiah(subtotal) }}</strong></div>
+              <div v-if="Number(order.discount_amount) > 0">
+                <span>
+                  Diskon/Promo
+                  <small v-if="order.order_promotions?.[0]?.code">
+                    {{ order.order_promotions[0].code }}
+                  </small>
+                </span>
+                <strong>−{{ formatRupiah(order.discount_amount) }}</strong>
+              </div>
               <template v-if="charges.length">
                 <div v-for="charge in charges" :key="charge.id">
                   <span>{{ charge.charge_title }} ({{ Math.trunc(charge.percentage) }}%)</span>

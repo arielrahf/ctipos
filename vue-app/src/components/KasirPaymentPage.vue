@@ -87,12 +87,22 @@ function formatRupiah(value) {
               <strong>{{ formatRupiah(item.subtotal) }}</strong>
             </div>
             <small>{{ formatRupiah(item.price) }} / item</small>
+            <small v-if="item.promoFreeQuantity" class="kasir-payment-item-promo">
+              {{ item.promoFreeQuantity }} item gratis
+            </small>
             <small v-if="item.notes" class="kasir-payment-item-notes">Catatan: {{ item.notes }}</small>
           </article>
         </div>
 
         <div class="kasir-payment-receipt-totals">
           <div><span>Subtotal</span><strong>{{ formatRupiah(receipt.subtotal) }}</strong></div>
+          <div v-if="receipt.discountAmount > 0">
+            <span>
+              Diskon/Promo
+              <small v-if="receipt.promoCode">{{ receipt.promoCode }}</small>
+            </span>
+            <strong>−{{ formatRupiah(receipt.discountAmount) }}</strong>
+          </div>
           <div v-for="charge in receipt.charges" :key="charge.id">
             <span>{{ charge.title }} ({{ Math.trunc(Number(charge.percentage)) }}%)</span>
             <strong>{{ formatRupiah(charge.amount) }}</strong>
@@ -178,7 +188,9 @@ function formatRupiah(value) {
           <button type="button" :disabled="processing" @click="emit('retry')">Coba lagi</button>
         </div>
         <div v-else-if="amountDue <= 0" class="kasir-payment-state">
-          Saldo DP reservasi menutup seluruh pembayaran. Konfirmasi untuk menyimpan pesanan.
+          {{ depositApplied > 0
+            ? "Saldo DP reservasi menutup seluruh pembayaran. Konfirmasi untuk menyimpan pesanan."
+            : "Diskon/Promo menutup seluruh transaksi. Konfirmasi untuk menyimpan pesanan." }}
         </div>
         <div v-else-if="!paymentMethods.length" class="kasir-payment-state">
           Belum ada metode pembayaran aktif. Minta Admin menambahkan metode pembayaran.

@@ -130,6 +130,18 @@ test("admin and tester access preserve their different closing behavior", () => 
   );
 });
 
+test("superadmin receives admin inventory shift access", () => {
+  assert.deepEqual(
+    getInventoryShiftAccess({
+      role: "superadmin",
+      date: "2026-11-18",
+      minute: 600,
+      closingSubmitted: true
+    }).shifts,
+    ["Opening", "Closing"]
+  );
+});
+
 test("Evening closing grace applies at 00:00 for the prior operation date", () => {
   const access = getInventoryShiftAccess({
     role: "barista",

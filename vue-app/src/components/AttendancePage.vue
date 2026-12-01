@@ -13,7 +13,7 @@ const props = defineProps({
 });
 const emit = defineEmits(["attendance-updated"]);
 
-const isAdmin = computed(() => props.role === "admin");
+const isAdmin = computed(() => props.role === "admin" || props.role === "superadmin");
 const today = ref(getJakartaDate());
 const startDate = ref(`${today.value.slice(0, 7)}-01`);
 const endDate = ref(today.value);

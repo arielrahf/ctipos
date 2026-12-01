@@ -115,14 +115,15 @@ const days = computed(() => currentWeek.value?.days || []);
 const showLegacyDaily = computed(() =>
   area.value === "barista" && days.value.some(day => day.dailySubmittedAt)
 );
-const canDelete = computed(() => props.role === "admin" || props.isTester);
-const canExport = computed(() => props.role === "admin" || props.isTester);
+const isAdmin = computed(() => ["admin", "superadmin"].includes(props.role));
+const canDelete = computed(() => isAdmin.value || props.isTester);
+const canExport = computed(() => isAdmin.value || props.isTester);
 const canExportDay = computed(() =>
-  props.role === "admin" ||
+  isAdmin.value ||
   props.isTester ||
   props.areas.includes(String(props.role || "").toLowerCase())
 );
-const canViewCashierHistory = computed(() => props.role === "admin");
+const canViewCashierHistory = isAdmin;
 const cashierPageSizes = [10, 20, 30, 50, 100];
 const cashierHistoryPending = computed(() => {
   if (cashierHistoryTab.value === "shifts") {
@@ -401,7 +402,7 @@ async function loadCashierOrders() {
     const buildQuery = () => {
       let query = supabase
         .from("orders")
-        .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes), order_charges(id, charge_type, charge_title, percentage, amount)");
+        .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)");
       if (dateRange) {
         query = query
           .gte("created_at", dateRange.start)

@@ -10,7 +10,7 @@ import {
 } from "@firebase/messaging";
 
 const PUSH_CHANNEL_ID = "kopinisihub_updates";
-const PUSH_ENABLED_ROLES = new Set(["admin", "waiter", "barista", "kitchen"]);
+const PUSH_ENABLED_ROLES = new Set(["admin", "superadmin", "waiter", "barista", "kitchen"]);
 const FIREBASE_CONFIG = Object.freeze({
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "",

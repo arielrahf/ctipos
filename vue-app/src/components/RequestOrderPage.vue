@@ -41,7 +41,7 @@ const isSunday = computed(() => {
   return parts === "Sun";
 });
 const sundayReadOnly = computed(() =>
-  isSunday.value && props.role !== "admin" && !props.isTester
+  isSunday.value && !["admin", "superadmin"].includes(props.role) && !props.isTester
 );
 const description = computed(() => sundayReadOnly.value
   ? "Hari Minggu OFF. Request Order hanya dapat dilihat."

@@ -1,0 +1,593 @@
+<script setup>
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { supabase } from "../supabase";
+import { requestConfirmation } from "../domain/confirmation.js";
+import { watchForToast } from "../domain/toast.js";
+
+const props = defineProps({
+  editable: { type: Boolean, default: false }
+});
+
+const promotionTypes = [
+  { value: "discount_percentage", label: "Diskon seluruh transaksi" },
+  { value: "buy_x_get_y", label: "Beli X dapat Y" },
+  { value: "minimum_spend_gifts", label: "Minimal belanja dapat hadiah" }
+];
+const products = ref([]);
+const promotions = ref([]);
+const loading = ref(false);
+const saving = ref(false);
+const errorMessage = ref("");
+const statusMessage = ref("");
+watchForToast(errorMessage);
+
+function createEmptyForm() {
+  return {
+    code: "",
+    title: "",
+    promotion_type: "discount_percentage",
+    discount_percentage: "10",
+    buy_quantity: "2",
+    reward_quantity: "1",
+    qualifying_product_ids: [],
+    reward_product_ids: [],
+    spend_tiers: [
+      { minimum_spend: "50000", gift_quantity: "1" },
+      { minimum_spend: "100000", gift_quantity: "2" }
+    ],
+    is_active: true
+  };
+}
+
+const form = ref(createEmptyForm());
+const editingId = ref(null);
+
+function describeError(error) {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object" && error.message) return error.message;
+  return String(error);
+}
+
+function numberList(values) {
+  return [...new Set((Array.isArray(values) ? values : [])
+    .map(value => Number(value))
+    .filter(value => Number.isSafeInteger(value) && value > 0))];
+}
+
+function validateForm() {
+  const code = String(form.value.code || "").trim().toUpperCase();
+  const title = String(form.value.title || "").trim();
+  if (!/^[A-Z0-9%_-]{3,32}$/.test(code)) {
+    return { error: "Kode harus 3–32 karakter dan hanya boleh berisi huruf, angka, %, _ atau -." };
+  }
+  if (!title || title.length > 80) {
+    return { error: "Nama Diskon/Promo wajib diisi dan maksimal 80 karakter." };
+  }
+
+  const payload = {
+    code,
+    title,
+    promotion_type: form.value.promotion_type,
+    discount_percentage: null,
+    buy_quantity: null,
+    reward_quantity: null,
+    qualifying_product_ids: numberList(form.value.qualifying_product_ids),
+    reward_product_ids: numberList(form.value.reward_product_ids),
+    spend_tiers: [],
+    is_active: Boolean(form.value.is_active)
+  };
+
+  if (payload.promotion_type === "discount_percentage") {
+    const percentage = Number(form.value.discount_percentage);
+    if (!Number.isFinite(percentage) || percentage <= 0 || percentage > 100) {
+      return { error: "Persentase diskon harus lebih dari 0 dan maksimal 100." };
+    }
+    payload.discount_percentage = percentage;
+    payload.qualifying_product_ids = [];
+    payload.reward_product_ids = [];
+  } else if (payload.promotion_type === "buy_x_get_y") {
+    const buyQuantity = Number(form.value.buy_quantity);
+    const rewardQuantity = Number(form.value.reward_quantity);
+    if (!Number.isInteger(buyQuantity) || buyQuantity < 1 || buyQuantity > 100 ||
+      !Number.isInteger(rewardQuantity) || rewardQuantity < 1 || rewardQuantity > 100) {
+      return { error: "Jumlah beli dan jumlah hadiah harus bilangan bulat antara 1 dan 100." };
+    }
+    if (!payload.qualifying_product_ids.length || !payload.reward_product_ids.length) {
+      return { error: "Pilih produk yang dihitung untuk syarat beli dan produk yang boleh menjadi hadiah." };
+    }
+    payload.buy_quantity = buyQuantity;
+    payload.reward_quantity = rewardQuantity;
+  } else if (payload.promotion_type === "minimum_spend_gifts") {
+    if (!payload.reward_product_ids.length) {
+      return { error: "Pilih produk yang boleh menjadi hadiah." };
+    }
+    const tiers = form.value.spend_tiers.map(tier => ({
+      minimum_spend: Number(tier.minimum_spend),
+      gift_quantity: Number(tier.gift_quantity)
+    })).sort((left, right) => left.minimum_spend - right.minimum_spend);
+    if (!tiers.length || tiers.some((tier, index) =>
+      !Number.isSafeInteger(tier.minimum_spend) || tier.minimum_spend < 1 ||
+      !Number.isInteger(tier.gift_quantity) || tier.gift_quantity < 1 ||
+      (index > 0 && tiers[index - 1].minimum_spend === tier.minimum_spend)
+    )) {
+      return { error: "Setiap tingkat minimal belanja harus unik dan memiliki jumlah hadiah yang valid." };
+    }
+    payload.spend_tiers = tiers;
+  } else {
+    return { error: "Jenis Diskon/Promo tidak valid." };
+  }
+
+  return { payload };
+}
+
+async function loadData() {
+  if (!supabase) {
+    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    return;
+  }
+  loading.value = true;
+  errorMessage.value = "";
+  try {
+    const [{ data: promotionRows, error: promotionError }, { data: productRows, error: productError }] =
+      await Promise.all([
+        supabase
+          .from("kasir_promotions")
+          .select("id, code, title, promotion_type, discount_percentage, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers, is_active, sort_order")
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true }),
+        supabase
+          .from("products")
+          .select("id, name, price")
+          .eq("is_active", true)
+          .order("name", { ascending: true })
+      ]);
+    if (promotionError) throw promotionError;
+    if (productError) throw productError;
+    promotions.value = promotionRows || [];
+    products.value = productRows || [];
+  } catch (error) {
+    console.error("Gagal memuat Diskon/Promo:", error);
+    errorMessage.value = `Diskon/Promo gagal dimuat: ${describeError(error)}`;
+  } finally {
+    loading.value = false;
+  }
+}
+
+function productName(productId) {
+  return products.value.find(product => Number(product.id) === Number(productId))?.name ||
+    `Produk #${productId}`;
+}
+
+function productNames(productIds) {
+  const ids = numberList(productIds);
+  return ids.length ? ids.map(productName).join(", ") : "Semua produk";
+}
+
+function promotionTypeLabel(type) {
+  return promotionTypes.find(item => item.value === type)?.label || "Jenis tidak dikenal";
+}
+
+function promotionDescription(promotion) {
+  if (promotion.promotion_type === "discount_percentage") {
+    return `Diskon ${Number(promotion.discount_percentage)}% seluruh transaksi`;
+  }
+  if (promotion.promotion_type === "buy_x_get_y") {
+    return `Beli ${promotion.buy_quantity} (${productNames(promotion.qualifying_product_ids)}), dapat ${promotion.reward_quantity} gratis dari: ${productNames(promotion.reward_product_ids)}`;
+  }
+  const tiers = Array.isArray(promotion.spend_tiers) ? promotion.spend_tiers : [];
+  const tierDescription = tiers
+    .map(tier => `≥ Rp${Number(tier.minimum_spend).toLocaleString("id-ID")}: ${tier.gift_quantity} hadiah`)
+    .join(" · ");
+  const qualifying = numberList(promotion.qualifying_product_ids).length
+    ? productNames(promotion.qualifying_product_ids)
+    : "subtotal seluruh produk";
+  return `${tierDescription} · Syarat: ${qualifying} · Hadiah: ${productNames(promotion.reward_product_ids)}`;
+}
+
+function editPromotion(promotion) {
+  editingId.value = promotion.id;
+  form.value = {
+    code: promotion.code,
+    title: promotion.title,
+    promotion_type: promotion.promotion_type,
+    discount_percentage: String(promotion.discount_percentage ?? 10),
+    buy_quantity: String(promotion.buy_quantity ?? 2),
+    reward_quantity: String(promotion.reward_quantity ?? 1),
+    qualifying_product_ids: numberList(promotion.qualifying_product_ids).map(String),
+    reward_product_ids: numberList(promotion.reward_product_ids).map(String),
+    spend_tiers: (Array.isArray(promotion.spend_tiers) && promotion.spend_tiers.length
+      ? promotion.spend_tiers
+      : [{ minimum_spend: 50000, gift_quantity: 1 }])
+      .map(tier => ({
+        minimum_spend: String(tier.minimum_spend),
+        gift_quantity: String(tier.gift_quantity)
+      })),
+    is_active: Boolean(promotion.is_active)
+  };
+  statusMessage.value = "";
+}
+
+function resetForm() {
+  editingId.value = null;
+  form.value = createEmptyForm();
+  errorMessage.value = "";
+  statusMessage.value = "";
+}
+
+function addSpendTier() {
+  form.value.spend_tiers.push({ minimum_spend: "", gift_quantity: "" });
+}
+
+function removeSpendTier(index) {
+  if (form.value.spend_tiers.length > 1) form.value.spend_tiers.splice(index, 1);
+}
+
+async function savePromotion() {
+  if (!props.editable || saving.value) return;
+  const validated = validateForm();
+  if (validated.error) {
+    errorMessage.value = validated.error;
+    return;
+  }
+  if (!supabase) {
+    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    return;
+  }
+
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    let request = supabase.from("kasir_promotions");
+    if (editingId.value) {
+      request = request.update({
+        ...validated.payload,
+        updated_at: new Date().toISOString()
+      }).eq("id", editingId.value);
+    } else {
+      request = request.insert(validated.payload);
+    }
+    const { error } = await request;
+    if (error) throw error;
+    const successMessage =
+      `Kode ${validated.payload.code} berhasil ${editingId.value ? "diperbarui" : "ditambahkan"}.`;
+    resetForm();
+    statusMessage.value = successMessage;
+    await loadData();
+    window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+      detail: { table: "kasir_promotions" }
+    }));
+  } catch (error) {
+    console.error("Gagal menyimpan Diskon/Promo:", error);
+    errorMessage.value = `Diskon/Promo gagal disimpan: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function deletePromotion(promotion) {
+  if (!props.editable || saving.value) return;
+  const confirmed = await requestConfirmation(`Hapus kode ${promotion.code}?`, {
+    confirmLabel: "Hapus",
+    tone: "danger"
+  });
+  if (!confirmed) return;
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const { error } = await supabase
+      .from("kasir_promotions")
+      .delete()
+      .eq("id", promotion.id);
+    if (error) throw error;
+    promotions.value = promotions.value.filter(item => item.id !== promotion.id);
+    if (editingId.value === promotion.id) resetForm();
+    statusMessage.value = `Kode ${promotion.code} berhasil dihapus.`;
+    window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+      detail: { table: "kasir_promotions" }
+    }));
+  } catch (error) {
+    console.error("Gagal menghapus Diskon/Promo:", error);
+    errorMessage.value = `Diskon/Promo gagal dihapus: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+function onSharedDataUpdated(event) {
+  if (event.detail?.table === "products" || event.detail?.table === "kasir_promotions") {
+    void loadData();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  void loadData();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+});
+</script>
+
+<template>
+  <section class="page-section discount-promo-page" :class="{ 'discount-promo-readonly': !editable }">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">PENGATURAN KASIR</p>
+        <h1>Diskon/Promo</h1>
+        <p class="muted">
+          Buat kode diskon dan promo. Promo hadiah dipilih kasir dari produk yang masuk daftar hadiah.
+        </p>
+      </div>
+      <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadData">
+        {{ loading ? "Memuat..." : "Muat ulang" }}
+      </button>
+    </div>
+
+    <p v-if="!editable" class="notice discount-promo-readonly-notice" role="status">
+      Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.
+    </p>
+    <p v-if="errorMessage" class="notice error-notice" role="alert">{{ errorMessage }}</p>
+    <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+
+    <section v-if="editable" class="card discount-promo-form-card">
+      <div class="discount-promo-form-heading">
+        <h2>{{ editingId ? "Ubah Diskon/Promo" : "Tambah Diskon/Promo" }}</h2>
+        <button v-if="editingId" class="secondary-button" type="button" :disabled="saving" @click="resetForm">
+          Batal ubah
+        </button>
+      </div>
+      <form class="discount-promo-form" @submit.prevent="savePromotion">
+        <label>
+          Kode
+          <input v-model="form.code" maxlength="32" placeholder="Contoh: DISKON10%" :disabled="saving" required />
+        </label>
+        <label>
+          Nama
+          <input v-model="form.title" maxlength="80" placeholder="Contoh: Diskon 10%" :disabled="saving" required />
+        </label>
+        <label>
+          Jenis
+          <select v-model="form.promotion_type" :disabled="saving">
+            <option v-for="type in promotionTypes" :key="type.value" :value="type.value">
+              {{ type.label }}
+            </option>
+          </select>
+        </label>
+
+        <label v-if="form.promotion_type === 'discount_percentage'">
+          Persentase diskon (%)
+          <input
+            v-model="form.discount_percentage"
+            type="number"
+            min="0.01"
+            max="100"
+            step="0.01"
+            :disabled="saving"
+            required
+          />
+        </label>
+
+        <template v-else-if="form.promotion_type === 'buy_x_get_y'">
+          <label>
+            Jumlah produk yang harus dibeli
+            <input v-model="form.buy_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
+          </label>
+          <label>
+            Jumlah produk gratis
+            <input v-model="form.reward_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
+          </label>
+          <label class="discount-promo-wide">
+            Produk yang dihitung sebagai pembelian
+            <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
+              <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+              </option>
+            </select>
+            <small>Pilih semua produk yang boleh dihitung untuk syarat beli.</small>
+          </label>
+          <label class="discount-promo-wide">
+            Produk yang boleh menjadi hadiah
+            <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
+              <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+              </option>
+            </select>
+            <small>Kasir memilih produk hadiah dari daftar ini saat promo diterapkan.</small>
+          </label>
+        </template>
+
+        <template v-else>
+          <label class="discount-promo-wide">
+            Produk yang dihitung dalam minimal belanja
+            <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
+              <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+              </option>
+            </select>
+            <small>Kosongkan untuk menghitung subtotal semua produk dalam keranjang.</small>
+          </label>
+          <label class="discount-promo-wide">
+            Produk yang boleh menjadi hadiah
+            <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
+              <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+              </option>
+            </select>
+          </label>
+          <div class="discount-promo-tiers discount-promo-wide">
+            <div class="discount-promo-tiers-heading">
+              <h3>Tingkat minimal belanja</h3>
+              <button class="secondary-button" type="button" :disabled="saving" @click="addSpendTier">
+                Tambah tingkat
+              </button>
+            </div>
+            <div v-for="(tier, index) in form.spend_tiers" :key="index" class="discount-promo-tier">
+              <label>
+                Minimal belanja (Rp)
+                <input v-model="tier.minimum_spend" type="number" min="1" step="1" :disabled="saving" required />
+              </label>
+              <label>
+                Jumlah produk gratis
+                <input v-model="tier.gift_quantity" type="number" min="1" step="1" :disabled="saving" required />
+              </label>
+              <button
+                class="discount-promo-remove-tier"
+                type="button"
+                :disabled="saving || form.spend_tiers.length === 1"
+                @click="removeSpendTier(index)"
+              >
+                Hapus tingkat
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <label class="discount-promo-active">
+          <input v-model="form.is_active" type="checkbox" :disabled="saving" />
+          Kode aktif di Kasir
+        </label>
+        <div class="discount-promo-form-actions discount-promo-wide">
+          <button class="primary-button" type="submit" :disabled="saving || loading">
+            {{ saving ? "Menyimpan..." : editingId ? "Simpan perubahan" : "Tambah kode" }}
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card discount-promo-list-card">
+      <div class="discount-promo-list-heading">
+        <h2>Daftar Diskon/Promo</h2>
+        <span>{{ promotions.length }} kode</span>
+      </div>
+      <p v-if="loading && !promotions.length" class="muted">Memuat daftar Diskon/Promo...</p>
+      <p v-else-if="!promotions.length" class="muted">Belum ada kode Diskon/Promo.</p>
+      <div v-else class="discount-promo-list">
+        <article v-for="promotion in promotions" :key="promotion.id" class="discount-promo-entry">
+          <div class="discount-promo-entry-content">
+            <div class="discount-promo-code-line">
+              <strong>{{ promotion.code }}</strong>
+              <span :class="{ inactive: !promotion.is_active }">
+                {{ promotion.is_active ? "Aktif" : "Nonaktif" }}
+              </span>
+            </div>
+            <h3>{{ promotion.title }}</h3>
+            <p>{{ promotionTypeLabel(promotion.promotion_type) }}</p>
+            <p class="muted">{{ promotionDescription(promotion) }}</p>
+          </div>
+          <div v-if="editable" class="discount-promo-entry-actions">
+            <button class="secondary-button" type="button" :disabled="saving" @click="editPromotion(promotion)">
+              Ubah
+            </button>
+            <button class="discount-promo-delete" type="button" :disabled="saving" @click="deletePromotion(promotion)">
+              Hapus
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.discount-promo-page { display: grid; gap: 14px; }
+.discount-promo-page h2, .discount-promo-page h3 { margin: 0; }
+.discount-promo-page h2 { font-size: 17px; }
+.discount-promo-form-card, .discount-promo-list-card { margin-bottom: 0; }
+.discount-promo-form-heading, .discount-promo-list-heading, .discount-promo-tiers-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.discount-promo-list-heading { margin-bottom: 12px; }
+.discount-promo-list-heading span { color: #6b7b82; font-size: 12px; }
+.discount-promo-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.discount-promo-form label, .discount-promo-tier label {
+  display: grid;
+  gap: 6px;
+  color: #53656c;
+  font-size: 12px;
+  font-weight: 650;
+}
+.discount-promo-form input:not([type="checkbox"]), .discount-promo-form select {
+  width: 100%;
+  min-height: 40px;
+}
+.discount-promo-form select[multiple] { min-height: 116px; }
+.discount-promo-form small { color: #74828a; font-weight: 500; }
+.discount-promo-wide { grid-column: 1 / -1; }
+.discount-promo-active {
+  display: flex !important;
+  align-items: center;
+  gap: 8px !important;
+}
+.discount-promo-active input { width: 18px; height: 18px; accent-color: #16735f; }
+.discount-promo-tiers { display: grid; gap: 10px; }
+.discount-promo-tiers-heading { margin-bottom: 2px; }
+.discount-promo-tiers-heading h3 { font-size: 14px; }
+.discount-promo-tier {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid #e6ece9;
+  border-radius: 10px;
+}
+.discount-promo-remove-tier, .discount-promo-delete {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid #f1c7c4;
+  border-radius: 10px;
+  background: #fff;
+  color: #a43535;
+  font-weight: 700;
+}
+.discount-promo-remove-tier:disabled, .discount-promo-delete:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+.discount-promo-form-actions { display: flex; justify-content: flex-end; }
+.discount-promo-form-actions button { min-height: 42px; }
+.discount-promo-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 0;
+  border-top: 1px solid #edf1f0;
+}
+.discount-promo-entry-content { min-width: 0; }
+.discount-promo-entry-content h3 { margin-top: 4px; font-size: 15px; }
+.discount-promo-entry-content p { margin: 5px 0 0; font-size: 12px; }
+.discount-promo-code-line { display: flex; align-items: center; gap: 8px; }
+.discount-promo-code-line span {
+  padding: 3px 8px;
+  border-radius: 20px;
+  background: #e8f4ee;
+  color: #276247;
+  font-size: 11px;
+  font-weight: 700;
+}
+.discount-promo-code-line span.inactive { background: #ecefed; color: #65716c; }
+.discount-promo-entry-actions { display: flex; flex: 0 0 auto; gap: 7px; }
+.discount-promo-entry-actions button { min-height: 38px; }
+.discount-promo-readonly .discount-promo-list-card { background: #f3f5f4; }
+.discount-promo-readonly-notice { color: #59645f; background: #eef1ef; border-color: #dce2df; }
+@media (max-width: 640px) {
+  .discount-promo-form { grid-template-columns: 1fr; }
+  .discount-promo-wide { grid-column: auto; }
+  .discount-promo-tier { grid-template-columns: 1fr 1fr; }
+  .discount-promo-remove-tier { grid-column: 1 / -1; }
+  .discount-promo-entry { align-items: flex-start; }
+  .discount-promo-entry-actions { flex-direction: column; }
+}
+</style>

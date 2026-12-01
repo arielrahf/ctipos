@@ -190,10 +190,11 @@ function addReportSheets(workbook, report) {
     ["Item Terjual", report.totals.quantitySold],
     ["Item Refund", report.totals.quantityRefunded],
     ["Penjualan Kotor", report.totals.grossSales],
+    ["Diskon/Promo", report.totals.discount],
     ["Nominal Refund", report.totals.refundAmount],
     ["Penjualan Bersih", report.totals.netSales]
   ].forEach(row => summary.addRow(row));
-  for (const row of [10, 11, 12]) {
+  for (const row of [10, 11, 12, 13]) {
     summary.getCell(row, 2).numFmt = '"Rp" #,##0;[Red]-"Rp" #,##0';
   }
   summary.getCell("A14").value = "Ringkasan Pembayaran";
@@ -237,7 +238,7 @@ function addReportSheets(workbook, report) {
   const transactionTitle = summary.addRow(["Rincian Transaksi"]);
   transactionTitle.getCell(1).font = { bold: true, size: 13 };
   const transactionNote = summary.addRow([
-    "Satu baris per item. Biaya dan pajak dialokasikan sesuai subtotal item; outlet belum tersedia dan diskon tidak tercatat di data POS."
+    "Satu baris per item. Diskon, biaya, dan pajak dialokasikan sesuai data order; outlet belum tersedia."
   ]);
   transactionNote.getCell(1).font = { italic: true, color: { argb: "FF596B63" } };
   const transactionHeader = summary.addRow(transactionHeaders);
@@ -336,14 +337,15 @@ function addReportSheets(workbook, report) {
   const daily = workbook.addWorksheet("Rekap Harian");
   setupTable(daily, [
     "Tanggal", "Transaksi", "Qty Terjual", "Qty Refund",
-    "Penjualan Kotor", "Refund", "Penjualan Bersih"
-  ], [16, 14, 14, 14, 22, 20, 22]);
+    "Penjualan Kotor", "Diskon/Promo", "Refund", "Penjualan Bersih"
+  ], [16, 14, 14, 14, 22, 20, 20, 22]);
   report.days.forEach(day => daily.addRow([
     day.date,
     day.orderCount,
     day.quantitySold,
     day.quantityRefunded,
     day.grossSales,
+    day.discount,
     day.refundAmount,
     day.netSales
   ]));
@@ -353,11 +355,12 @@ function addReportSheets(workbook, report) {
     report.totals.quantitySold,
     report.totals.quantityRefunded,
     report.totals.grossSales,
+    report.totals.discount,
     report.totals.refundAmount,
     report.totals.netSales
   ]);
   styleTotal(dailyTotals);
-  addCurrencyFormat(daily, [5, 6, 7], daily.rowCount, 2);
+  addCurrencyFormat(daily, [5, 6, 7, 8], daily.rowCount, 2);
   daily.autoFilter.to.row = Math.max(1, dailyTotals.number - 1);
 
   const taxes = workbook.addWorksheet("Rekap Pajak");
@@ -382,7 +385,7 @@ function createLineChartXml(days, sheetName) {
   const quotedSheet = `'${sheetName.replace(/'/g, "''")}'`;
   const lastRow = days.length + 1;
   const categoryColumn = excelColumnName(1);
-  const valueColumn = excelColumnName(7);
+  const valueColumn = excelColumnName(8);
   const categoryFormula = `${quotedSheet}!$${categoryColumn}$2:$${categoryColumn}$${lastRow}`;
   const valueFormula = `${quotedSheet}!$${valueColumn}$2:$${valueColumn}$${lastRow}`;
   const categories = days.map((day, index) =>

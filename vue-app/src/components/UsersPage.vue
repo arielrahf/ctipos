@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
@@ -8,13 +8,17 @@ const props = defineProps({
   user: { type: Object, required: true }
 });
 const emit = defineEmits(["logout"]);
+const canManageSuperadmin = computed(() =>
+  String(props.user.app_metadata?.role || "").toLowerCase() === "superadmin"
+);
 const roles = [
   { value: "waiter", label: "Waiter" },
   { value: "kitchen", label: "Kitchen" },
   { value: "barista", label: "Barista" },
   { value: "tester", label: "Testing" },
   { value: "Kasir", label: "Kasir" },
-  { value: "admin", label: "Admin" }
+  { value: "admin", label: "Admin" },
+  { value: "superadmin", label: "Superadmin" }
 ];
 const users = ref([]);
 const selectedRoles = ref({});
@@ -137,8 +141,19 @@ onMounted(loadUsers);
               <td>{{ account.display_name || "Belum diatur" }}</td>
               <td>{{ account.created_at ? new Date(account.created_at).toLocaleDateString("id-ID") : "—" }}</td>
               <td>
-                <select v-model="selectedRoles[account.id]" :aria-label="`Role ${account.email}`">
-                  <option v-for="role in roles" :key="role.value" :value="role.value">
+                <select
+                  v-model="selectedRoles[account.id]"
+                  :aria-label="`Role ${account.email}`"
+                  :disabled="savingUserId === account.id || (account.role === 'superadmin' && !canManageSuperadmin)"
+                >
+                  <option
+                    v-for="role in roles.filter(item =>
+                      item.value !== 'superadmin' || canManageSuperadmin || account.role === 'superadmin'
+                    )"
+                    :key="role.value"
+                    :value="role.value"
+                    :disabled="role.value === 'superadmin' && !canManageSuperadmin"
+                  >
                     {{ role.label }}
                   </option>
                 </select>
@@ -147,7 +162,7 @@ onMounted(loadUsers);
                 <button
                   class="secondary-button"
                   type="button"
-                  :disabled="savingUserId === account.id || selectedRoles[account.id] === account.role"
+                  :disabled="savingUserId === account.id || (account.role === 'superadmin' && !canManageSuperadmin) || selectedRoles[account.id] === account.role"
                   @click="saveRole(account)"
                 >
                   {{ savingUserId === account.id ? "Menyimpan..." : "Simpan" }}

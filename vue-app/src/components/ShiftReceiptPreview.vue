@@ -1,7 +1,8 @@
 <script setup>
 import {
   CUSTOMER_RECEIPT_ADDRESS,
-  getShiftChargeDisplayPercentage
+  getShiftChargeDisplayPercentage,
+  getShiftPromotionDisplayLabel
 } from "../domain/thermalReceipt.js";
 
 const props = defineProps({
@@ -41,6 +42,7 @@ const props = defineProps({
     <section class="kasir-shift-receipt-list">
       <h5 class="kasir-shift-receipt-section-title">DETAIL TRANSAKSI</h5>
       <div><span>Item Terjual</span><strong>{{ props.receipt.loading ? "Memuat..." : props.receipt.soldQuantity }}</strong></div>
+      <div><span>Diskon/Promo</span><strong>{{ props.formatRupiah(props.receipt.discountTotal) }}</strong></div>
       <div><span>Item Refund</span><strong>{{ props.receipt.loading ? "Memuat..." : props.receipt.refundedQuantity }}</strong></div>
       <div><span>Nominal Refund</span><strong>{{ props.formatRupiah(props.receipt.refundTotal) }}</strong></div>
     </section>
@@ -64,6 +66,24 @@ const props = defineProps({
           </small>
           <small><strong>Total Refund: {{ props.formatRupiah(item.refundedAmount) }}</strong></small>
         </template>
+      </div>
+    </section>
+    <section class="kasir-shift-receipt-list">
+      <h5 class="kasir-shift-receipt-section-title">RINCIAN DISKON/PROMO</h5>
+      <p v-if="!props.receipt.promotionTotals.length">Tidak ada Diskon/Promo tercatat.</p>
+      <div
+        v-for="promotion in props.receipt.promotionTotals"
+        v-else
+        :key="`${promotion.code}-${promotion.title}`"
+        class="kasir-shift-promotion"
+      >
+        <strong>{{ getShiftPromotionDisplayLabel(promotion) }}</strong>
+        <div><span>Diskon</span><strong>{{ props.formatRupiah(promotion.amount) }}</strong></div>
+        <small v-if="promotion.orderCount">{{ promotion.orderCount }} transaksi</small>
+      </div>
+      <div class="kasir-shift-receipt-total">
+        <span>Total Diskon/Promo</span>
+        <strong>{{ props.formatRupiah(props.receipt.discountTotal) }}</strong>
       </div>
     </section>
     <section class="kasir-shift-receipt-list">
@@ -128,6 +148,10 @@ const props = defineProps({
 .kasir-shift-receipt-list small { display: block; color: inherit; font-size: inherit; }
 .kasir-shift-receipt-list p { text-align: center; }
 .kasir-shift-receipt-item, .kasir-shift-payment-method { box-sizing: border-box; width: 100%; padding-bottom: 7px; border-bottom: 1px dashed #cbd5e1; }
+.kasir-shift-promotion { box-sizing: border-box; display: grid; width: 100%; gap: 3px; padding-bottom: 7px; border-bottom: 1px dashed #cbd5e1; }
+.kasir-shift-promotion > strong { overflow-wrap: anywhere; }
+.kasir-shift-promotion > div { display: flex; justify-content: space-between; gap: 8px; }
+.kasir-shift-promotion > div > strong { text-align: right; }
 .kasir-shift-receipt-item { display: grid !important; gap: 2px; }
 .kasir-shift-receipt-item > strong { justify-self: stretch; text-align: left; }
 .kasir-shift-payment-method { display: block !important; }

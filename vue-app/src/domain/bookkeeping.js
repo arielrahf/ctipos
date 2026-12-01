@@ -59,6 +59,21 @@ function numberValue(value) {
   return Number.isFinite(number) ? number : 0;
 }
 
+function itemNetUnitValue(item) {
+  const quantity = Math.max(0, Math.trunc(numberValue(item.quantity)));
+  const subtotal = Number(item.subtotal);
+  if (
+    quantity > 0 &&
+    item.subtotal !== null &&
+    item.subtotal !== undefined &&
+    item.subtotal !== "" &&
+    Number.isFinite(subtotal)
+  ) {
+    return Math.max(0, subtotal) / quantity;
+  }
+  return Math.max(0, numberValue(item.price));
+}
+
 function relationValue(value) {
   return Array.isArray(value) ? value[0] || null : value || null;
 }
@@ -219,6 +234,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     quantitySold: 0,
     quantityRefunded: 0,
     grossSales: 0,
+    discount: 0,
     refundAmount: 0,
     netSales: 0
   }]));
@@ -257,6 +273,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     const total = numberValue(order.total);
     daily.orderCount += 1;
     daily.grossSales += total;
+    daily.discount += Math.max(0, numberValue(order.discount_amount));
     paymentFor(order.payment_method_title).grossAmount += total;
 
     for (const item of Array.isArray(order.order_items) ? order.order_items : []) {
@@ -279,9 +296,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     const amount = Math.max(0, numberValue(refund.amount));
     const item = refund.order_item || refund.orderItem || refund;
     const order = relationValue(item.order || item.orders);
-    const itemQuantity = Math.max(0, Math.trunc(numberValue(item.quantity)));
-    const unitPrice = numberValue(item.price) ||
-      (itemQuantity > 0 ? numberValue(item.subtotal) / itemQuantity : 0);
+    const unitPrice = itemNetUnitValue(item);
     const refundedItemValue = Math.min(amount, unitPrice * quantity);
     daily.quantityRefunded += quantity;
     daily.refundAmount += amount;
@@ -338,6 +353,8 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
         amount: charge.itemAmounts[index] || 0
       }));
       const originalItemValue = Math.max(0, numberValue(item.subtotal));
+      const itemDiscount = Math.max(0, numberValue(item.discount_amount));
+      const grossItemValue = originalItemValue + itemDiscount;
       itemRecapCharges.forEach((charge, chargeIndex) => {
         addTaxAmount(orderDate, charge, charge.amount);
       });
@@ -345,8 +362,8 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       transactionRows.push({
         date: orderDate,
         time: order.created_at,
-        grossSales: originalItemValue,
-        discount: 0,
+        grossSales: grossItemValue,
+        discount: itemDiscount,
         refundAmount: 0,
         netSales: originalItemValue,
         additionalFee: allocatedFee,
@@ -374,7 +391,10 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     const details = productDetails(item);
     if (!details.name) continue;
     const amount = Math.max(0, numberValue(refund.amount));
-    const orderSubtotal = Math.max(0, numberValue(order.subtotal));
+    const orderSubtotal = Math.max(
+      0,
+      numberValue(order.subtotal) - numberValue(order.discount_amount)
+    );
     const itemSubtotal = Math.max(0, numberValue(item.subtotal));
     const allocatedTax = allocateItemCharge(order.tax, itemSubtotal, orderSubtotal);
     const allocatedFee = allocateItemCharge(order.additional_fee, itemSubtotal, orderSubtotal);
@@ -383,10 +403,10 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       itemSubtotal,
       orderSubtotal
     );
+    const refundQuantity = Math.max(0, Math.trunc(numberValue(refund.quantity)));
     const refundedItemValue = Math.min(
       amount,
-      Math.max(0, numberValue(item.price)) *
-        Math.max(0, Math.trunc(numberValue(refund.quantity)))
+      itemNetUnitValue(item) * refundQuantity
     );
     const refundedCharges = refundChargeAmounts(
       amount,
@@ -478,6 +498,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     quantitySold: result.quantitySold + day.quantitySold,
     quantityRefunded: result.quantityRefunded + day.quantityRefunded,
     grossSales: result.grossSales + day.grossSales,
+    discount: result.discount + day.discount,
     refundAmount: result.refundAmount + day.refundAmount,
     netSales: result.netSales + day.netSales
   }), {
@@ -485,6 +506,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     quantitySold: 0,
     quantityRefunded: 0,
     grossSales: 0,
+    discount: 0,
     refundAmount: 0,
     netSales: 0
   });

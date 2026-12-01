@@ -231,7 +231,7 @@ function isKitchen() {
 }
 
 function isAdmin() {
-  return String(props.role || "").trim().toLowerCase() === "admin";
+  return ["admin", "superadmin"].includes(String(props.role || "").trim().toLowerCase());
 }
 
 function canEditRecipe(recipe) {

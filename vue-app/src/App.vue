@@ -28,6 +28,7 @@ const HistoryPage = defineAsyncComponent(() => import("./components/HistoryPage.
 const InventoryPage = defineAsyncComponent(() => import("./components/InventoryPage.vue"));
 const CategoriesPage = defineAsyncComponent(() => import("./components/CategoriesPage.vue"));
 const ChargesPage = defineAsyncComponent(() => import("./components/ChargesPage.vue"));
+const DiscountPromoPage = defineAsyncComponent(() => import("./components/DiscountPromoPage.vue"));
 const PaymentMethodsPage = defineAsyncComponent(() => import("./components/PaymentMethodsPage.vue"));
 const RecipesSalesPage = defineAsyncComponent(() => import("./components/RecipesSalesPage.vue"));
 const RequestOrderPage = defineAsyncComponent(() => import("./components/RequestOrderPage.vue"));
@@ -46,6 +47,7 @@ const dashboardSalesPeriods = [
 ];
 const roleLabels = {
   admin: "Admin",
+  superadmin: "Superadmin",
   waiter: "Waiter",
   kitchen: "Kitchen",
   barista: "Barista",
@@ -67,12 +69,13 @@ const pages = [
   { id: "categories", label: "Kelola Kategori", roles: ["admin"] },
   { id: "tax", label: "Tax", roles: ["admin"] },
   { id: "additionalFee", label: "Additional Fee", roles: ["admin"] },
+  { id: "discountPromo", label: "Diskon/Promo", roles: ["admin"] },
   { id: "paymentMethods", label: "Payment Methods", roles: ["admin"] },
   { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
   { id: "history", label: "History" },
   { id: "bookkeeping", label: "Pembukuan", roles: ["admin"] },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
-  { id: "users", label: "Kelola akun", roles: ["admin"] },
+  { id: "users", label: "Kelola akun", roles: ["superadmin"] },
   { id: "schedule", label: "Jadwal Shift" },
   { id: "export", label: "Export Excel", roles: ["admin", "tester"] },
   { id: "kasir", label: "Kasir", roles: ["Kasir"] }
@@ -209,7 +212,7 @@ function resetLoginForm() {
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
 const canManageWebPush = computed(() =>
   canOfferWebPush() &&
-  ["admin", "waiter", "barista", "kitchen"].includes(role.value.toLowerCase())
+  ["admin", "superadmin", "waiter", "barista", "kitchen"].includes(role.value.toLowerCase())
 );
 const webPushButtonLabel = computed(() => {
   if (webPushPending.value) return "Memproses notifikasi...";
@@ -240,7 +243,11 @@ const displayName = computed(() =>
 );
 const visiblePages = computed(() => role.value === "Kasir"
   ? pages.filter(page => page.id === "kasir")
-  : pages.filter(page => !page.roles || page.roles.includes(role.value)));
+  : pages.filter(page =>
+    !page.roles ||
+    page.roles.includes(role.value) ||
+    (role.value === "superadmin" && page.roles.includes("admin"))
+  ));
 const dashboardNavigationPages = computed(() =>
   visiblePages.value.filter(page => page.id === "dashboard")
 );
@@ -257,7 +264,7 @@ const operationalPages = computed(() =>
 const managementPages = computed(() =>
   visiblePages.value.filter(page => managementPageIds.has(page.id))
 );
-const isAdmin = computed(() => role.value === "admin");
+const isAdmin = computed(() => role.value === "admin" || role.value === "superadmin");
 const isTester = computed(() => role.value === "tester");
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
 const operationalDropdown = ref(null);
@@ -1092,7 +1099,7 @@ async function loadPendingShiftSwapNotifications() {
 function addPendingLeaveNotice(request) {
   if (
     !request?.id ||
-    role.value !== "admin" ||
+    !isAdmin.value ||
     request.status !== "pending" ||
     pendingLeaveNotices.value.some(item => item.id === request.id)
   ) return;
@@ -1100,7 +1107,7 @@ function addPendingLeaveNotice(request) {
 }
 
 async function loadPendingLeaveNotifications() {
-  if (!supabase || role.value !== "admin") return;
+  if (!supabase || !isAdmin.value) return;
   leaveNotificationError.value = "";
   const { data, error } = await supabase
     .from("schedule_leave_requests")
@@ -1209,23 +1216,24 @@ function refreshAfterRealtimeReconnect() {
   if (role.value !== "Kasir") {
     tables.push("inventory_sessions", "inventory_daily_movements");
   }
-  if (role.value === "admin" || role.value === "barista" ||
+  if (isAdmin.value || role.value === "barista" ||
       role.value === "kitchen" || role.value === "tester") {
     tables.push("barista_recipes_shared");
   }
-  if (role.value === "admin" || role.value === "Kasir" || role.value === "barista") {
+  if (isAdmin.value || role.value === "Kasir" || role.value === "barista") {
     tables.push("products");
     tables.push("categories");
   }
-  if (role.value === "admin" || role.value === "Kasir") {
+  if (isAdmin.value || role.value === "Kasir") {
     tables.push("kasir_charges");
+    tables.push("kasir_promotions");
     tables.push("payment_methods");
     tables.push("order_item_refunds");
   }
   if (role.value === "Kasir") {
     tables.push("kasir_shifts");
   }
-  if (role.value === "admin") {
+  if (isAdmin.value) {
     tables.push("orders");
     tables.push("kasir_shifts");
   }
@@ -1323,7 +1331,7 @@ function startRealtime() {
       });
   }
 
-  if (role.value === "admin" || role.value === "Kasir") {
+  if (isAdmin.value || role.value === "Kasir") {
     channel = channel
       .on("postgres_changes", {
         event: "*",
@@ -1331,11 +1339,11 @@ function startRealtime() {
         table: "orders"
       }, () => {
         dispatchRealtimeDataUpdated("orders");
-        if (role.value === "admin") scheduleDashboardSalesRefresh();
+        if (isAdmin.value) scheduleDashboardSalesRefresh();
       });
   }
 
-  if (role.value === "admin") {
+  if (isAdmin.value) {
     channel = channel
       .on("postgres_changes", {
         event: "*",
@@ -1344,7 +1352,7 @@ function startRealtime() {
       }, scheduleDashboardSalesRefresh);
   }
 
-  if (role.value === "admin" || role.value === "Kasir") {
+  if (isAdmin.value || role.value === "Kasir") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -1362,13 +1370,20 @@ function startRealtime() {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
+      table: "kasir_promotions"
+    }, () => {
+      dispatchRealtimeDataUpdated("kasir_promotions");
+    });
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
       table: "payment_methods"
     }, () => {
       dispatchRealtimeDataUpdated("payment_methods");
     });
   }
 
-  if (role.value === "Kasir" || role.value === "admin") {
+  if (role.value === "Kasir" || isAdmin.value) {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -1392,7 +1407,7 @@ function startRealtime() {
     });
   }
 
-  if (role.value === "admin" || role.value === "barista" ||
+  if (isAdmin.value || role.value === "barista" ||
       role.value === "kitchen" || role.value === "tester") {
     channel = channel.on("postgres_changes", {
       event: "*",
@@ -1405,7 +1420,7 @@ function startRealtime() {
     });
   }
 
-  if (role.value === "admin" || role.value === "Kasir" || role.value === "barista") {
+  if (isAdmin.value || role.value === "Kasir" || role.value === "barista") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -2131,7 +2146,9 @@ onUnmounted(() => {
             <p v-if="!pagePending && !dashboardRows.length" class="muted">Belum ada aktivitas.</p>
             <ul v-else class="activity-list">
               <li
-                v-for="(row, index) in dashboardRows.filter(item => item.submitted_by_role !== 'admin')"
+                v-for="(row, index) in dashboardRows.filter(item =>
+                  !['admin', 'superadmin'].includes(item.submitted_by_role)
+                )"
                 :key="`${row.area}-${row.shift}-${index}`"
               >
                 <span>
@@ -2195,6 +2212,7 @@ onUnmounted(() => {
           key="tax"
           charge-type="tax"
           page-title="Tax"
+          :editable="role === 'superadmin'"
         />
 
         <ChargesPage
@@ -2202,6 +2220,12 @@ onUnmounted(() => {
           key="additional-fee"
           charge-type="additional_fee"
           page-title="Additional Fee"
+          :editable="role === 'superadmin'"
+        />
+
+        <DiscountPromoPage
+          v-else-if="activePage === 'discountPromo'"
+          :editable="role === 'superadmin'"
         />
 
         <PaymentMethodsPage

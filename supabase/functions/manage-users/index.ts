@@ -69,7 +69,9 @@ Deno.serve(async (request: Request) => {
   }
 
   const caller = authData.user;
-  const callerIsAdmin = caller.app_metadata?.role === "admin";
+  const callerRole = String(caller.app_metadata?.role || "").toLowerCase();
+  const callerIsSuperadmin = callerRole === "superadmin";
+  const callerIsAdmin = callerRole === "admin" || callerIsSuperadmin;
 
   if (payload.action === "bootstrap_status") {
     const bootstrapUserId = Deno.env.get("BOOTSTRAP_ADMIN_USER_ID");
@@ -86,7 +88,7 @@ Deno.serve(async (request: Request) => {
       }
 
       const existingAdmin = data.users.some((user) =>
-        user.app_metadata?.role === "admin"
+        ["admin", "superadmin"].includes(String(user.app_metadata?.role || "").toLowerCase())
       );
       if (existingAdmin) {
         return jsonResponse({ available: false });
@@ -115,7 +117,7 @@ Deno.serve(async (request: Request) => {
       }
 
       const existingAdmin = data.users.some((user) =>
-        user.app_metadata?.role === "admin"
+        ["admin", "superadmin"].includes(String(user.app_metadata?.role || "").toLowerCase())
       );
       if (existingAdmin) {
         return jsonResponse({ error: "Admin sudah tersedia; bootstrap pertama ditutup." }, 409);
@@ -134,8 +136,8 @@ Deno.serve(async (request: Request) => {
     return jsonResponse({ success: true, role: "admin" });
   }
 
-  if (!callerIsAdmin) {
-    return jsonResponse({ error: "Aksi ini hanya tersedia untuk admin." }, 403);
+  if (!callerIsSuperadmin) {
+    return jsonResponse({ error: "Aksi ini hanya tersedia untuk Superadmin." }, 403);
   }
 
   if (payload.action === "list_users") {
@@ -155,7 +157,7 @@ Deno.serve(async (request: Request) => {
           id: user.id,
           email: user.email ?? "",
           display_name: typeof metadataName === "string" ? metadataName.trim() : "",
-          role: ["admin", "waiter", "kitchen", "barista", "tester", "Kasir"].includes(user.app_metadata?.role)
+          role: ["admin", "superadmin", "waiter", "kitchen", "barista", "tester", "Kasir"].includes(user.app_metadata?.role)
             ? user.app_metadata.role
             : "waiter",
           created_at: user.created_at,
@@ -175,9 +177,12 @@ Deno.serve(async (request: Request) => {
     if (
       !isUuid(userId) ||
       typeof role !== "string" ||
-      !["admin", "waiter", "kitchen", "barista", "tester", "Kasir"].includes(role)
+      !["admin", "superadmin", "waiter", "kitchen", "barista", "tester", "Kasir"].includes(role)
     ) {
       return jsonResponse({ error: "ID akun atau role tidak valid." }, 400);
+    }
+    if (role === "superadmin" && !callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat memberikan role Superadmin." }, 403);
     }
 
     const { data: targetData, error: targetError } = await adminClient.auth.admin.getUserById(userId);
@@ -185,26 +190,30 @@ Deno.serve(async (request: Request) => {
       return jsonResponse({ error: "Akun tidak ditemukan." }, 404);
     }
 
-    const targetWasAdmin = targetData.user.app_metadata?.role === "admin";
-    if (targetWasAdmin && role !== "admin") {
-      let adminCount = 0;
+    const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
+    const targetWasPrivileged = targetRole === "admin" || targetRole === "superadmin";
+    if (targetRole === "superadmin" && !callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah role akun Superadmin." }, 403);
+    }
+    if (targetWasPrivileged && !["admin", "superadmin"].includes(role)) {
+      let privilegedCount = 0;
       const perPage = 1000;
 
       for (let page = 1; ; page += 1) {
         const { data, error } = await adminClient.auth.admin.listUsers({ page, perPage });
         if (error) {
-          console.error("Failed to verify admin count:", error.message);
-          return jsonResponse({ error: "Tidak dapat memeriksa jumlah admin." }, 500);
+          console.error("Failed to verify privileged user count:", error.message);
+          return jsonResponse({ error: "Tidak dapat memeriksa jumlah akun istimewa." }, 500);
         }
 
-        adminCount += data.users.filter((user) =>
-          user.app_metadata?.role === "admin"
+        privilegedCount += data.users.filter((user) =>
+          ["admin", "superadmin"].includes(String(user.app_metadata?.role || "").toLowerCase())
         ).length;
         if (data.users.length < perPage) break;
       }
 
-      if (adminCount <= 1) {
-        return jsonResponse({ error: "Role admin terakhir tidak dapat dihapus." }, 409);
+      if (privilegedCount <= 1) {
+        return jsonResponse({ error: "Akun Admin/Superadmin terakhir tidak dapat diturunkan rolenya." }, 409);
       }
     }
 

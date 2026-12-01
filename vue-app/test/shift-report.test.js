@@ -113,6 +113,26 @@ test("shift report groups payments and calculates per-product prices and refund 
   assert.equal(report.refundTotal, 5000);
 });
 
+test("shift report totals discounts and groups their promotion details", () => {
+  const report = buildShiftReport([
+    {
+      discount_amount: 1500,
+      order_promotions: [{ code: "DISKON10", title: "Diskon 10%" }]
+    },
+    {
+      discount_amount: 1000,
+      order_promotions: { code: "DISKON10", title: "Diskon 10%" }
+    },
+    { discount_amount: 500 }
+  ]);
+
+  assert.equal(report.discountTotal, 3000);
+  assert.deepEqual(report.promotionTotals, [
+    { code: "DISKON10", title: "Diskon 10%", amount: 2500, orderCount: 2 },
+    { code: "", title: "Promo tanpa rincian", amount: 500, orderCount: 1 }
+  ]);
+});
+
 test("shift item prices average multiple sales and fall back to unit price", () => {
   const report = buildShiftReport([
     {
@@ -249,6 +269,10 @@ test("closed shift snapshots can be rebuilt from remote sales and cash values", 
     cashTotal: 2000,
     paymentTotals: [{ title: "Tunai", amount: 2000 }],
     itemSales: [{ name: "Kopi", quantity: 1 }],
+    discountTotal: 1000,
+    promotionTotals: [
+      { code: "DISKON10", title: "Diskon 10%", amount: 1000, orderCount: 1 }
+    ],
     chargeTotals: [],
     refundTotal: 500
   });
@@ -256,6 +280,10 @@ test("closed shift snapshots can be rebuilt from remote sales and cash values", 
   assert.deepEqual(snapshot, {
     paymentTotals: [{ title: "Tunai", amount: 2000 }],
     itemSales: [{ name: "Kopi", quantity: 1 }],
+    discountTotal: 1000,
+    promotionTotals: [
+      { code: "DISKON10", title: "Diskon 10%", amount: 1000, orderCount: 1 }
+    ],
     chargeTotals: [],
     expectedClosingCash: 12000,
     cashVariance: 500,

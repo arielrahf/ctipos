@@ -55,7 +55,7 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.match(chartXml, /<c:lineChart>/);
   assert.match(chartXml, /Penjualan Bersih per Hari/);
   assert.match(chartXml, /'Rekap Harian'!\$A\$2:\$A\$3/);
-  assert.match(chartXml, /'Rekap Harian'!\$G\$2:\$G\$3/);
+  assert.match(chartXml, /'Rekap Harian'!\$H\$2:\$H\$3/);
 
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
@@ -82,7 +82,7 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J5").value, 22000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F6").value, 11000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J6").value, -11000);
-  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("G4").value, 10000);
+  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("H4").value, 10000);
   assert.equal(workbook.getWorksheet("Rekap Item").getCell("A2").value, "Kopi Susu");
   assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("A1").value, "Tanggal");
   assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("B1").value, "Pajak");

@@ -85,6 +85,26 @@ test("customer thermal receipt includes payment totals and wraps long item names
   assert.ok(receipt.split("\n").every(line => line.length <= 32));
 });
 
+test("customer receipts show promotion discounts and free item quantities", () => {
+  const receipt = formatCustomerReceipt({
+    subtotal: 10000,
+    discountAmount: 5000,
+    promoCode: "BUY2GET1",
+    total: 5500,
+    items: [{
+      name: "Kopi",
+      quantity: 2,
+      price: 5000,
+      subtotal: 5000,
+      promoFreeQuantity: 1
+    }],
+    charges: [{ title: "PPN", percentage: 10, amount: 500 }]
+  });
+
+  assert.match(receipt, /1 item gratis/);
+  assert.match(receipt, /Diskon\/Promo \(BUY2GET1\):\n-Rp5\.000/);
+});
+
 test("customer receipts show reservation deposit applied and remaining payment", () => {
   const order = {
     displayOrderNumber: 20,
@@ -346,6 +366,31 @@ test("refund preview allocates each refunded item's taxes from the order charges
   assert.equal(items[1].baseAmount, 20000);
 });
 
+test("refund preview uses the discounted net item value as its refund base", () => {
+  const [item] = getRefundReceiptItems({
+    subtotal: 10000,
+    discount_amount: 1000,
+    tax: 900,
+    total: 9900,
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", percentage: 10, amount: 900 }
+    ],
+    order_items: [{
+      id: 31,
+      product_name: "Kopi",
+      quantity: 2,
+      price: 5000,
+      subtotal: 9000,
+      order_item_refunds: [{ quantity: 1, amount: 4950 }]
+    }]
+  });
+
+  assert.equal(item.baseAmount, 4500);
+  assert.deepEqual(item.refundCharges, [
+    { title: "PPN", percentage: 10, amount: 450 }
+  ]);
+});
+
 test("refund receipt charge percentages omit fractional digits", () => {
   assert.equal(formatReceiptChargePercentage(10.5), "10%");
   assert.equal(formatReceiptChargePercentage(5), "5%");
@@ -484,6 +529,7 @@ test("shift receipt separates pre-tax sales, tax, payment details, and final tot
       "KAS MANAJEMEN",
       "DETAIL TRANSAKSI",
       "ITEM TERJUAL PER PRODUK",
+      "RINCIAN DISKON/PROMO",
       "RINCIAN PAJAK",
       "DETAIL PEMBAYARAN",
       "TOTAL TRANSAKSI"
@@ -504,6 +550,37 @@ test("shift receipt separates pre-tax sales, tax, payment details, and final tot
     assert.match(text, /Americano.*x 2/);
     assert.ok(text.split("\n").every(line => line.length <= columns));
   }
+});
+
+test("shift receipt prints the discount total below sold items and promotion details", () => {
+  const text = printableText(formatShiftReceiptEscPos({
+    endShiftReport: {
+      discountTotal: 3500,
+      promotionTotals: [
+        { code: "DISKON10", title: "Diskon 10%", amount: 2500, orderCount: 2 },
+        { code: "BUY2GET1", title: "Beli 2 Dapat 1", amount: 1000, orderCount: 1 }
+      ],
+      itemSales: [{ name: "Kopi", quantity: 2, amount: 20000 }],
+      paymentTotals: [],
+      chargeTotals: []
+    }
+  }));
+  const soldItemsIndex = text.indexOf("ITEM TERJUAL PER PRODUK");
+  const soldQuantityIndex = text.indexOf("Item Terjual");
+  const discountSummaryIndex = text.indexOf("Diskon/Promo");
+  const promotionDetailsIndex = text.indexOf("RINCIAN DISKON/PROMO");
+  const taxDetailsIndex = text.indexOf("RINCIAN PAJAK");
+
+  assert.ok(soldQuantityIndex < discountSummaryIndex);
+  assert.ok(discountSummaryIndex < soldItemsIndex);
+  assert.match(text, /Diskon\/Promo\s+Rp 3\.500/);
+  assert.match(text, /DISKON10 - Diskon 10%/);
+  assert.match(text, /Diskon\s+Rp 2\.500/);
+  assert.match(text, /Transaksi\s+2/);
+  assert.match(text, /BUY2GET1 - Beli 2 Dapat 1/);
+  assert.match(text, /Total Diskon\/Promo\s+Rp 3\.500/);
+  assert.ok(soldItemsIndex < promotionDetailsIndex);
+  assert.ok(promotionDetailsIndex < taxDetailsIndex);
 });
 
 test("shift receipt separates sold items, adds spacing, and omits the total for a single item", () => {

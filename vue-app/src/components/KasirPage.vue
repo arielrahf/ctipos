@@ -23,6 +23,10 @@ import {
   getReservationProgress
 } from "../domain/reservations.js";
 import {
+  calculatePromotion,
+  normalizePromotionCode
+} from "../domain/discountPromotions.js";
+import {
   CUSTOMER_RECEIPT_COPY_FORMATS,
   createDefaultCustomerReceiptCopyFormats,
   isValidCustomerReceiptCopyFormats,
@@ -112,8 +116,16 @@ const customerDialogStep = ref("");
 const customerNameDraft = ref("");
 const customerDialogError = ref("");
 const draftOrderType = ref("");
+const showPromotionDialog = ref(false);
 const products = ref([]);
 const kasirCharges = ref([]);
+const kasirPromotions = ref([]);
+const promotionsLoading = ref(false);
+const promotionsLoaded = ref(false);
+const promotionsError = ref("");
+const promotionCodeInput = ref("");
+const appliedPromotion = ref(null);
+const promotionError = ref("");
 const chargesLoaded = ref(false);
 const chargesLoading = ref(false);
 const chargesError = ref("");
@@ -333,6 +345,10 @@ const SHIFT_RECEIPT_PREVIEW_SAMPLE = {
         netAmount: 40000
       }
     ],
+    discountTotal: 5000,
+    promotionTotals: [
+      { code: "DISKON10%", title: "Diskon 10%", amount: 5000, orderCount: 1 }
+    ],
     chargeTotals: [
       { title: "PPN", percentage: 10, grossAmount: 11800, refundAmount: 1800, amount: 10000 },
       { title: "Tax Service", percentage: 5, grossAmount: 5900, refundAmount: 900, amount: 5000 }
@@ -431,6 +447,50 @@ const subtotal = computed(() => cart.value.reduce(
   (total, item) => total + Number(item.price) * item.quantity,
   0
 ));
+const promotionCalculation = computed(() =>
+  calculatePromotion(appliedPromotion.value, cart.value)
+);
+const promotionDiscountAmount = computed(() =>
+  promotionCalculation.value.valid ? promotionCalculation.value.discountAmount : 0
+);
+const promotionLineDiscounts = computed(() => {
+  const discounts = new Map();
+  if (!promotionCalculation.value.valid || !appliedPromotion.value) return discounts;
+
+  if (appliedPromotion.value.promotion_type === "discount_percentage") {
+    let remainingDiscount = promotionDiscountAmount.value;
+    let remainingSubtotal = subtotal.value;
+    cart.value.forEach((item, index) => {
+      const lineSubtotal = Number(item.price) * Number(item.quantity);
+      const lineDiscount = index === cart.value.length - 1
+        ? remainingDiscount
+        : remainingSubtotal > 0
+          ? Math.min(
+            remainingDiscount,
+            Math.round(remainingDiscount * lineSubtotal / remainingSubtotal * 100) / 100
+          )
+          : 0;
+      discounts.set(item.cartItemId, lineDiscount);
+      remainingDiscount -= lineDiscount;
+      remainingSubtotal -= lineSubtotal;
+    });
+  } else {
+    cart.value.forEach(item => {
+      discounts.set(
+        item.cartItemId,
+        Number(item.price) * Number(item.promoFreeQuantity || 0)
+      );
+    });
+  }
+  return discounts;
+});
+const netSubtotal = computed(() => Math.max(0, subtotal.value - promotionDiscountAmount.value));
+const eligiblePromoGiftItems = computed(() => {
+  const allowedIds = new Set(
+    (appliedPromotion.value?.reward_product_ids || []).map(id => String(id))
+  );
+  return cart.value.filter(item => allowedIds.has(String(item.id)));
+});
 const taxCharges = computed(() => kasirCharges.value.filter(charge => charge.charge_type === "tax"));
 const additionalFeeCharges = computed(() =>
   kasirCharges.value.filter(charge => charge.charge_type === "additional_fee")
@@ -443,7 +503,7 @@ const additionalFeeTotal = computed(() => additionalFeeCharges.value.reduce(
   (total, charge) => total + chargeAmount(charge),
   0
 ));
-const grandTotal = computed(() => subtotal.value + taxTotal.value + additionalFeeTotal.value);
+const grandTotal = computed(() => netSubtotal.value + taxTotal.value + additionalFeeTotal.value);
 const reservationPayment = computed(() =>
   getReservationPaymentAllocation(
     grandTotal.value,
@@ -480,7 +540,10 @@ const paymentPreview = computed(() => completedOrder.value || {
     name: item.name,
     quantity: item.quantity,
     price: Number(item.price),
-    subtotal: Number(item.price) * item.quantity,
+    subtotal: Number(item.price) * item.quantity -
+      (promotionLineDiscounts.value.get(item.cartItemId) || 0),
+    discountAmount: promotionLineDiscounts.value.get(item.cartItemId) || 0,
+    promoFreeQuantity: Number(item.promoFreeQuantity) || 0,
     notes: cartItemNotes(item)
   })),
   charges: [
@@ -498,6 +561,9 @@ const paymentPreview = computed(() => completedOrder.value || {
     }))
   ],
   subtotal: subtotal.value,
+  discountAmount: promotionDiscountAmount.value,
+  promoCode: promotionCalculation.value.valid ? appliedPromotion.value?.code || "" : "",
+  promoTitle: promotionCalculation.value.valid ? appliedPromotion.value?.title || "" : "",
   total: grandTotal.value,
   depositApplied: reservationPayment.value.depositApplied,
   amountDue: reservationPayment.value.amountDue,
@@ -568,6 +634,8 @@ const shiftReceiptPreview = computed(() => {
     : selectedShiftForPreview?.endShiftReport || {};
   const hasShiftActivity =
     selectedReport.itemSales?.length > 0 ||
+    Number(selectedReport.discountTotal) > 0 ||
+    selectedReport.promotionTotals?.length > 0 ||
     selectedReport.chargeTotals?.length > 0 ||
     selectedReport.paymentTotals?.some(payment =>
       Math.abs(Number(payment.grossAmount) || 0) > 0 ||
@@ -630,6 +698,8 @@ const shiftReceiptPreview = computed(() => {
     soldQuantity,
     refundedQuantity,
     refundTotal: Number(report?.refundTotal) || 0,
+    discountTotal: Math.max(0, Number(report?.discountTotal) || 0),
+    promotionTotals: Array.isArray(report?.promotionTotals) ? report.promotionTotals : [],
     cashPayment: Number(cashPayment?.amount) || 0,
     expectedCash,
     actualCash,
@@ -752,7 +822,76 @@ function refundedAmountForShift(order, shift) {
 }
 
 function chargeAmount(charge) {
-  return Math.round(subtotal.value * Number(charge.percentage) / 100);
+  return Math.round(netSubtotal.value * Number(charge.percentage) / 100);
+}
+
+async function loadKasirPromotions() {
+  if (!supabase) {
+    promotionsLoaded.value = false;
+    promotionsError.value = "Konfigurasi Supabase belum tersedia.";
+    return false;
+  }
+  promotionsLoading.value = true;
+  promotionsError.value = "";
+  try {
+    const { data, error } = await supabase
+      .from("kasir_promotions")
+      .select("id, code, title, promotion_type, discount_percentage, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    kasirPromotions.value = data || [];
+    promotionsLoaded.value = true;
+    return true;
+  } catch (error) {
+    console.error("Gagal memuat kode Diskon/Promo:", error);
+    promotionsLoaded.value = false;
+    promotionsError.value = `Kode Diskon/Promo gagal dimuat: ${error.message}`;
+    return false;
+  } finally {
+    promotionsLoading.value = false;
+  }
+}
+
+function applyPromotionCode() {
+  const code = normalizePromotionCode(promotionCodeInput.value);
+  if (!code) {
+    promotionError.value = "Masukkan kode Diskon/Promo terlebih dahulu.";
+    return;
+  }
+  if (!promotionsLoaded.value) {
+    promotionError.value = promotionsError.value || "Tunggu sampai kode Diskon/Promo selesai dimuat.";
+    return;
+  }
+  const promotion = kasirPromotions.value.find(item =>
+    normalizePromotionCode(item.code) === code
+  );
+  if (!promotion) {
+    promotionError.value = "Kode Diskon/Promo tidak ditemukan atau sedang nonaktif.";
+    return;
+  }
+  cart.value = cart.value.map(item => ({ ...item, promoFreeQuantity: 0 }));
+  appliedPromotion.value = promotion;
+  promotionCodeInput.value = promotion.code;
+  promotionError.value = "";
+  checkoutRequestId.value = "";
+}
+
+function clearAppliedPromotion() {
+  appliedPromotion.value = null;
+  promotionCodeInput.value = "";
+  promotionError.value = "";
+  cart.value = cart.value.map(item => ({ ...item, promoFreeQuantity: 0 }));
+  checkoutRequestId.value = "";
+}
+
+function setPromoFreeQuantity(item, value) {
+  const quantity = Number(value);
+  item.promoFreeQuantity = Number.isSafeInteger(quantity)
+    ? Math.max(0, Math.min(item.quantity, quantity))
+    : 0;
+  checkoutRequestId.value = "";
 }
 
 function getOrderDisplayNumber(order) {
@@ -1576,7 +1715,10 @@ async function printShiftReceipt(shift) {
   let printedCount = 0;
   try {
     let shiftToPrint = shift;
-    if (!shiftToPrint.endShiftReport) {
+    if (
+      !shiftToPrint.endShiftReport ||
+      !Array.isArray(shiftToPrint.endShiftReport.promotionTotals)
+    ) {
       if (shiftToPrint.status !== "closed") {
         throw new Error("Rekap hanya dapat dicetak ulang untuk shift yang sudah selesai.");
       }
@@ -1760,6 +1902,8 @@ async function endShift() {
     const endShiftReport = {
       paymentTotals: endShiftSummary.value.paymentTotals,
       itemSales: endShiftSummary.value.itemSales,
+      discountTotal: endShiftSummary.value.discountTotal,
+      promotionTotals: endShiftSummary.value.promotionTotals,
       chargeTotals: endShiftSummary.value.chargeTotals,
       expectedClosingCash: expectedClosingCash.value,
       cashVariance: closingCashVariance.value,
@@ -1808,6 +1952,9 @@ function saveOpenOrders(nextOrders) {
 
 function clearCurrentOrder() {
   cart.value = [];
+  appliedPromotion.value = null;
+  promotionCodeInput.value = "";
+  promotionError.value = "";
   customerName.value = "";
   orderType.value = activeReservation.value ? "Dine In" : "";
   activeDraftOrderId.value = "";
@@ -1850,6 +1997,7 @@ function parkCurrentOrder() {
     createdAt: new Date().toISOString(),
     items: cart.value.map(item => ({
       ...item,
+      promoFreeQuantity: 0,
       customizationOptions: [...item.customizationOptions],
       recipeChoices: (item.recipeChoices || []).map(choice => ({ ...choice })),
       recipeModifiers: (item.recipeModifiers || []).map(modifier => ({ ...modifier }))
@@ -1892,6 +2040,7 @@ async function resumeOpenOrder(order, openBill = false) {
   const productsById = new Map(products.value.map(product => [String(product.id), product]));
   cart.value = order.items.map(item => ({
     ...item,
+    promoFreeQuantity: 0,
     name: productsById.get(String(item.id))?.name || item.name,
     customizationOptions: Array.isArray(item.customizationOptions) ? [...item.customizationOptions] : [],
     recipeChoices: Array.isArray(item.recipeChoices)
@@ -2231,12 +2380,14 @@ function addProductToCart(
       name: product.name,
       price: Number(product.price),
       quantity: 1,
+      promoFreeQuantity: 0,
       customizationOptions: [...customizationOptions],
       customizationNote,
       recipeChoices: [...recipeChoices],
       recipeModifiers: recipeModifiers.map(modifier => ({ ...modifier }))
     });
   }
+  checkoutRequestId.value = "";
   return true;
 }
 
@@ -2444,6 +2595,10 @@ function saveCustomerDetails() {
 function checkout() {
   if (!cart.value.length || checkingOut.value) return;
   if (chargesLoading.value || !chargesLoaded.value || chargesError.value) return;
+  if (appliedPromotion.value && !promotionCalculation.value.valid) {
+    promotionError.value = promotionCalculation.value.reason;
+    return;
+  }
   if (!customerName.value || !orderType.value) {
     errorMessage.value = "Tambahkan pelanggan dan pilih jenis pesanan sebelum checkout.";
     return;
@@ -2507,7 +2662,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -2521,6 +2676,9 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
       paymentMethodTitle: savedOrder.payment_method_title || fallbackReceipt.paymentMethodTitle,
       createdAt: savedOrder.created_at || fallbackReceipt.createdAt,
       subtotal: Number(savedOrder.subtotal),
+      discountAmount: Number(savedOrder.discount_amount) || 0,
+      promoCode: savedOrder.order_promotions?.[0]?.code || fallbackReceipt.promoCode || "",
+      promoTitle: savedOrder.order_promotions?.[0]?.title || fallbackReceipt.promoTitle || "",
       total: Number(savedOrder.total),
       reservationName: savedOrder.reservation_name || "",
       depositApplied: Number(savedOrder.deposit_applied) || 0,
@@ -2533,6 +2691,8 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
         quantity: Number(item.quantity),
         price: Number(item.price),
         subtotal: Number(item.subtotal),
+        discountAmount: Number(item.discount_amount) || 0,
+        promoFreeQuantity: Number(item.promo_free_quantity) || 0,
         notes: item.notes || ""
       })),
       charges: (savedOrder.order_charges || []).map(charge => ({
@@ -2559,6 +2719,11 @@ async function confirmPayment() {
     (reservationPayment.value.amountDue > 0 &&
       (!paymentMethods.value.length || !selectedPaymentMethod.value))
   ) return;
+  if (appliedPromotion.value && !promotionCalculation.value.valid) {
+    errorMessage.value = promotionCalculation.value.reason;
+    activeView.value = "menu";
+    return;
+  }
   const invalidChoiceItem = cart.value.find(item => {
     const product = products.value.find(menuItem => menuItem.id === item.id);
     const groups = product?.recipe_choices || [];
@@ -2619,6 +2784,7 @@ async function confirmPayment() {
       p_items: cart.value.map(item => ({
         product_id: item.id,
         quantity: item.quantity,
+        promo_free_quantity: Number(item.promoFreeQuantity) || 0,
         notes: cartItemNotes(item),
         recipe_choices: [
           ...(item.recipeChoices || []).map(choice => ({
@@ -2635,7 +2801,8 @@ async function confirmPayment() {
         : null,
       p_cash_received: reservationPayment.value.amountDue > 0 && isCashSelected.value
         ? cashReceivedAmount.value
-        : null
+        : null,
+      p_promo_code: appliedPromotion.value?.code || null
     };
     const { data: result, error } = activeReservation.value
       ? await supabase.rpc("checkout_kasir_reservation_order", {
@@ -2670,6 +2837,9 @@ async function confirmPayment() {
       orderType: result.order_type || orderType.value,
       createdAt: result.created_at || new Date().toISOString(),
       subtotal: Number(result.subtotal ?? subtotal.value),
+      discountAmount: Number(result.discount_amount ?? promotionDiscountAmount.value),
+      promoCode: result.promo_code || (promotionCalculation.value.valid ? appliedPromotion.value?.code : "") || "",
+      promoTitle: result.promo_title || (promotionCalculation.value.valid ? appliedPromotion.value?.title : "") || "",
       total: Number(result.total ?? grandTotal.value),
       depositApplied: Number(result.deposit_applied ?? reservationPayment.value.depositApplied),
       amountDue: Number(result.amount_due ?? reservationPayment.value.amountDue),
@@ -2733,7 +2903,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
     let request = supabase
       .from("orders")
-      .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount)")
+      .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .order("id", { ascending: false });
     if (activeView.value === "history" && historyDate.value) {
       const start = new Date(`${historyDate.value}T00:00:00`);
@@ -2797,7 +2967,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
     const reportEndedAt = shift.status === "open"
       ? new Date().toISOString()
       : shift.endedAt || new Date().toISOString();
-    const orderFields = "id, kasir_shift_id, payment_method_title, total, deposit_applied, created_at, order_items(product_name, quantity, price, subtotal), order_charges(charge_type, charge_title, percentage, amount)";
+    const orderFields = "id, kasir_shift_id, payment_method_title, subtotal, discount_amount, total, deposit_applied, created_at, order_items(product_name, quantity, price, subtotal, discount_amount), order_charges(charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)";
     const ordersRequest = supabase
       .from("orders")
       .select(orderFields)
@@ -2812,7 +2982,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       .order("created_at", { ascending: true });
     const refundsRequest = supabase
       .from("order_item_refunds")
-      .select("quantity, amount, reservation_deposit_refund, order_item:order_items!inner(product_name, order_id, price)")
+      .select("quantity, amount, reservation_deposit_refund, order_item:order_items!inner(product_name, order_id, price, quantity, subtotal)")
       .eq("refunded_by", employeeId)
       .gte("created_at", shift.startedAt)
       .lte("created_at", reportEndedAt)
@@ -2853,7 +3023,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       const batch = orderIds.slice(offset, offset + 500);
       const { data, error } = await supabase
         .from("orders")
-        .select("id, payment_method_title, subtotal, order_charges(charge_type, charge_title, percentage, amount)")
+        .select("id, payment_method_title, subtotal, discount_amount, order_charges(charge_type, charge_title, percentage, amount)")
         .in("id", batch);
       if (error) throw error;
       for (const order of data || []) {
@@ -2867,9 +3037,13 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       if (!item || !order) {
         throw new Error("Data pesanan untuk refund tidak lengkap.");
       }
-      const orderSubtotal = Number(order.subtotal) || 0;
+      const orderSubtotal = Math.max(
+        0,
+        (Number(order.subtotal) || 0) - (Number(order.discount_amount) || 0)
+      );
       const refundedItemSubtotal =
-        (Number(item.price) || 0) * (Number(row.quantity) || 0);
+        Number(item.subtotal) * (Number(row.quantity) || 0) /
+        Math.max(1, Number(item.quantity) || 1);
       const refundRatio = orderSubtotal > 0
         ? refundedItemSubtotal / orderSubtotal
         : 0;
@@ -2966,6 +3140,7 @@ async function syncKasirData() {
     const results = await Promise.all([
       loadProducts(),
       loadKasirCharges(),
+      loadKasirPromotions(),
       loadPaymentMethods(),
       loadOrders()
     ]);
@@ -3064,6 +3239,7 @@ function onSharedDataUpdated(event) {
     void loadBestSellerStats();
   }
   if (event.detail?.table === "kasir_charges") void loadKasirCharges();
+  if (event.detail?.table === "kasir_promotions") void loadKasirPromotions();
   if (event.detail?.table === "payment_methods" && !completedOrder.value) {
     void loadPaymentMethods();
   }
@@ -3125,8 +3301,13 @@ watch(activeView, view => {
   }
 });
 
+watch(promotionCalculation, calculation => {
+  if (calculation.valid) promotionError.value = "";
+});
+
 onMounted(() => {
   loadDeviceData();
+  void loadKasirPromotions();
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   window.addEventListener("afterprint", finishCrewPrint);
   window.addEventListener("online", updateOnlineStatus);
@@ -3512,6 +3693,18 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           >
             Order
           </button>
+          <button
+            class="kasir-promo-trigger"
+            :class="{ active: appliedPromotion }"
+            type="button"
+            :disabled="checkingOut"
+            :aria-label="appliedPromotion
+              ? `Diskon/Promo diterapkan: ${appliedPromotion.title}. Buka pengaturan promo`
+              : 'Buka Diskon/Promo'"
+            @click="showPromotionDialog = true"
+          >
+            Diskon/Promo
+          </button>
         </div>
         <div v-if="activeReservation" class="kasir-reservation-context">
           <strong>{{ activeReservation.room_name }} · {{ activeReservation.party_size }} orang</strong>
@@ -3536,6 +3729,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <strong>{{ item.name }}</strong>
               <small>{{ formatRupiah(item.price) }}</small>
               <span>{{ cartItemNotes(item) || "Tambah catatan atau pilihan" }}</span>
+              <span v-if="item.promoFreeQuantity" class="kasir-promo-gift-label">
+                {{ item.promoFreeQuantity }} gratis
+              </span>
             </button>
             <div class="kasir-quantity">
               <button type="button" :aria-label="`Kurangi ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
@@ -3560,6 +3756,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         </div>
         <div class="kasir-summary">
           <div class="kasir-summary-row"><span>Subtotal</span><span>{{ formatRupiah(subtotal) }}</span></div>
+          <div
+            v-if="appliedPromotion && promotionCalculation.valid && promotionDiscountAmount > 0"
+            class="kasir-summary-row kasir-promo-summary"
+          >
+            <span>Diskon/Promo · {{ appliedPromotion.code }}</span>
+            <span>−{{ formatRupiah(promotionDiscountAmount) }}</span>
+          </div>
           <div v-for="charge in taxCharges" :key="`tax-${charge.id}`" class="kasir-summary-row">
             <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
             <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
@@ -3581,7 +3784,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <button
             class="kasir-checkout"
             type="button"
-            :disabled="!cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut"
+            :disabled="!cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut || (Boolean(appliedPromotion) && !promotionCalculation.valid)"
             @click="checkout"
           >
             {{ checkingOut ? "Memproses..." : "Checkout" }}
@@ -4052,189 +4255,134 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </div>
               <button type="button" aria-label="Tutup pengaturan printer" @click="printerSettingsOpen = false">×</button>
             </header>
-            <div class="kasir-printer-settings-content">
-              <div class="kasir-printer-settings-fields">
-                <label>Nama printer
-                  <input type="text" :value="selectedPrinter.name" disabled />
-                </label>
-                <label>Alias
-                  <input
-                    v-model="printerConfigDraft.alias"
-                    type="text"
-                    maxlength="40"
-                    placeholder="Nama tampilan printer"
-                  />
-                </label>
-                <label>Ukuran kertas
-                  <select v-model.number="printerConfigDraft.paperWidth">
-                    <option :value="58">58 mm</option>
-                    <option :value="75">75 mm</option>
-                    <option :value="80">80 mm</option>
-                  </select>
-                </label>
-                <label>Salinan cetakan
-                  <select v-model.number="printerConfigDraft.copies">
-                    <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
-                  </select>
-                </label>
-                <label>Print ke
-                  <select v-model="printerConfigDraft.printTo">
-                    <option disabled value="">Pilih tujuan cetak</option>
-                    <option value="crew">Karyawan</option>
-                    <option value="customer">Customer</option>
-                  </select>
-                </label>
-                <section
-                  v-if="printerConfigDraft.printTo === 'customer'"
-                  class="kasir-printer-copy-formats"
-                >
-                  <div>
-                    <h3>Format struk per salinan</h3>
-                    <p>Atur apakah tiap salinan Customer menyertakan QR kritik & saran.</p>
-                  </div>
-                  <label v-for="copyIndex in printerConfigDraft.copies" :key="copyIndex">
-                    Salinan {{ copyIndex }}
-                    <select v-model="printerConfigDraft.customerCopyFormats[copyIndex - 1]">
-                      <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK">
-                        Lengkap + QR kritik &amp; saran
-                      </option>
-                      <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.SIMPLE">
-                        Ringkas tanpa QR
-                      </option>
+            <section class="kasir-printer-output-section" aria-labelledby="kasir-printer-output-title">
+              <header class="kasir-printer-section-heading">
+                <h3 id="kasir-printer-output-title">Cetak Struk</h3>
+                <p>Atur tujuan, format, salinan, dan jenis struk yang dicetak.</p>
+              </header>
+              <div class="kasir-printer-settings-content">
+                <div class="kasir-printer-settings-fields">
+                  <label>Nama printer
+                    <input type="text" :value="selectedPrinter.name" disabled />
+                  </label>
+                  <label>Alias
+                    <input
+                      v-model="printerConfigDraft.alias"
+                      type="text"
+                      maxlength="40"
+                      placeholder="Nama tampilan printer"
+                    />
+                  </label>
+                  <label>Ukuran kertas
+                    <select v-model.number="printerConfigDraft.paperWidth">
+                      <option :value="58">58 mm</option>
+                      <option :value="75">75 mm</option>
+                      <option :value="80">80 mm</option>
                     </select>
                   </label>
-                </section>
-              </div>
-              <div class="kasir-printer-settings-preview">
-                <h3>Preview {{ printerPreviewType === "crew" ? "Karyawan" : "Customer" }}</h3>
-                <article
-                  class="kasir-printer-preview-paper"
-                  :style="{ width: `${printerPreviewWidth}px` }"
-                >
-                  <header v-if="printerPreviewType === 'customer'" class="kasir-printer-preview-header">
-                    <img class="kasir-printer-preview-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
-                    <strong>KoPinisi Coffee &amp; Eatery</strong>
-                    <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-                    <span>+62 815-1842-000</span>
-                    <span>NOTA PEMBAYARAN</span>
-                    <b>Nomor Pesanan: #{{ printerPreviewOrder.displayOrderNumber }}</b>
-                  </header>
-                  <dl class="kasir-printer-preview-meta">
-                    <div v-if="printerPreviewType === 'crew'">
-                      <dt>Nomor Pesanan</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
+                  <label>Salinan cetakan
+                    <select v-model.number="printerConfigDraft.copies">
+                      <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                    </select>
+                  </label>
+                  <label>Print ke
+                    <select v-model="printerConfigDraft.printTo">
+                      <option disabled value="">Pilih tujuan cetak</option>
+                      <option value="crew">Karyawan</option>
+                      <option value="customer">Customer</option>
+                    </select>
+                  </label>
+                  <section
+                    v-if="printerConfigDraft.printTo === 'customer'"
+                    class="kasir-printer-copy-formats"
+                  >
+                    <div>
+                      <h3>Format struk per salinan</h3>
+                      <p>Atur apakah tiap salinan Customer menyertakan QR kritik & saran.</p>
                     </div>
-                    <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
-                    <div><dt>Waktu</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
-                    <div><dt>Pelanggan</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
-                    <div><dt>Jenis pesanan</dt><dd>{{ printerPreviewOrder.orderType }}</dd></div>
-                  </dl>
-                  <div class="kasir-printer-preview-items">
-                    <article v-for="item in printerPreviewOrder.items" :key="item.name">
-                      <template v-if="printerPreviewType === 'customer'">
-                        <div class="kasir-printer-preview-line">
-                          <span>{{ item.name }} × {{ item.quantity }}</span>
-                          <strong>{{ formatRupiah(item.subtotal) }}</strong>
-                        </div>
-                        <small>{{ formatRupiah(item.price) }} / item</small>
-                        <small v-if="item.notes">Catatan: {{ item.notes }}</small>
-                      </template>
-                      <template v-else>
-                        <div class="kasir-printer-preview-line kasir-printer-preview-crew-item">
-                          <span>{{ item.name }}</span>
-                          <strong>x {{ item.quantity }}</strong>
-                        </div>
-                        <small v-if="item.notes">Catatan: {{ item.notes }}</small>
-                      </template>
-                    </article>
-                  </div>
-                  <p v-if="printerPreviewType === 'crew'" class="kasir-printer-preview-crew-footer">
-                    **INI BUKAN STRUK**
-                  </p>
-                  <template v-if="printerPreviewType === 'customer'">
-                    <div class="kasir-printer-preview-totals">
-                      <div><span>Subtotal</span><strong>{{ formatRupiah(printerPreviewOrder.subtotal) }}</strong></div>
-                      <div v-for="charge in printerPreviewOrder.charges" :key="charge.title">
-                        <span>{{ charge.title }}</span><strong>{{ formatRupiah(charge.amount) }}</strong>
-                      </div>
-                      <div class="kasir-printer-preview-total">
-                        <span>Total</span><strong>{{ formatRupiah(printerPreviewOrder.total) }}</strong>
-                      </div>
-                      <div><span>Metode</span><strong>{{ printerPreviewOrder.paymentMethodTitle }}</strong></div>
-                      <div><span>Uang diterima</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
-                      <div><span>Kembalian</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
-                    </div>
-                    <footer class="kasir-printer-preview-footer kasir-customer-qr-preview-footer">
-                      <span>Wifi Password: bugis510</span>
-                      <span>Instagram: kopinisijogja</span>
-                      <img :src="qrScanImage" alt="QR code Saran & Kritik KoPinisi" />
-                      <strong>Saran &amp; Kritik</strong>
-                      <p>Pendapat anda sangat berarti bagi kami ^_^</p>
-                      <b>**SUCCESS**</b>
-                    </footer>
-                  </template>
-                </article>
-              </div>
-            </div>
-            <section class="kasir-printer-delay-section">
-              <div class="kasir-shift-preview-heading">
-                <div>
-                  <h4>Delay antar salinan per jenis struk</h4>
-                  <p>Aktifkan dan atur jeda secara terpisah untuk masing-masing jenis nota.</p>
-                </div>
-              </div>
-              <div
-                v-for="delayType in PRINTER_COPY_DELAY_TYPES"
-                :key="delayType.key"
-                class="kasir-printer-delay-type"
-              >
-                <div class="kasir-shift-print-heading">
-                  <div>
-                    <h4>{{ delayType.label }}</h4>
-                    <p>Jeda hanya berlaku di antara salinan struk ini.</p>
-                  </div>
-                  <div class="kasir-shift-print-toggles">
-                    <button
-                      type="button"
-                      :class="{ active: printerConfigDraft.copyDelays[delayType.key].enabled }"
-                      :aria-pressed="printerConfigDraft.copyDelays[delayType.key].enabled"
-                      :disabled="printerConfigDraft.copyDelays[delayType.key].enabled"
-                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: true })"
-                    >
-                      Enable
-                    </button>
-                    <button
-                      type="button"
-                      :class="{ active: !printerConfigDraft.copyDelays[delayType.key].enabled }"
-                      :aria-pressed="!printerConfigDraft.copyDelays[delayType.key].enabled"
-                      :disabled="!printerConfigDraft.copyDelays[delayType.key].enabled"
-                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: false })"
-                    >
-                      Disable
-                    </button>
-                  </div>
-                </div>
-                <div
-                  v-if="printerConfigDraft.copyDelays[delayType.key].enabled"
-                  class="kasir-shift-preview-section"
-                >
-                  <div class="kasir-shift-print-fields">
-                    <label>Jeda antar cetakan (detik)
-                      <input
-                        :value="printerConfigDraft.copyDelays[delayType.key].seconds"
-                        type="number"
-                        min="1"
-                        :max="MAX_PRINTER_COPY_DELAY_SECONDS"
-                        step="1"
-                        @change="savePrinterCopyDelaySettings(delayType.key, { seconds: Number($event.target.value) })"
-                      />
+                    <label v-for="copyIndex in printerConfigDraft.copies" :key="copyIndex">
+                      Salinan {{ copyIndex }}
+                      <select v-model="printerConfigDraft.customerCopyFormats[copyIndex - 1]">
+                        <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK">
+                          Lengkap + QR kritik &amp; saran
+                        </option>
+                        <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.SIMPLE">
+                          Ringkas tanpa QR
+                        </option>
+                      </select>
                     </label>
-                  </div>
-                  <p class="kasir-printer-delay-note">
-                    Jeda diterapkan hanya di antara salinan (maksimal {{ MAX_PRINTER_COPY_DELAY_SECONDS }} detik).
-                  </p>
+                  </section>
+                </div>
+                <div class="kasir-printer-settings-preview">
+                  <h3>Preview {{ printerPreviewType === "crew" ? "Karyawan" : "Customer" }}</h3>
+                  <article
+                    class="kasir-printer-preview-paper"
+                    :style="{ width: `${printerPreviewWidth}px` }"
+                  >
+                    <header v-if="printerPreviewType === 'customer'" class="kasir-printer-preview-header">
+                      <img class="kasir-printer-preview-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
+                      <strong>KoPinisi Coffee &amp; Eatery</strong>
+                      <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
+                      <span>+62 815-1842-000</span>
+                      <span>NOTA PEMBAYARAN</span>
+                      <b>Nomor Pesanan: #{{ printerPreviewOrder.displayOrderNumber }}</b>
+                    </header>
+                    <dl class="kasir-printer-preview-meta">
+                      <div v-if="printerPreviewType === 'crew'">
+                        <dt>Nomor Pesanan</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
+                      </div>
+                      <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
+                      <div><dt>Waktu</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
+                      <div><dt>Pelanggan</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
+                      <div><dt>Jenis pesanan</dt><dd>{{ printerPreviewOrder.orderType }}</dd></div>
+                    </dl>
+                    <div class="kasir-printer-preview-items">
+                      <article v-for="item in printerPreviewOrder.items" :key="item.name">
+                        <template v-if="printerPreviewType === 'customer'">
+                          <div class="kasir-printer-preview-line">
+                            <span>{{ item.name }} × {{ item.quantity }}</span>
+                            <strong>{{ formatRupiah(item.subtotal) }}</strong>
+                          </div>
+                          <small>{{ formatRupiah(item.price) }} / item</small>
+                          <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+                        </template>
+                        <template v-else>
+                          <div class="kasir-printer-preview-line kasir-printer-preview-crew-item">
+                            <span>{{ item.name }}</span>
+                            <strong>x {{ item.quantity }}</strong>
+                          </div>
+                          <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+                        </template>
+                      </article>
+                    </div>
+                    <p v-if="printerPreviewType === 'crew'" class="kasir-printer-preview-crew-footer">
+                      **INI BUKAN STRUK**
+                    </p>
+                    <template v-if="printerPreviewType === 'customer'">
+                      <div class="kasir-printer-preview-totals">
+                        <div><span>Subtotal</span><strong>{{ formatRupiah(printerPreviewOrder.subtotal) }}</strong></div>
+                        <div v-for="charge in printerPreviewOrder.charges" :key="charge.title">
+                          <span>{{ charge.title }}</span><strong>{{ formatRupiah(charge.amount) }}</strong>
+                        </div>
+                        <div class="kasir-printer-preview-total">
+                          <span>Total</span><strong>{{ formatRupiah(printerPreviewOrder.total) }}</strong>
+                        </div>
+                        <div><span>Metode</span><strong>{{ printerPreviewOrder.paymentMethodTitle }}</strong></div>
+                        <div><span>Uang diterima</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
+                        <div><span>Kembalian</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
+                      </div>
+                      <footer class="kasir-printer-preview-footer kasir-customer-qr-preview-footer">
+                        <span>Wifi Password: bugis510</span>
+                        <span>Instagram: kopinisijogja</span>
+                        <img :src="qrScanImage" alt="QR code Saran & Kritik KoPinisi" />
+                        <strong>Saran &amp; Kritik</strong>
+                        <p>Pendapat anda sangat berarti bagi kami ^_^</p>
+                        <b>**SUCCESS**</b>
+                      </footer>
+                    </template>
+                  </article>
                 </div>
               </div>
-            </section>
             <section class="kasir-printer-shift-section">
               <div class="kasir-shift-print-heading">
                 <div>
@@ -4382,6 +4530,65 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 />
               </div>
             </section>
+            </section>
+            <section class="kasir-printer-delay-section" aria-labelledby="kasir-printer-delay-title">
+              <div class="kasir-printer-section-heading">
+                <h3 id="kasir-printer-delay-title">Delay Cetak</h3>
+                <p>Atur jeda secara terpisah untuk setiap jenis struk.</p>
+              </div>
+              <div
+                v-for="delayType in PRINTER_COPY_DELAY_TYPES"
+                :key="delayType.key"
+                class="kasir-printer-delay-type"
+              >
+                <div class="kasir-shift-print-heading">
+                  <div>
+                    <h4>{{ delayType.label }}</h4>
+                    <p>Jeda hanya berlaku di antara salinan struk ini.</p>
+                  </div>
+                  <div class="kasir-shift-print-toggles">
+                    <button
+                      type="button"
+                      :class="{ active: printerConfigDraft.copyDelays[delayType.key].enabled }"
+                      :aria-pressed="printerConfigDraft.copyDelays[delayType.key].enabled"
+                      :disabled="printerConfigDraft.copyDelays[delayType.key].enabled"
+                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: true })"
+                    >
+                      Enable
+                    </button>
+                    <button
+                      type="button"
+                      :class="{ active: !printerConfigDraft.copyDelays[delayType.key].enabled }"
+                      :aria-pressed="!printerConfigDraft.copyDelays[delayType.key].enabled"
+                      :disabled="!printerConfigDraft.copyDelays[delayType.key].enabled"
+                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: false })"
+                    >
+                      Disable
+                    </button>
+                  </div>
+                </div>
+                <div
+                  v-if="printerConfigDraft.copyDelays[delayType.key].enabled"
+                  class="kasir-shift-preview-section"
+                >
+                  <div class="kasir-shift-print-fields">
+                    <label>Jeda antar cetakan (detik)
+                      <input
+                        :value="printerConfigDraft.copyDelays[delayType.key].seconds"
+                        type="number"
+                        min="1"
+                        :max="MAX_PRINTER_COPY_DELAY_SECONDS"
+                        step="1"
+                        @change="savePrinterCopyDelaySettings(delayType.key, { seconds: Number($event.target.value) })"
+                      />
+                    </label>
+                  </div>
+                  <p class="kasir-printer-delay-note">
+                    Jeda diterapkan hanya di antara salinan (maksimal {{ MAX_PRINTER_COPY_DELAY_SECONDS }} detik).
+                  </p>
+                </div>
+              </div>
+            </section>
             <div class="kasir-printer-settings-actions">
               <button type="button" @click="printerSettingsOpen = false">Batal</button>
               <button class="kasir-checkout" type="button" @click="savePrinterConfiguration">Simpan</button>
@@ -4445,6 +4652,93 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <p class="kasir-crew-print-footer">**INI BUKAN STRUK**</p>
       </article>
     </div>
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
+        <div
+          v-if="showPromotionDialog"
+          class="kasir-customization-overlay"
+          @click.self="showPromotionDialog = false"
+        >
+          <section
+            class="kasir-customization-dialog kasir-promo-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kasir-promo-dialog-title"
+          >
+            <header class="kasir-promo-dialog-heading">
+              <h2 id="kasir-promo-dialog-title">Diskon/Promo</h2>
+              <button
+                type="button"
+                aria-label="Tutup Diskon/Promo"
+                @click="showPromotionDialog = false"
+              >
+                ×
+              </button>
+            </header>
+            <section class="kasir-promo-entry" aria-label="Masukkan kode Diskon/Promo">
+              <label for="kasir-promo-code">Kode Diskon/Promo</label>
+              <form class="kasir-promo-code-form" @submit.prevent="applyPromotionCode">
+                <input
+                  id="kasir-promo-code"
+                  v-model="promotionCodeInput"
+                  type="text"
+                  autocomplete="off"
+                  :disabled="promotionsLoading || checkingOut || Boolean(appliedPromotion)"
+                />
+                <button type="submit" :disabled="promotionsLoading || checkingOut">
+                  Terapkan
+                </button>
+              </form>
+              <p v-if="promotionsLoading" class="kasir-promo-message">Memuat kode promo...</p>
+              <p v-if="promotionsError" class="kasir-promo-message error" role="alert">
+                {{ promotionsError }}
+                <button type="button" :disabled="promotionsLoading" @click="loadKasirPromotions">
+                  Coba lagi
+                </button>
+              </p>
+              <p v-if="promotionError" class="kasir-promo-message error" role="alert">
+                {{ promotionError }}
+              </p>
+              <div v-if="appliedPromotion" class="kasir-promo-applied">
+                <div class="kasir-promo-applied-heading">
+                  <strong>{{ appliedPromotion.title }} · {{ appliedPromotion.code }}</strong>
+                  <button type="button" :disabled="checkingOut" @click="clearAppliedPromotion">
+                    Hapus
+                  </button>
+                </div>
+                <p v-if="promotionCalculation.valid" class="kasir-promo-message">
+                  Promo diterapkan · potongan {{ formatRupiah(promotionDiscountAmount) }}
+                </p>
+                <p v-else class="kasir-promo-message error" role="status">
+                  {{ promotionCalculation.reason }}
+                </p>
+                <div
+                  v-if="appliedPromotion.promotion_type !== 'discount_percentage'"
+                  class="kasir-promo-gifts"
+                >
+                  <p v-if="!eligiblePromoGiftItems.length">
+                    Tambahkan produk hadiah yang memenuhi syarat ke keranjang.
+                  </p>
+                  <label v-for="item in eligiblePromoGiftItems" :key="item.cartItemId">
+                    {{ item.name }} · jumlah gratis
+                    <input
+                      :value="Number(item.promoFreeQuantity) || 0"
+                      type="number"
+                      min="0"
+                      :max="item.quantity"
+                      step="1"
+                      :disabled="checkingOut"
+                      @change="setPromoFreeQuantity(item, $event.target.value)"
+                    />
+                  </label>
+                </div>
+              </div>
+            </section>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
 
     <Teleport to="body">
       <Transition name="kasir-popup">
@@ -4775,16 +5069,39 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-cart-item-customize strong { font-size: 13px; }
 .kasir-cart-item-customize small { color: var(--kasir-primary-dark); }
 .kasir-cart-item-customize span { color: var(--kasir-muted); font-size: 11px; }
-.kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 78px; gap: 8px; margin-bottom: 10px; }
+.kasir-cart-item-customize .kasir-promo-gift-label { color: #17684f; font-weight: 800; }
+.kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 64px 104px; gap: 8px; margin-bottom: 10px; }
 .kasir-reservation-context { display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #c5e1d6; border-radius: 10px; background: #eff8f3; color: #275b48; font-size: 12px; }
 .kasir-reservation-context span { color: #4a6b60; line-height: 1.4; }
 .kasir-customer-trigger { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .kasir-customer-trigger:hover { background: #d7eee6; }
 .kasir-orders-trigger { min-height: 40px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-weight: 750; }
+.kasir-promo-trigger { min-height: 40px; padding: 6px 8px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 750; }
+.kasir-promo-trigger.active { background: var(--kasir-soft); }
+.kasir-promo-trigger:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-cart-order-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
 .kasir-cart-order-tools button { min-height: 34px; padding: 6px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 11px; font-weight: 700; }
 .kasir-cart-order-tools button.cancel, .kasir-open-order-actions button.cancel { color: #a33; background: #fff5f4; }
 .kasir-cart-order-tools button:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-promo-entry { display: grid; gap: 7px; margin: 0 0 12px; padding: 11px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; }
+.kasir-promo-entry > label { color: var(--kasir-ink); font-size: 12px; font-weight: 800; }
+.kasir-promo-code-form { display: flex; gap: 6px; }
+.kasir-promo-code-form input { min-width: 0; flex: 1; padding: 8px; border: 1px solid var(--kasir-border); border-radius: 7px; font: inherit; text-transform: uppercase; }
+.kasir-promo-code-form button, .kasir-promo-applied-heading button { padding: 7px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #f3f8f6; color: var(--kasir-primary-dark); cursor: pointer; font-size: 11px; font-weight: 800; }
+.kasir-promo-code-form button:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-promo-message, .kasir-promo-gifts p { margin: 0; color: var(--kasir-primary-dark); font-size: 11px; line-height: 1.4; }
+.kasir-promo-message.error { color: #9f3430; }
+.kasir-promo-message button { margin-left: 4px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 800; text-decoration: underline; }
+.kasir-promo-applied { display: grid; gap: 6px; padding-top: 7px; border-top: 1px solid var(--kasir-border); }
+.kasir-promo-applied-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; color: var(--kasir-ink); font-size: 11px; }
+.kasir-promo-applied-heading button { flex: 0 0 auto; padding: 4px 7px; color: #9f3430; }
+.kasir-promo-gifts { display: grid; gap: 6px; }
+.kasir-promo-gifts label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--kasir-ink); font-size: 11px; }
+.kasir-promo-gifts input { width: 70px; padding: 5px; border: 1px solid var(--kasir-border); border-radius: 6px; background: #fff; font: inherit; }
+.kasir-promo-dialog { width: min(100%, 420px); max-height: min(90vh, 680px); overflow-y: auto; }
+.kasir-promo-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.kasir-promo-dialog-heading h2 { margin: 0; }
+.kasir-promo-dialog-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 20px; }
 .kasir-quantity { display: flex; align-items: center; gap: 8px; }
 .kasir-quantity button { width: 27px; height: 27px; border: 0; border-radius: 6px; background: var(--kasir-soft); color: var(--kasir-primary-dark); }
 .kasir-quantity button.remove { margin-left: auto; background: #f1dede; color: #a33; }
@@ -4792,6 +5109,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-summary-row { display: flex; justify-content: space-between; margin-bottom: 12px; color: #75675e; font-size: 13px; }
 .kasir-summary-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .kasir-summary-row > span:last-child { flex: 0 0 auto; white-space: nowrap; }
+.kasir-summary-row.kasir-promo-summary { color: #17684f; font-weight: 800; }
 .kasir-summary-row.total { margin: 0 0 15px; padding-top: 13px; border-top: 1px solid var(--kasir-border); color: var(--kasir-ink); font-size: 15px; }
 .kasir-summary .kasir-checkout { width: 100%; }
 .kasir-charge-error, .kasir-charge-loading { margin: 0 0 10px; font-size: 11px; }
@@ -4913,7 +5231,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-printer-settings-preview { min-width: 0; }
 .kasir-printer-settings-preview h3 { margin: 0 0 10px; font-size: 14px; }
 .kasir-printer-settings-preview .kasir-printer-preview-paper { max-width: 100%; margin: 0 auto; }
-.kasir-printer-delay-section { display: grid; width: 100%; gap: 10px; grid-column: 1 / -1; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
+.kasir-printer-output-section, .kasir-printer-delay-section { display: grid; width: 100%; gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 12px; background: #f7faf8; }
+.kasir-printer-section-heading { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--kasir-border); }
+.kasir-printer-section-heading h3, .kasir-printer-section-heading p { margin: 0; }
+.kasir-printer-section-heading h3 { font-size: 15px; }
+.kasir-printer-section-heading p { color: var(--kasir-muted); font-size: 12px; }
 .kasir-printer-delay-note { margin: 0; color: var(--kasir-muted); font-size: 12px; }
 .kasir-printer-shift-section { display: grid; width: 100%; gap: 10px; grid-column: 1 / -1; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
 .kasir-printer-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -4954,7 +5276,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-shift-print-content { display: grid; max-height: min(72vh, 760px); gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 8px 0; }
 .kasir-shift-print-fields label { width: min(100%, 220px); }
 .kasir-shift-print-fields select, .kasir-shift-print-fields input { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
-.kasir-printer-delay-type { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--kasir-border); }
+.kasir-printer-delay-type { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; }
 .kasir-shift-preview-section { display: grid; width: 100%; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--kasir-border); }
 .kasir-shift-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .kasir-shift-preview-heading h4, .kasir-shift-preview-heading p { margin: 0; }

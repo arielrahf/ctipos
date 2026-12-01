@@ -65,6 +65,7 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
       quantitySold: 2,
       quantityRefunded: 1,
       grossSales: 33000,
+      discount: 0,
       refundAmount: 16500,
       netSales: 16500
     },
@@ -74,6 +75,7 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
       quantitySold: 1,
       quantityRefunded: 0,
       grossSales: 11000,
+      discount: 0,
       refundAmount: 0,
       netSales: 11000
     }
@@ -95,6 +97,7 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
     quantitySold: 3,
     quantityRefunded: 1,
     grossSales: 44000,
+    discount: 0,
     refundAmount: 16500,
     netSales: 27500
   });
@@ -178,6 +181,7 @@ test("bookkeeping net sales excludes tax and Tax Service after refunds", () => {
     quantitySold: 3,
     quantityRefunded: 2,
     grossSales: 63425,
+    discount: 0,
     refundAmount: 23000,
     netSales: 35000
   });
@@ -301,4 +305,65 @@ test("bookkeeping builds export detail rows with allocated charges and older-ord
     ["2026-11-12", "Roti", 0, 11000, -10000, -322.58, -677.42, -11000],
     ["2026-11-12", "Menu lama", 0, 5000, 0, 0, 0, -5000]
   ]);
+});
+
+test("bookkeeping keeps promotion discounts in sales rows and refunds net item value", () => {
+  const report = buildBookkeepingReport([{
+    id: 21,
+    created_at: "2026-11-11T03:00:00.000Z",
+    customer_name: "Pelanggan",
+    order_type: "Dine In",
+    payment_method_title: "QRIS",
+    subtotal: 10000,
+    discount_amount: 1000,
+    tax: 900,
+    additional_fee: 0,
+    total: 9900,
+    order_charges: [{ charge_type: "tax", charge_title: "PPN", amount: 900 }],
+    order_items: [{
+      id: 210,
+      product_id: 7,
+      product_name: "Kopi",
+      quantity: 2,
+      price: 5000,
+      subtotal: 9000,
+      discount_amount: 1000
+    }]
+  }], [{
+    created_at: "2026-11-11T04:00:00.000Z",
+    quantity: 1,
+    amount: 4950,
+    order_item: {
+      id: 210,
+      product_id: 7,
+      product_name: "Kopi",
+      quantity: 2,
+      price: 5000,
+      subtotal: 9000,
+      order: {
+        id: 21,
+        customer_name: "Pelanggan",
+        order_type: "Dine In",
+        payment_method_title: "QRIS",
+        subtotal: 10000,
+        discount_amount: 1000,
+        tax: 900,
+        additional_fee: 0,
+        order_charges: [{ charge_type: "tax", charge_title: "PPN", amount: 900 }]
+      }
+    }
+  }], "2026-11-11", "2026-11-11");
+
+  assert.deepEqual(report.transactionRows.map(row => [
+    row.grossSales,
+    row.discount,
+    row.netSales,
+    row.tax,
+    row.totalAmount
+  ]), [
+    [10000, 1000, 9000, 900, 9900],
+    [0, 0, -4500, -450, -4950]
+  ]);
+  assert.equal(report.days[0].discount, 1000);
+  assert.equal(report.totals.discount, 1000);
 });

@@ -184,14 +184,14 @@ function refundedAmount(item) {
 
 function refundItemBaseAmount(item, refund, refundAmount) {
   const quantity = Number(refund.quantity) || 0;
-  const price = Number(item.price);
-  if (item.price !== null && item.price !== undefined && item.price !== "" && Number.isFinite(price)) {
-    return Math.max(0, price) * quantity;
-  }
   const itemQuantity = Number(item.quantity) || 0;
   const subtotal = Number(item.subtotal);
   if (item.subtotal !== null && item.subtotal !== undefined && Number.isFinite(subtotal) && itemQuantity > 0) {
     return Math.max(0, subtotal) * quantity / itemQuantity;
+  }
+  const price = Number(item.price);
+  if (item.price !== null && item.price !== undefined && item.price !== "" && Number.isFinite(price)) {
+    return Math.max(0, price) * quantity;
   }
   return Math.max(0, Number(refundAmount) || 0);
 }
@@ -299,6 +299,9 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
     field(order, "orderId", "id") ?? "—";
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
   const { depositApplied, amountDue } = receiptDepositSummary(order);
+  const discountAmount = Math.max(0, Number(field(order, "discountAmount", "discount_amount")) || 0);
+  const promoCode = field(order, "promoCode", "promo_code") ||
+    order?.order_promotions?.[0]?.code || "";
   const lines = [
     centerText("KoPinisi Coffee & Eatery", columns),
     ...wrapText(CUSTOMER_RECEIPT_ADDRESS, columns).map(line => centerText(line, columns)),
@@ -318,6 +321,8 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
   for (const item of items) {
     addWrapped(lines, `${Number(item.quantity) || 0} x ${itemName(item)}`, columns);
     addWrapped(lines, `  ${formatCurrency(itemSubtotal(item))}`, columns);
+    const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
+    if (freeQuantity > 0) addWrapped(lines, `  ${freeQuantity} item gratis`, columns);
     if (item.notes) addWrapped(lines, `  Catatan: ${item.notes}`, columns);
     const refunded = refundedQuantity(item);
     if (refunded) addWrapped(lines, `  Refund ${refunded} item`, columns);
@@ -325,6 +330,13 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
 
   lines.push("-".repeat(columns));
   addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0), columns);
+  if (discountAmount > 0) {
+    addWrapped(
+      lines,
+      `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}: -${formatCurrency(discountAmount)}`,
+      columns
+    );
+  }
   if (charges.length) {
     for (const charge of charges) {
       addAmount(lines, chargeLabel(charge), charge.amount, columns);
@@ -511,6 +523,8 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
     builder.pair(quantityAndName, formatPreviewCurrency(itemSubtotal(item)));
     const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
     builder.line(`${formatPreviewCurrency(unitPrice)} / item`, { font: 1 });
+    const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
+    if (freeQuantity > 0) builder.line(`${freeQuantity} item gratis`, { font: 1 });
   } else {
     builder.lines(wrapThermalText(quantityAndName, columns), { bold: true });
   }
@@ -579,6 +593,9 @@ export function formatCustomerReceiptEscPos(
     field(order, "orderId", "id") ?? "—";
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
   const { depositApplied, amountDue } = receiptDepositSummary(order);
+  const discountAmount = Math.max(0, Number(field(order, "discountAmount", "discount_amount")) || 0);
+  const promoCode = field(order, "promoCode", "promo_code") ||
+    order?.order_promotions?.[0]?.code || "";
   const builder = new EscPosReceiptBuilder(columns);
 
   builder.raster(logoRaster);
@@ -603,6 +620,12 @@ export function formatCustomerReceiptEscPos(
   builder.pair("Subtotal", formatPreviewCurrency(
     order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0)
   ));
+  if (discountAmount > 0) {
+    builder.pair(
+      `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}`,
+      `-${formatPreviewCurrency(discountAmount)}`
+    );
+  }
   if (charges.length) {
     for (const charge of charges) {
       builder.pair(chargeLabel(charge), formatPreviewCurrency(charge.amount));
@@ -788,6 +811,7 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
     (total, item) => total + (Number(item.quantity) || 0),
     0
   )));
+  builder.pair("Diskon/Promo", formatPreviewCurrency(report.discountTotal));
   builder.pair("Item Refund", String(itemSales.reduce(
     (total, item) => total + (Number(item.refundedQuantity) || 0),
     0
@@ -830,6 +854,30 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
   } else {
     builder.line("Tidak ada item terjual.");
   }
+
+  addSectionHeading("RINCIAN DISKON/PROMO");
+  const promotionTotals = Array.isArray(report.promotionTotals)
+    ? report.promotionTotals
+    : [];
+  if (promotionTotals.length) {
+    for (const promotion of promotionTotals) {
+      builder.lines(
+        wrapThermalText(getShiftPromotionDisplayLabel(promotion), columns),
+        { bold: true }
+      );
+      builder.pair("Diskon", formatPreviewCurrency(promotion.amount));
+      if (promotion.orderCount) {
+        builder.pair("Transaksi", String(promotion.orderCount));
+      }
+      builder.line();
+    }
+  } else {
+    builder.line("Tidak ada Diskon/Promo tercatat.");
+  }
+  builder.pair("Total Diskon/Promo", formatPreviewCurrency(report.discountTotal), {
+    labelBold: true,
+    valueBold: true
+  });
 
   addSectionHeading("RINCIAN PAJAK");
   if (chargeTotals.length) {
@@ -883,6 +931,15 @@ export function getShiftChargeDisplayPercentage(charge) {
   const percentage = Number(charge.percentage);
   if (!Number.isFinite(percentage)) return null;
   return normalizedText(charge.title) === "ppn" ? 10 : percentage;
+}
+
+export function getShiftPromotionDisplayLabel(promotion) {
+  const code = String(promotion?.code || "").trim();
+  const title = String(promotion?.title || "").trim();
+  if (code && title && normalizedText(code) !== normalizedText(title)) {
+    return `${code} - ${title}`;
+  }
+  return code || title || "Diskon/Promo";
 }
 
 function normalizedText(value) {

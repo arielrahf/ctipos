@@ -114,14 +114,14 @@ async function loadReport() {
     const [orders, refunds] = await Promise.all([
       fetchAllPages(() => supabase
         .from("orders")
-        .select("id, created_at, customer_name, order_type, total, subtotal, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)))")
+        .select("id, created_at, customer_name, order_type, total, subtotal, discount_amount, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)))")
         .gte("created_at", range.start)
         .lt("created_at", range.end)
         .order("created_at", { ascending: true })
         .order("id", { ascending: true })),
       fetchAllPages(() => supabase
         .from("order_item_refunds")
-        .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
+        .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
         .gte("created_at", range.start)
         .lt("created_at", range.end)
         .order("created_at", { ascending: true }))
@@ -211,6 +211,10 @@ onMounted(loadReport);
       <article class="card bookkeeping-stat">
         <small>Penjualan kotor</small>
         <strong>{{ formatCurrency(report.totals.grossSales) }}</strong>
+      </article>
+      <article class="card bookkeeping-stat">
+        <small>Diskon/Promo</small>
+        <strong>{{ formatCurrency(report.totals.discount) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
         <small>Nominal refund</small>
@@ -374,7 +378,7 @@ onMounted(loadReport);
           <thead>
             <tr>
               <th>Tanggal</th><th>Transaksi</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Penjualan Kotor</th><th>Refund</th><th>Penjualan Bersih</th>
+              <th>Penjualan Kotor</th><th>Diskon/Promo</th><th>Refund</th><th>Penjualan Bersih</th>
             </tr>
           </thead>
           <tbody>
@@ -384,6 +388,7 @@ onMounted(loadReport);
               <td>{{ formatCount(day.quantitySold) }}</td>
               <td>{{ formatCount(day.quantityRefunded) }}</td>
               <td>{{ formatCurrency(day.grossSales) }}</td>
+              <td>{{ formatCurrency(day.discount) }}</td>
               <td>{{ formatCurrency(day.refundAmount) }}</td>
               <td>{{ formatCurrency(day.netSales) }}</td>
             </tr>
@@ -395,6 +400,7 @@ onMounted(loadReport);
               <th>{{ formatCount(report.totals.quantitySold) }}</th>
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCurrency(report.totals.grossSales) }}</th>
+              <th>{{ formatCurrency(report.totals.discount) }}</th>
               <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
               <th>{{ formatCurrency(report.totals.netSales) }}</th>
             </tr>

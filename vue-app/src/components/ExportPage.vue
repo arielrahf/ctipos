@@ -37,7 +37,7 @@ const area = computed(() => {
 });
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
 const canExport = computed(() =>
-  (props.role === "admin" || props.isTester) && !exporting.value
+  (["admin", "superadmin"].includes(props.role) || props.isTester) && !exporting.value
 );
 
 function changeArea(value) {
@@ -544,7 +544,7 @@ async function downloadWorkbook(workbook, filename, chartInfos) {
 async function exportExcel() {
   errorMessage.value = "";
   statusMessage.value = "";
-  if (props.role !== "admin" && !props.isTester) {
+  if (!["admin", "superadmin"].includes(props.role) && !props.isTester) {
     errorMessage.value = "Export Excel hanya tersedia untuk admin atau akun Testing.";
     return;
   }
