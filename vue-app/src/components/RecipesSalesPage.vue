@@ -53,6 +53,7 @@ const MAX_KASIR_PRICE = 9999999999.99;
 const MAX_KASIR_MENU_STOCK = 2147483647;
 const MAX_KASIR_MENU_IMAGE_SIZE = 5 * 1024 * 1024;
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
+const RECIPE_EDITOR_DRAFT_SAVE_DELAY_MS = 300;
 const RECIPE_AREA_LABELS = {
   waiter: "Waiter",
   barista: "Barista",
@@ -120,6 +121,7 @@ const recipeDraft = ref({
 });
 const recipeEditError = ref("");
 watchForToast(recipeEditError);
+let recipeEditorDraftSaveTimer = null;
 const pendingImport = ref(null);
 const loading = ref(false);
 const applying = ref(false);
@@ -740,7 +742,20 @@ function restoreRecipeEditorDraft() {
 
 watch(
   [editingRecipeId, isCreatingRecipe, recipeDraft, isAddingSubcategory, subcategoryDraft],
-  persistRecipeEditorDraft,
+  () => {
+    if (recipeEditorDraftSaveTimer) {
+      clearTimeout(recipeEditorDraftSaveTimer);
+      recipeEditorDraftSaveTimer = null;
+    }
+    if (!isRecipeEditorOpen()) {
+      persistRecipeEditorDraft();
+      return;
+    }
+    recipeEditorDraftSaveTimer = setTimeout(() => {
+      recipeEditorDraftSaveTimer = null;
+      persistRecipeEditorDraft();
+    }, RECIPE_EDITOR_DRAFT_SAVE_DELAY_MS);
+  },
   { deep: true }
 );
 
@@ -1141,6 +1156,10 @@ function changeRecipeIngredientArea(ingredient) {
 
 function closeRecipeEditor(force = false) {
   if (applying.value && !force) return;
+  if (recipeEditorDraftSaveTimer) {
+    clearTimeout(recipeEditorDraftSaveTimer);
+    recipeEditorDraftSaveTimer = null;
+  }
   if (props.user?.id) localStorage.removeItem(recipeEditorDraftKey());
   editingRecipeId.value = "";
   isCreatingRecipe.value = false;
@@ -2168,6 +2187,7 @@ function onSharedDataUpdated(event) {
 }
 
 onBeforeUnmount(() => {
+  if (recipeEditorDraftSaveTimer) clearTimeout(recipeEditorDraftSaveTimer);
   persistRecipeEditorDraft();
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
 });
@@ -2292,7 +2312,10 @@ onBeforeUnmount(() => {
         <div v-if="isTester()" class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>porsi</span></div>
       </div>
 
-      <div class="card table-card">
+      <div
+        v-if="!editingRecipe && !isCreatingRecipe && !modifierEditorRecipe"
+        class="card table-card"
+      >
         <div class="table-scroll">
           <table>
             <thead>
