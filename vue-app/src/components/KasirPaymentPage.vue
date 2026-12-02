@@ -6,7 +6,8 @@ import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatReceiptCustomerName,
   formatReceiptDate,
-  formatReceiptTime
+  formatReceiptTime,
+  formatOrderItemNote
 } from "../domain/thermalReceipt.js";
 
 const props = defineProps({
@@ -90,7 +91,9 @@ function formatRupiah(value) {
             <small v-if="item.promoFreeQuantity" class="kasir-payment-item-promo">
               {{ item.promoFreeQuantity }} item gratis
             </small>
-            <small v-if="item.notes" class="kasir-payment-item-notes">Catatan: {{ item.notes }}</small>
+            <small v-if="formatOrderItemNote(item.notes)" class="kasir-payment-item-notes">
+              {{ formatOrderItemNote(item.notes) }}
+            </small>
           </article>
         </div>
 

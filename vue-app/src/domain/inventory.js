@@ -1,5 +1,3 @@
-import { getShiftMinuteRange } from "../../../supabase/functions/_shared/shiftSchedule.js";
-
 export const INVENTORY_SHIFTS = ["Opening", "Closing", "Middle"];
 
 const SHIFTS_BY_CODE = {
@@ -8,22 +6,6 @@ const SHIFTS_BY_CODE = {
   MD: ["Middle"],
   OFF: []
 };
-
-function scheduledShiftWindow(code, role) {
-  const range = getShiftMinuteRange(code, role);
-  if (!range) return null;
-  const end = range.endMinute === 24 * 60 ? 24 * 60 - 1 : range.endMinute;
-  return {
-    start: range.startMinute,
-    end,
-    label: `${formatShiftMinute(range.startMinute)}–${formatShiftMinute(range.endMinute)}`
-  };
-}
-
-function formatShiftMinute(minute) {
-  if (minute === 24 * 60) return "00.00";
-  return `${String(Math.floor(minute / 60)).padStart(2, "0")}.${String(minute % 60).padStart(2, "0")}`;
-}
 
 export function todayJakarta(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en", {
@@ -120,18 +102,11 @@ export function getInventoryShiftAccess({
   if (code === "MS") {
     return { shifts: [], message: "Aturan inventory untuk Morning Split (MS) belum ditentukan." };
   }
-  const window = scheduledShiftWindow(code, role);
-  if (!window) return { shifts: [], message: "Kode shift belum memiliki aturan inventory." };
-  const withinShift = minute >= window.start && minute <= window.end;
-
   if (role === "kitchen") {
-    const shifts = withinShift || closingGrace ? ["Opening", "Closing"] : [];
-    return {
-      shifts,
-      message: shifts.length
-        ? ""
-        : `Kitchen dapat mengisi Opening atau Closing selama shift ${window.label} WIB.`
-    };
+    if (!["M", "MD", "E"].includes(code)) {
+      return { shifts: [], message: "Kode shift belum memiliki aturan inventory." };
+    }
+    return { shifts: ["Opening", "Closing"], message: "" };
   }
 
   const eligible = [...(SHIFTS_BY_CODE[code] || [])];
@@ -139,14 +114,12 @@ export function getInventoryShiftAccess({
     const middleIndex = eligible.indexOf("Middle");
     if (middleIndex >= 0) eligible.splice(middleIndex, 1);
   }
-  const shifts = withinShift || closingGrace ? eligible : [];
+  const shifts = eligible;
   return {
     shifts,
     message: shifts.length
       ? ""
-      : eligible.length
-        ? `Waktu pengisian shift ini ${window.label} WIB.`
-        : closingSubmitted
+      : closingSubmitted
           ? "Middle tidak dapat diubah setelah Closing disubmit."
           : "Kode shift belum memiliki aturan inventory."
   };
@@ -373,6 +346,35 @@ function hasInventoryMovement(item) {
   return ["in", "out", "unpredicted_out", "kasir_recipe_out"].some(key =>
     inventoryNumber(item?.[key]) !== 0
   );
+}
+
+export function mergeInventoryDraftItems(draftItems, movementItems) {
+  const movementByName = new Map(
+    (Array.isArray(movementItems) ? movementItems : [])
+      .filter(item => item?.name)
+      .map(item => [item.name, item])
+  );
+  return (Array.isArray(draftItems) ? draftItems : []).map(draftItem => {
+    const movementItem = movementByName.get(draftItem.name);
+    if (!movementItem) return { ...draftItem };
+
+    const merged = { ...movementItem, ...draftItem };
+    if (movementItem.recipe_out_unit || draftItem.recipe_out_unit) {
+      merged.out = movementItem.out ?? draftItem.out;
+      if (movementItem.recipe_out_unit) {
+        merged.recipe_out_unit = movementItem.recipe_out_unit;
+        if (movementItem.kasir_recipe_out !== undefined) {
+          merged.kasir_recipe_out = movementItem.kasir_recipe_out;
+        } else {
+          delete merged.kasir_recipe_out;
+        }
+      } else {
+        delete merged.recipe_out_unit;
+        delete merged.kasir_recipe_out;
+      }
+    }
+    return merged;
+  });
 }
 
 function emptyInventoryHistoryDay(area, date) {

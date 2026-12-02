@@ -5,6 +5,7 @@ import {
   CUSTOMER_RECEIPT_ADDRESS,
   getRefundReceiptItems,
   getRefundReceiptReason,
+  formatOrderItemNote,
   formatReceiptDate,
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
@@ -339,7 +340,9 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                   </div>
                   <strong>{{ formatRupiah(item.subtotal) }}</strong>
                 </div>
-                <p v-if="item.notes" class="receipt-item-notes">Catatan: {{ item.notes }}</p>
+                <p v-if="formatOrderItemNote(item.notes)" class="receipt-item-notes">
+                  {{ formatOrderItemNote(item.notes) }}
+                </p>
                 <div
                   v-if="canRefund && Math.max(0, item.quantity - refundedQuantity(item))"
                   class="receipt-refund-controls"

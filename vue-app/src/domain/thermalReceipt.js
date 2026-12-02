@@ -10,6 +10,15 @@ export function getThermalPaperFormat(paperWidthMm = 58) {
   return PAPER_FORMATS[Number(paperWidthMm)] || PAPER_FORMATS[58];
 }
 
+export function normalizeOrderItemNote(note) {
+  return String(note ?? "").trim().replace(/^(?:catatan:\s*)+/i, "").trim();
+}
+
+export function formatOrderItemNote(note) {
+  const text = normalizeOrderItemNote(note);
+  return text ? `Catatan: ${text}` : "";
+}
+
 function wrapText(value, width = PAPER_COLUMNS) {
   const words = String(value ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   if (!words.length) return [""];
@@ -282,9 +291,7 @@ function pairLines(label, value, width = PAPER_COLUMNS) {
 }
 
 function crewNote(note) {
-  const text = String(note ?? "").trim();
-  if (!text) return "";
-  return /^catatan:\s*/i.test(text) ? text : `Catatan: ${text}`;
+  return formatOrderItemNote(note);
 }
 
 export function formatCustomerReceipt(order, paperWidthMm = 58) {
@@ -323,7 +330,8 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
     addWrapped(lines, `  ${formatCurrency(itemSubtotal(item))}`, columns);
     const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
     if (freeQuantity > 0) addWrapped(lines, `  ${freeQuantity} item gratis`, columns);
-    if (item.notes) addWrapped(lines, `  Catatan: ${item.notes}`, columns);
+    const note = formatOrderItemNote(item.notes);
+    if (note) addWrapped(lines, `  ${note}`, columns);
     const refunded = refundedQuantity(item);
     if (refunded) addWrapped(lines, `  Refund ${refunded} item`, columns);
   }
@@ -528,7 +536,8 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
   } else {
     builder.lines(wrapThermalText(quantityAndName, columns), { bold: true });
   }
-  if (item.notes) builder.lines(wrapThermalText(`Catatan: ${item.notes}`, columns), { font: withPrice ? 1 : 0 });
+  const note = formatOrderItemNote(item.notes);
+  if (note) builder.lines(wrapThermalText(note, columns), { font: withPrice ? 1 : 0 });
   if (withPrice) {
     const refunded = refundedQuantity(item);
     if (refunded) builder.lines(wrapThermalText(`Refund ${refunded} item`, columns), { font: 1 });

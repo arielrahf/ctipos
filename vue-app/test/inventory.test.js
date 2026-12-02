@@ -11,6 +11,7 @@ import {
   getInventoryShiftAccess,
   inventoryExportColumnDescriptors,
   inventoryColumns,
+  mergeInventoryDraftItems,
   normalizeInventoryColumnLayout,
   isSundayDate,
   orderInventoryColumns,
@@ -35,21 +36,12 @@ import {
   resolveRecipeInventoryItem
 } from "../src/domain/recipes.js";
 
-test("staff access follows role, shift schedule, time, and Sunday rules", () => {
+test("staff access follows role, shift schedule, and Sunday rules without clock limits", () => {
   assert.deepEqual(
     getInventoryShiftAccess({
       role: "waiter",
       date: "2026-11-18",
-      minute: 9 * 60 + 29,
-      scheduledShift: "M"
-    }).shifts,
-    []
-  );
-  assert.deepEqual(
-    getInventoryShiftAccess({
-      role: "waiter",
-      date: "2026-11-18",
-      minute: 9 * 60 + 30,
+      minute: 0,
       scheduledShift: "M"
     }).shifts,
     ["Opening"]
@@ -58,10 +50,10 @@ test("staff access follows role, shift schedule, time, and Sunday rules", () => 
     getInventoryShiftAccess({
       role: "waiter",
       date: "2026-11-18",
-      minute: 18 * 60,
+      minute: 23 * 60 + 59,
       scheduledShift: "M"
     }).shifts,
-    []
+    ["Opening"]
   );
   assert.equal(isSundayDate("2026-11-22"), true);
   assert.deepEqual(
@@ -75,7 +67,7 @@ test("staff access follows role, shift schedule, time, and Sunday rules", () => 
   );
 });
 
-test("staff inventory windows match scheduled M, MD, and E hours", () => {
+test("staff inventory shift determines eligible entry regardless of time of day", () => {
   const access = (role, shift, minute) => getInventoryShiftAccess({
     role,
     date: "2026-11-18",
@@ -83,17 +75,14 @@ test("staff inventory windows match scheduled M, MD, and E hours", () => {
     scheduledShift: shift
   }).shifts;
 
-  assert.deepEqual(access("waiter", "MD", 14 * 60 - 1), []);
-  assert.deepEqual(access("waiter", "MD", 14 * 60), ["Middle"]);
-  assert.deepEqual(access("barista", "MD", 22 * 60), ["Middle"]);
-  assert.deepEqual(access("barista", "MD", 22 * 60 + 1), []);
-  assert.deepEqual(access("waiter", "E", 16 * 60 - 1), []);
-  assert.deepEqual(access("waiter", "E", 16 * 60), ["Closing"]);
+  assert.deepEqual(access("waiter", "MD", 0), ["Middle"]);
+  assert.deepEqual(access("barista", "MD", 23 * 60 + 59), ["Middle"]);
+  assert.deepEqual(access("waiter", "E", 0), ["Closing"]);
   assert.deepEqual(access("waiter", "E", 23 * 60 + 59), ["Closing"]);
   assert.deepEqual(access("waiter", "OFF", 17 * 60), []);
 });
 
-test("Kitchen Opening and Closing access follows its scheduled shift hours", () => {
+test("Kitchen Opening and Closing access follows its scheduled shift regardless of time", () => {
   const access = (shift, minute) => getInventoryShiftAccess({
     role: "kitchen",
     date: "2026-11-18",
@@ -101,11 +90,9 @@ test("Kitchen Opening and Closing access follows its scheduled shift hours", () 
     scheduledShift: shift
   }).shifts;
 
-  assert.deepEqual(access("M", 9 * 60 + 29), []);
-  assert.deepEqual(access("M", 9 * 60 + 30), ["Opening", "Closing"]);
+  assert.deepEqual(access("M", 0), ["Opening", "Closing"]);
   assert.deepEqual(access("MD", 13 * 60), ["Opening", "Closing"]);
-  assert.deepEqual(access("MD", 21 * 60 + 1), []);
-  assert.deepEqual(access("E", 16 * 60), ["Opening", "Closing"]);
+  assert.deepEqual(access("E", 23 * 60 + 59), ["Opening", "Closing"]);
   assert.deepEqual(access("MS", 20 * 60), []);
 });
 
@@ -355,6 +342,24 @@ test("unpredicted Out survives daily movement history and counts toward usage", 
   assert.equal(day.nextOpeningItems[0].ending, 5);
   assert.deepEqual(summarizeInventoryMovements([day], "waiter"), [
     { name: "Sugar", in: 0, out: 5, spoiled: 0 }
+  ]);
+});
+
+test("local unsent inventory draft survives movement reload while automatic recipe Out stays current", () => {
+  const restored = mergeInventoryDraftItems(
+    [
+      { name: "Sugar", in: 1, out: 0, unpredicted_out: 2, note: "Draft" },
+      { name: "Milk", in: 0, out: 3, recipe_out_unit: "ml", kasir_recipe_out: 2 }
+    ],
+    [
+      { name: "Sugar", in: 0, out: 0, unpredicted_out: 0, note: "" },
+      { name: "Milk", in: 0, out: 5, recipe_out_unit: "ml", kasir_recipe_out: 4 }
+    ]
+  );
+
+  assert.deepEqual(restored, [
+    { name: "Sugar", in: 1, out: 0, unpredicted_out: 2, note: "Draft" },
+    { name: "Milk", in: 0, out: 5, recipe_out_unit: "ml", kasir_recipe_out: 4 }
   ]);
 });
 

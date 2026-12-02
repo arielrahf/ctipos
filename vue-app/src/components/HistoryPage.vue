@@ -107,7 +107,7 @@ const weeks = computed(() => {
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([monday, days]) => ({
       monday,
-      days: days.sort((a, b) => a.date.localeCompare(b.date))
+      days: days.sort((a, b) => b.date.localeCompare(a.date))
     }));
 });
 const currentWeek = computed(() => weeks.value[pageIndex.value] || null);

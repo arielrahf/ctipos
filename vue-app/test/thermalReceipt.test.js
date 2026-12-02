@@ -5,6 +5,8 @@ import {
   formatCrewTicketEscPos,
   formatCustomerReceipt,
   formatCustomerReceiptEscPos,
+  formatOrderItemNote,
+  normalizeOrderItemNote,
   formatReceiptChargePercentage,
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
@@ -53,6 +55,29 @@ test("receipt date and time use the requested Indonesian formats", () => {
 
   assert.equal(formatReceiptDate(timestamp), "22/11/26");
   assert.equal(formatReceiptTime(timestamp), "11.30.00");
+});
+
+test("order item note labels are normalized without duplicates on every receipt path", () => {
+  const note = "Catatan: Catatan: MIDELLO HOUSE BLEND";
+  const order = {
+    subtotal: 10000,
+    total: 10000,
+    items: [{ name: "Kopi", quantity: 1, price: 10000, subtotal: 10000, notes: note }]
+  };
+  const customerReceipt = formatCustomerReceipt(order);
+  const customerEscPos = printableText(formatCustomerReceiptEscPos(order));
+  const crewTicket = formatCrewTicket({ ...order, items: [{ ...order.items[0], notes: note }] });
+  const crewEscPos = printableText(formatCrewTicketEscPos({
+    ...order,
+    items: [{ ...order.items[0], notes: note }]
+  }));
+
+  assert.equal(normalizeOrderItemNote(note), "MIDELLO HOUSE BLEND");
+  assert.equal(formatOrderItemNote(note), "Catatan: MIDELLO HOUSE BLEND");
+  for (const output of [customerReceipt, customerEscPos, crewTicket, crewEscPos]) {
+    assert.match(output, /Catatan: MIDELLO HOUSE BLEND/);
+    assert.doesNotMatch(output, /Catatan:\s+Catatan:/);
+  }
 });
 
 test("customer thermal receipt includes payment totals and wraps long item names", () => {

@@ -63,6 +63,8 @@ import {
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
   formatReceiptCustomerName,
+  formatOrderItemNote,
+  normalizeOrderItemNote,
   getThermalPaperFormat,
   formatReceiptDate,
   formatReceiptTime,
@@ -617,7 +619,6 @@ const recipeModifierGroups = computed(() => {
       groups.set(key, {
         key,
         area: modifier.area,
-        ingredientName: modifier.ingredient_name || modifier.name,
         options: []
       });
     }
@@ -2393,21 +2394,15 @@ function addProductToCart(
 
 function cartItemNotes(item) {
   const recipeChoiceNotes = (item.recipeChoices || []).map(choice =>
-    `${choice.choiceName}: ${choice.optionName}`
+    choice.optionName
   );
-  const recipeModifierNotes = (item.recipeModifiers || []).map(modifier =>
-    modifier.area === "text"
-      ? modifier.name
-      : modifier.scaleMode === "yield_only"
-        ? `${modifier.name} (${modifier.ingredientName}: ${modifier.amount} ${modifier.unit}, dosis bahan tetap)`
-      : `${modifier.name} (${modifier.ingredientName})`
-  );
+  const recipeModifierNotes = (item.recipeModifiers || []).map(modifier => modifier.name);
   return [
     ...recipeChoiceNotes,
     ...recipeModifierNotes,
     ...item.customizationOptions,
-    item.customizationNote ? `Catatan: ${item.customizationNote}` : ""
-  ].filter(Boolean).join(" · ");
+    item.customizationNote
+  ].map(normalizeOrderItemNote).filter(Boolean).join(" · ");
 }
 
 function openCartItemCustomization(item) {
@@ -2430,6 +2425,13 @@ function openCartItemCustomization(item) {
     ])
   );
   recipeChoiceError.value = "";
+}
+
+function toggleRecipeModifierSelection(groupKey, modifierId, checked) {
+  const selectedModifierId = draftRecipeModifierSelections.value[groupKey];
+  draftRecipeModifierSelections.value[groupKey] = checked
+    ? modifierId
+    : selectedModifierId === modifierId ? "" : selectedModifierId;
 }
 
 function closeCartItemCustomization() {
@@ -3183,7 +3185,7 @@ async function printCrewOrder() {
     items: itemsToPrint.map(item => ({
       name: item.name,
       quantity: item.quantity,
-      notes: cartItemNotes(item).replace(/^Catatan:\s*/i, "")
+      notes: cartItemNotes(item)
     }))
   };
   if (nativeBluetoothPrinting) {
@@ -4344,14 +4346,14 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                             <strong>{{ formatRupiah(item.subtotal) }}</strong>
                           </div>
                           <small>{{ formatRupiah(item.price) }} / item</small>
-                          <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+                          <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
                         </template>
                         <template v-else>
                           <div class="kasir-printer-preview-line kasir-printer-preview-crew-item">
                             <span>{{ item.name }}</span>
                             <strong>x {{ item.quantity }}</strong>
                           </div>
-                          <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+                          <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
                         </template>
                       </article>
                     </div>
@@ -4647,7 +4649,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <strong>{{ item.name }}</strong>
             <strong>x {{ item.quantity }}</strong>
           </div>
-          <small v-if="item.notes">Catatan: {{ item.notes }}</small>
+          <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
         </div>
         <p class="kasir-crew-print-footer">**INI BUKAN STRUK**</p>
       </article>
@@ -4832,55 +4834,48 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           >
             <h2 id="kasir-customization-title">{{ isAddingCartItem ? "Pilih menu" : "Atur menu" }} {{ editingCartItem.name }}</h2>
             <p>Pilih opsi menu dan penyesuaian yang diperlukan.</p>
-            <label
+            <fieldset
               v-for="choice in editingCartProduct?.recipe_choices || []"
               :key="choice.id"
-              class="kasir-customization-note"
+              class="kasir-customization-choice-group"
             >
-              {{ choice.name }}
-              <select
-                v-model="draftRecipeChoiceSelections[choice.id]"
-                @change="recipeChoiceError = ''"
+              <legend>{{ choice.name }}</legend>
+              <label
+                v-for="option in choice.options"
+                :key="option.id"
+                class="kasir-customization-option"
+                :class="{ selected: draftRecipeChoiceSelections[choice.id] === option.id }"
               >
-                <option value="" disabled>Pilih {{ choice.name }}</option>
-                <option
-                  v-for="option in choice.options"
-                  :key="option.id"
+                <input
+                  v-model="draftRecipeChoiceSelections[choice.id]"
+                  type="radio"
+                  :name="`recipe-choice-${choice.id}`"
                   :value="option.id"
-                >
-                  {{ option.name }}
-                </option>
-              </select>
-            </label>
-            <label
+                  @change="recipeChoiceError = ''"
+                />
+                <span>{{ option.name }}</span>
+              </label>
+            </fieldset>
+            <div
               v-for="group in recipeModifierGroups"
               :key="group.key"
-              class="kasir-customization-note"
-              :class="{ 'kasir-text-option': group.area === 'text' }"
+              class="kasir-customization-modifier-group"
             >
-              <template v-if="group.area === 'text'">
+              <label
+                v-for="modifier in group.options"
+                :key="modifier.id"
+                class="kasir-customization-option"
+                :class="{ selected: draftRecipeModifierSelections[group.key] === modifier.id }"
+              >
                 <input
                   type="checkbox"
-                  :checked="draftRecipeModifierSelections[group.key] === group.options[0]?.id"
-                  :aria-label="group.ingredientName"
-                  @change="draftRecipeModifierSelections[group.key] = $event.target.checked ? group.options[0].id : ''"
+                  :checked="draftRecipeModifierSelections[group.key] === modifier.id"
+                  :aria-label="modifier.name"
+                  @change="toggleRecipeModifierSelection(group.key, modifier.id, $event.target.checked)"
                 />
-                {{ group.ingredientName }}
-              </template>
-              <template v-else>
-                {{ group.ingredientName }} · {{ group.area === "racikan" ? "Racikan" : group.area }}
-                <select v-model="draftRecipeModifierSelections[group.key]">
-                  <option value="">Normal</option>
-                  <option
-                    v-for="modifier in group.options"
-                    :key="modifier.id"
-                    :value="modifier.id"
-                  >
-                    {{ modifier.name }} · {{ modifier.amount }} {{ modifier.unit }}{{ modifier.scale_mode === "yield_only" ? " · dosis bahan tetap" : "" }}
-                  </option>
-                </select>
-              </template>
-            </label>
+                <span>{{ modifier.name }}</span>
+              </label>
+            </div>
             <p v-if="recipeChoiceError" class="kasir-choice-error" role="alert">
               {{ recipeChoiceError }}
             </p>
@@ -5314,12 +5309,18 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-customization-dialog h2, .kasir-customization-dialog p { margin: 0; }
 .kasir-customization-dialog h2 { font-size: 18px; }
 .kasir-customization-dialog p { color: var(--kasir-muted); font-size: 13px; }
-.kasir-customization-option { display: flex; min-height: 42px; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--kasir-border); border-radius: 9px; }
-.kasir-customization-option input { width: 18px; height: 18px; accent-color: var(--kasir-primary); }
+.kasir-customization-choice-group { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 0; border: 0; }
+.kasir-customization-choice-group legend { margin-bottom: 2px; padding: 0; font-size: 13px; font-weight: 700; }
+.kasir-customization-modifier-group { display: grid; gap: 8px; }
+.kasir-customization-option { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 14px; font-weight: 700; transition: background .15s ease, border-color .15s ease; }
+.kasir-customization-option.selected { border-color: var(--kasir-primary); background: #e8f4f0; color: var(--kasir-primary-dark); }
+.kasir-customization-option input { display: grid; width: 20px; height: 20px; flex: 0 0 20px; place-content: center; appearance: none; margin: 0; border: 2px solid #aebbb8; border-radius: 4px; background: #fff; cursor: pointer; }
+.kasir-customization-option input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); }
+.kasir-customization-option input:checked::after { content: "✓"; color: #fff; font-size: 14px; font-weight: 900; line-height: 1; }
+.kasir-customization-option input:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; }
+.kasir-customization-option span { flex: 1; }
 .kasir-customization-note { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
 .kasir-customization-note input, .kasir-customization-note select { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; font: inherit; font-weight: 400; }
-.kasir-text-option { display: flex; align-items: center; gap: 8px; }
-.kasir-text-option input[type="checkbox"] { width: 18px; min-height: 18px; padding: 0; }
 .kasir-customization-note textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; }
 .kasir-choice-error { color: #b42318 !important; }
 .kasir-customer-order-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

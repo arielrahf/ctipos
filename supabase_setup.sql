@@ -1223,8 +1223,6 @@ declare
   jakarta_now timestamp without time zone := now() at time zone 'Asia/Jakarta';
   jakarta_date date;
   minute_of_day integer;
-  shift_start_minute integer;
-  shift_end_minute integer;
   is_closing_grace boolean := false;
 begin
   if p_inventory_area not in ('waiter', 'kitchen', 'barista') then
@@ -1283,50 +1281,28 @@ begin
   end if;
 
   if actor_role = 'kitchen' then
+    if shift_code not in ('M', 'MD', 'E') then
+      raise exception 'Kode shift belum memiliki aturan inventory.';
+    end if;
     if p_inventory_shift = 'Middle' then
       raise exception 'Kitchen hanya dapat mengisi Opening atau Closing.';
-    end if;
-    if shift_code = 'M' then
-      shift_start_minute := 570;
-      shift_end_minute := 1050;
-    elsif shift_code = 'MD' then
-      shift_start_minute := 780;
-      shift_end_minute := 1260;
-    elsif shift_code = 'E' then
-      shift_start_minute := 960;
-      shift_end_minute := 1439;
-    else
-      raise exception 'Kode shift belum memiliki aturan inventory.';
     end if;
   else
     if shift_code = 'M' then
       if p_inventory_shift <> 'Opening' then
         raise exception 'Morning Shift hanya dapat mengisi Opening.';
       end if;
-      shift_start_minute := 570;
-      shift_end_minute := 1050;
     elsif shift_code = 'MD' then
       if p_inventory_shift <> 'Middle' then
         raise exception 'Middle Shift hanya dapat mengisi pergerakan harian.';
       end if;
-      shift_start_minute := 840;
-      shift_end_minute := 1320;
     elsif shift_code = 'E' then
       if p_inventory_shift <> 'Closing' then
         raise exception 'Evening Shift hanya dapat mengisi Closing.';
       end if;
-      shift_start_minute := 960;
-      shift_end_minute := 1439;
     else
       raise exception 'Kode shift belum memiliki aturan inventory.';
     end if;
-  end if;
-
-  if not (
-    (minute_of_day >= shift_start_minute and minute_of_day <= shift_end_minute)
-    or is_closing_grace
-  ) then
-    raise exception 'Inventory hanya dapat diisi selama jam shift terjadwal.';
   end if;
 end;
 $$;

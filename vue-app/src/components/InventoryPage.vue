@@ -9,6 +9,7 @@ import {
   formatSignedVariance,
   getInventoryShiftAccess,
   inventoryColumns,
+  mergeInventoryDraftItems,
   jakartaMinuteOfDay,
   normalizeInventoryColumnLayout,
   orderInventoryColumns,
@@ -198,7 +199,14 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
   const currentItems = ensureCustomFields(
     createInventoryItems(catalog.value, baseItems, previousItems.value)
   );
-  const localIsDraft = local && !closing;
+  const localDraftShift = local?.draftShift;
+  const localIsDraft = local && (
+    localDraftShift
+      ? !remoteSessions.some(session =>
+        session.shift === localDraftShift && session.is_submitted
+      )
+      : !Object.prototype.hasOwnProperty.call(local, "draftShift") && !closing
+  );
   const finalItems = localIsDraft
     ? ensureCustomFields(
       createInventoryItems(catalog.value, local.items || [], opening?.items || currentItems)
@@ -221,10 +229,12 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
   if (movement?.items) {
     const movementByName = new Map(movement.items.map(item => [item.name, item]));
     if (!closing) {
-      day.items = day.items.map(item => ({
-        ...item,
-        ...(movementByName.get(item.name) || {})
-      }));
+      day.items = localIsDraft
+        ? ensureCustomFields(mergeInventoryDraftItems(day.items, movement.items))
+        : day.items.map(item => ({
+          ...item,
+          ...(movementByName.get(item.name) || {})
+        }));
     } else {
       const movementAfterClosing = Date.parse(movement.updated_at || "") >
         Date.parse(closing.submitted_at || "");
@@ -374,6 +384,11 @@ async function loadInventory() {
     if (requestId !== loadRequestId) return;
     previousItems.value = priorItems;
     const local = getLocalRecord(selectedDate.value, props.selectedArea);
+    if (local?.draftShift && shiftsAccess.value.shifts.includes(local.draftShift)) {
+      selectedShift.value = local.draftShift;
+    } else if (!shiftsAccess.value.shifts.includes(selectedShift.value)) {
+      selectedShift.value = shiftsAccess.value.shifts[0] || "Opening";
+    }
     recipeOutApplied.value = props.isTester ? local?.recipeOutApplied || {} : {};
     const day = makeDay({
       date: selectedDate.value,
@@ -450,7 +465,10 @@ function currentDay() {
 
 function persistDraft() {
   try {
-    saveLocalRecord(currentDay());
+    const day = currentDay();
+    day.draftShift = selectedShift.value;
+    day.draftUpdatedAt = new Date().toISOString();
+    saveLocalRecord(day);
     statusMessage.value = "Perubahan tersimpan sebagai draft di browser ini.";
   } catch (error) {
     console.error("Gagal menyimpan draft inventory:", error);
@@ -662,6 +680,8 @@ async function submitInventory() {
         savedAt = savedMovement.updated_at || savedAt;
       }
       const day = currentDay();
+      day.draftShift = null;
+      day.draftUpdatedAt = "";
       day.middleItems = items.value.map(item => ({ ...item }));
       day.middleUpdatedAt = savedAt;
       saveLocalRecord(day);
@@ -689,6 +709,8 @@ async function submitInventory() {
         savedAt = savedSession.submitted_at || savedAt;
       }
       const day = currentDay();
+      day.draftShift = null;
+      day.draftUpdatedAt = "";
       const submittedByName = props.user.user_metadata?.full_name ||
         props.user.user_metadata?.name || props.user.email || "Pengguna";
       if (selectedShift.value === "Opening") {
