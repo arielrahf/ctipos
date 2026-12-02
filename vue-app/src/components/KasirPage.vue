@@ -1051,6 +1051,13 @@ async function syncCashierShiftHistory() {
   return nextShifts;
 }
 
+function syncCashierShiftHistoryInBackground() {
+  void syncCashierShiftHistory().catch(error => {
+    console.error("Gagal menyinkronkan riwayat shift Kasir:", error);
+    errorMessage.value = `Riwayat shift Kasir gagal disinkronkan: ${error.message}`;
+  });
+}
+
 async function loadDeviceData() {
   cashierStartupPhase.value = "loadingShift";
   cashierStartupError.value = "";
@@ -1107,11 +1114,11 @@ async function loadDeviceData() {
     } else {
       try {
         await syncSharedCashierShift();
-        await syncCashierShiftHistory();
         if (currentShift.value) {
-          void syncCashierStartup();
+          void syncCashierStartup().then(syncCashierShiftHistoryInBackground);
         } else {
           cashierStartupPhase.value = "openingCash";
+          syncCashierShiftHistoryInBackground();
         }
       } catch (error) {
         console.error("Gagal menyinkronkan shift Kasir:", error);
@@ -1140,19 +1147,22 @@ async function syncCashierStartup() {
   ];
 
   try {
-    for (let index = 0; index < steps.length; index += 1) {
-      const step = steps[index];
-      cashierStartupStep.value = step.label;
+    let completedSteps = 0;
+    const results = await Promise.all(steps.map(async step => {
       const loaded = await step.load();
-      if (!loaded) {
-        throw new Error(
-          errorMessage.value ||
-          chargesError.value ||
-          paymentMethodsError.value ||
-          `Gagal ${step.label.toLocaleLowerCase("id-ID")}`
-        );
-      }
-      cashierStartupProgress.value = Math.round(((index + 1) / steps.length) * 100);
+      completedSteps += 1;
+      cashierStartupStep.value = loaded ? step.label : `Gagal ${step.label.toLocaleLowerCase("id-ID")}`;
+      cashierStartupProgress.value = Math.round((completedSteps / steps.length) * 100);
+      return { step, loaded };
+    }));
+    const failedStep = results.find(result => !result.loaded);
+    if (failedStep) {
+      throw new Error(
+        errorMessage.value ||
+        chargesError.value ||
+        paymentMethodsError.value ||
+        `Gagal ${failedStep.step.label.toLocaleLowerCase("id-ID")}`
+      );
     }
     cashierStartupStep.value = "Sinkronisasi selesai.";
     lastSyncAt.value = new Date().toISOString();
@@ -1179,12 +1189,12 @@ async function retryCashierStartup() {
     cashierStartupError.value = "";
     cashierStartupErrorType.value = "";
     const shift = await syncSharedCashierShift();
-    await syncCashierShiftHistory();
     if (shift?.status === "open" || currentShift.value) {
       await syncCashierStartup();
     } else {
       cashierStartupPhase.value = "openingCash";
     }
+    syncCashierShiftHistoryInBackground();
   } catch (error) {
     console.error("Gagal menyinkronkan ulang shift Kasir:", error);
     cashierStartupError.value = `Shift Kasir gagal disinkronkan: ${error.message}`;
@@ -1874,6 +1884,7 @@ async function startShift() {
         ? "Shift Kasir dimulai."
         : "Shift Kasir yang sudah aktif di perangkat lain disinkronkan.";
     }
+    syncCashierShiftHistoryInBackground();
   } catch (error) {
     console.error("Gagal memulai shift Kasir:", error);
     cashierStartupError.value = `Shift Kasir gagal dimulai: ${error.message}`;
@@ -3272,21 +3283,6 @@ watch(activeView, view => {
       console.error("Gagal menyinkronkan riwayat shift Kasir:", error);
       errorMessage.value = `Riwayat shift Kasir gagal disinkronkan: ${error.message}`;
     });
-  }
-  const reportShift = currentShift.value || selectedShift.value;
-  if (view === "settings" && reportShift) {
-    const savedItemSales = reportShift.endShiftReport?.itemSales;
-    const hasSavedItemAmounts = Array.isArray(savedItemSales) &&
-      savedItemSales.every(item =>
-        typeof item.amount === "number" && typeof item.unitPrice === "number"
-      );
-    const hasSavedTaxTotals = Array.isArray(reportShift.endShiftReport?.chargeTotals);
-    if (
-      endShiftReportShiftId.value !== reportShift.id &&
-      (reportShift.status === "open" || !hasSavedItemAmounts || !hasSavedTaxTotals)
-    ) {
-      void loadEndShiftReport(reportShift);
-    }
   }
   if (view === "history" || view === "shift") void loadOrders();
   if (view === "endShift") {
@@ -5314,7 +5310,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-customization-modifier-group { display: grid; gap: 8px; }
 .kasir-customization-option { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 14px; font-weight: 700; transition: background .15s ease, border-color .15s ease; }
 .kasir-customization-option.selected { border-color: var(--kasir-primary); background: #e8f4f0; color: var(--kasir-primary-dark); }
-.kasir-customization-option input { display: grid; width: 20px; height: 20px; flex: 0 0 20px; place-content: center; appearance: none; margin: 0; border: 2px solid #aebbb8; border-radius: 4px; background: #fff; cursor: pointer; }
+.kasir-customization-option input { box-sizing: border-box; display: grid; width: 20px; min-width: 20px; height: 20px; min-height: 20px; flex: 0 0 20px; padding: 0; place-content: center; appearance: none; margin: 0; border: 2px solid #aebbb8; border-radius: 4px; background: #fff; cursor: pointer; }
 .kasir-customization-option input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); }
 .kasir-customization-option input:checked::after { content: "✓"; color: #fff; font-size: 14px; font-weight: 900; line-height: 1; }
 .kasir-customization-option input:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; }

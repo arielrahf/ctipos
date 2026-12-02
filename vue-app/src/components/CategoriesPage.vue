@@ -1,23 +1,48 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { requestConfirmation } from "../domain/confirmation.js";
+import { normalizeKasirMenuRows } from "../domain/recipes.js";
 import { watchForToast } from "../domain/toast.js";
 
-defineProps({
+const props = defineProps({
   user: { type: Object, required: true }
 });
 
 const menuGroups = ["Makanan", "Minuman"];
 const categories = ref([]);
+const sharedRecipes = ref([]);
 const newCategory = ref({ name: "", menu_group: "Minuman" });
 const editingCategoryId = ref(null);
 const editDraft = ref({ name: "", menu_group: "Minuman" });
+const selectedRecipeIds = ref([]);
+const recipeSearch = ref("");
 const pending = ref(false);
 const saving = ref(false);
 const errorMessage = ref("");
 watchForToast(errorMessage);
 const statusMessage = ref("");
+const currentCategoryRecipes = computed(() => {
+  const category = categories.value.find(item => item.id === editingCategoryId.value);
+  if (!category) return [];
+  return sharedRecipes.value.filter(recipe =>
+    categoryNameKey(recipe.category) === categoryNameKey(category.name) &&
+    !recipe.is_prep_recipe
+  );
+});
+const availableRecipes = computed(() => {
+  const category = categories.value.find(item => item.id === editingCategoryId.value);
+  const search = recipeSearch.value.trim().toLocaleLowerCase("id-ID");
+  if (!category) return [];
+  return sharedRecipes.value.filter(recipe => {
+    const matchesSearch = !search ||
+      recipe.name.toLocaleLowerCase("id-ID").includes(search);
+    return recipe.is_prep_recipe !== true &&
+      recipe.menu_group === editDraft.value.menu_group &&
+      categoryNameKey(recipe.category) !== categoryNameKey(category.name) &&
+      matchesSearch;
+  });
+});
 
 function describeError(error) {
   if (error instanceof Error) return error.message;
@@ -52,7 +77,7 @@ async function loadCategories() {
         .order("name", { ascending: true }),
       supabase
         .from("barista_recipes_shared")
-        .select("category")
+        .select("id, recipe_area, menu_group, name, category, is_prep_recipe, is_active")
         .eq("is_active", true),
       supabase
         .from("products")
@@ -62,8 +87,9 @@ async function loadCategories() {
     const queryError = categoriesResult.error || recipesResult.error || productsResult.error;
     if (queryError) throw queryError;
 
+    sharedRecipes.value = recipesResult.data || [];
     const recipeCounts = new Map();
-    for (const recipe of recipesResult.data || []) {
+    for (const recipe of sharedRecipes.value) {
       const key = categoryNameKey(recipe.category);
       if (key) recipeCounts.set(key, (recipeCounts.get(key) || 0) + 1);
     }
@@ -131,6 +157,8 @@ async function saveNewCategory() {
 function startEditing(category) {
   editingCategoryId.value = category.id;
   editDraft.value = { name: category.name, menu_group: category.menu_group };
+  selectedRecipeIds.value = [];
+  recipeSearch.value = "";
   errorMessage.value = "";
   statusMessage.value = "";
 }
@@ -138,6 +166,8 @@ function startEditing(category) {
 function cancelEditing() {
   editingCategoryId.value = null;
   editDraft.value = { name: "", menu_group: "Minuman" };
+  selectedRecipeIds.value = [];
+  recipeSearch.value = "";
 }
 
 async function saveCategory(category) {
@@ -166,6 +196,104 @@ async function saveCategory(category) {
   } catch (error) {
     console.error("Gagal memperbarui subkategori:", error);
     errorMessage.value = `Subkategori gagal diperbarui: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+function canAssignRecipes(category) {
+  return String(editDraft.value.name || "").trim() === category.name &&
+    editDraft.value.menu_group === category.menu_group;
+}
+
+async function assignRecipes(category) {
+  if (saving.value || !selectedRecipeIds.value.length) return;
+  if (!canAssignRecipes(category)) {
+    errorMessage.value = "Simpan perubahan nama atau kelompok kategori terlebih dahulu.";
+    return;
+  }
+  if (!props.user?.id) {
+    errorMessage.value = "Akun pengguna tidak tersedia untuk memperbarui menu.";
+    return;
+  }
+
+  const selectedIds = [...new Set(selectedRecipeIds.value.map(String))];
+  const selectedRecipes = sharedRecipes.value.filter(recipe =>
+    selectedIds.includes(String(recipe.id)) &&
+    recipe.is_prep_recipe !== true &&
+    recipe.menu_group === category.menu_group &&
+    categoryNameKey(recipe.category) !== categoryNameKey(category.name)
+  );
+  if (selectedRecipes.length !== selectedIds.length) {
+    errorMessage.value = "Daftar menu berubah. Muat ulang kategori lalu pilih menu kembali.";
+    return;
+  }
+
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  let assignedRecipeIds = [];
+  let assignmentComplete = false;
+  let productsSynced = false;
+  try {
+    const { data, error } = await supabase
+      .from("barista_recipes_shared")
+      .update({
+        category: category.name,
+        menu_group: category.menu_group,
+        updated_by: props.user.id,
+        updated_at: new Date().toISOString()
+      })
+      .in("id", selectedIds)
+      .eq("is_active", true)
+      .select("id");
+    if (error) throw error;
+    assignedRecipeIds = (data || []).map(recipe => String(recipe.id));
+    if (assignedRecipeIds.length !== selectedIds.length) {
+      throw new Error("Sebagian menu tidak berhasil diperbarui. Muat ulang data sebelum mencoba kembali.");
+    }
+    assignmentComplete = true;
+
+    const selectedIdSet = new Set(assignedRecipeIds);
+    sharedRecipes.value = sharedRecipes.value.map(recipe =>
+      selectedIdSet.has(String(recipe.id))
+        ? { ...recipe, category: category.name, menu_group: category.menu_group }
+        : recipe
+    );
+    selectedRecipeIds.value = [];
+    recipeSearch.value = "";
+
+    const affectedAreas = [...new Set(selectedRecipes.map(recipe => recipe.recipe_area))];
+    for (const recipeArea of affectedAreas) {
+      const menus = normalizeKasirMenuRows(
+        sharedRecipes.value.filter(recipe =>
+          recipe.recipe_area === recipeArea && recipe.is_active !== false
+        ),
+        recipeArea
+      );
+      const { error: syncError } = await supabase.rpc(
+        "sync_kasir_products_from_barista_recipes",
+        { p_menus: menus, p_recipe_area: recipeArea }
+      );
+      if (syncError) throw syncError;
+    }
+    productsSynced = true;
+
+    if (!await loadCategories()) {
+      throw new Error("Perubahan tersimpan, tetapi daftar kategori gagal dimuat ulang.");
+    }
+    statusMessage.value =
+      `${selectedRecipes.length} menu berhasil dipindahkan ke kategori "${category.name}" dan disinkronkan ke Kasir.`;
+  } catch (error) {
+    console.error("Gagal menambahkan menu resep ke kategori:", error);
+    if (assignedRecipeIds.length && !productsSynced) await loadCategories();
+    errorMessage.value = !assignmentComplete
+      ? assignedRecipeIds.length
+        ? `Sebagian menu mungkin sudah dipindahkan. Muat ulang data: ${describeError(error)}`
+        : `Menu gagal dipindahkan ke kategori: ${describeError(error)}`
+      : productsSynced
+        ? `Menu sudah dipindahkan dan disinkronkan ke Kasir, tetapi daftar kategori gagal dimuat ulang: ${describeError(error)}`
+        : `Menu sudah dipindahkan ke kategori, tetapi sinkronisasi Kasir gagal: ${describeError(error)}`;
   } finally {
     saving.value = false;
   }
@@ -204,7 +332,7 @@ async function deleteCategory(category) {
 }
 
 function onSharedDataUpdated(event) {
-  if (event.detail?.table === "categories" && !saving.value) {
+  if (["categories", "barista_recipes_shared", "products"].includes(event.detail?.table) && !saving.value) {
     void loadCategories();
   }
 }
@@ -293,6 +421,56 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+            <section class="category-recipe-manager" aria-label="Menu resep kategori">
+              <div>
+                <h3>Menu resep dalam kategori ini</h3>
+                <p v-if="!currentCategoryRecipes.length" class="muted">
+                  Belum ada menu resep dalam kategori ini.
+                </p>
+                <ul v-else class="category-recipe-current-list">
+                  <li v-for="recipe in currentCategoryRecipes" :key="recipe.id">
+                    {{ recipe.name }} <span>{{ recipe.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="category-recipe-add">
+                <h3>Tambahkan menu dari resep</h3>
+                <p class="muted">
+                  Pilih menu {{ editDraft.menu_group.toLocaleLowerCase("id-ID") }} yang ingin dimasukkan.
+                  Menu yang dipilih akan dipindahkan dari kategori sebelumnya.
+                </p>
+                <p v-if="!canAssignRecipes(category)" class="category-recipe-save-note">
+                  Simpan perubahan nama atau kelompok kategori sebelum menambahkan menu.
+                </p>
+                <label class="category-recipe-search">
+                  Cari menu
+                  <input v-model="recipeSearch" type="search" placeholder="Ketik nama menu..." :disabled="saving" />
+                </label>
+                <div v-if="availableRecipes.length" class="category-recipe-options">
+                  <label v-for="recipe in availableRecipes" :key="recipe.id" class="category-recipe-option">
+                    <input
+                      v-model="selectedRecipeIds"
+                      type="checkbox"
+                      :value="String(recipe.id)"
+                      :disabled="saving || !canAssignRecipes(category)"
+                    />
+                    <span>{{ recipe.name }}</span>
+                    <small>{{ recipe.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}</small>
+                  </label>
+                </div>
+                <p v-else class="muted">
+                  Tidak ada menu resep lain untuk kelompok {{ editDraft.menu_group }}.
+                </p>
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="saving || !selectedRecipeIds.length || !canAssignRecipes(category)"
+                  @click="assignRecipes(category)"
+                >
+                  {{ saving ? "Menyimpan..." : `Tambahkan menu terpilih (${selectedRecipeIds.length})` }}
+                </button>
+              </div>
+            </section>
           </template>
           <template v-else>
             <div class="category-entry-details">
@@ -367,8 +545,29 @@ onBeforeUnmount(() => {
 }
 .category-delete-note { flex-basis: 100%; color: #7d5b19; }
 .category-edit-grid { width: 100%; margin: 0; }
+.category-recipe-manager {
+  display: grid;
+  width: 100%;
+  gap: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f0;
+}
+.category-recipe-manager h3 { margin: 0 0 6px; font-size: 14px; }
+.category-recipe-manager p { margin: 0; }
+.category-recipe-current-list { display: grid; gap: 5px; margin: 8px 0 0; padding-left: 20px; }
+.category-recipe-current-list span, .category-recipe-option small { color: #6b7b82; font-size: 11px; }
+.category-recipe-add { display: grid; gap: 9px; }
+.category-recipe-save-note { color: #7d5b19; font-size: 12px; }
+.category-recipe-search { display: grid; gap: 6px; color: #53656c; font-size: 12px; font-weight: 650; }
+.category-recipe-search input { min-height: 38px; padding: 8px 10px; }
+.category-recipe-options { display: grid; max-height: 240px; gap: 4px; overflow-y: auto; padding: 6px 10px; border: 1px solid #edf1f0; border-radius: 9px; }
+.category-recipe-option { display: flex; min-height: 36px; align-items: center; gap: 9px; cursor: pointer; }
+.category-recipe-option input { width: 18px; min-width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; accent-color: #087e72; }
+.category-recipe-option span { flex: 1; }
+.category-recipe-add > button { justify-self: start; }
 @media (max-width: 720px) {
   .category-form, .category-edit-grid { grid-template-columns: 1fr; }
   .category-form > button { width: 100%; }
+  .category-recipe-add > button { width: 100%; }
 }
 </style>
