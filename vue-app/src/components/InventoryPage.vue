@@ -324,7 +324,7 @@ async function loadInventory() {
     let movement = null;
     let priorItems = [];
     if (!props.isTester) {
-      const [sessionResult, movementResult, previousResult] = await Promise.all([
+      const [sessionResult, movementResult, previousOpeningResult, previousResult] = await Promise.all([
         supabase
           .from("inventory_sessions")
           .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
@@ -343,6 +343,17 @@ async function loadInventory() {
           .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
           .eq("area", props.selectedArea)
           .eq("is_submitted", true)
+          .eq("shift", "Opening")
+          .lt("operational_date", selectedDate.value)
+          .order("operational_date", { ascending: false })
+          .order("submitted_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from("inventory_sessions")
+          .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
+          .eq("area", props.selectedArea)
+          .eq("is_submitted", true)
           .in("shift", ["Opening", "Closing", "Daily"])
           .lt("operational_date", selectedDate.value)
           .order("operational_date", { ascending: false })
@@ -350,22 +361,36 @@ async function loadInventory() {
           .limit(1)
           .maybeSingle()
       ]);
-      const queryError = sessionResult.error || movementResult.error || previousResult.error;
+      const queryError = sessionResult.error || movementResult.error ||
+        previousOpeningResult.error || previousResult.error;
       if (queryError) throw queryError;
       remoteSessions = sessionResult.data || [];
       movement = movementResult.data;
-      if (previousResult.data) {
-        const { data: previousMovementRows, error: previousMovementError } = await supabase
-          .from("inventory_daily_movements")
-          .select("operational_date, area, items, updated_at, updated_by_name")
-          .eq("area", props.selectedArea)
-          .gte("operational_date", previousResult.data.operational_date)
-          .lt("operational_date", selectedDate.value)
-          .order("operational_date", { ascending: true });
-        if (previousMovementError) throw previousMovementError;
+      const previousAnchor = previousOpeningResult.data || previousResult.data;
+      if (previousAnchor) {
+        const [previousSessionsResult, previousMovementsResult] = await Promise.all([
+          supabase
+            .from("inventory_sessions")
+            .select("operational_date, area, shift, submitted_by_name, submitted_at, items, is_submitted")
+            .eq("area", props.selectedArea)
+            .eq("is_submitted", true)
+            .gte("operational_date", previousAnchor.operational_date)
+            .lt("operational_date", selectedDate.value)
+            .order("operational_date", { ascending: true })
+            .order("submitted_at", { ascending: true }),
+          supabase
+            .from("inventory_daily_movements")
+            .select("operational_date, area, items, updated_at, updated_by_name")
+            .eq("area", props.selectedArea)
+            .gte("operational_date", previousAnchor.operational_date)
+            .lt("operational_date", selectedDate.value)
+            .order("operational_date", { ascending: true })
+        ]);
+        if (previousSessionsResult.error) throw previousSessionsResult.error;
+        if (previousMovementsResult.error) throw previousMovementsResult.error;
         const previousHistory = buildInventoryHistoryRecords(
-          [previousResult.data],
-          previousMovementRows || []
+          previousSessionsResult.data || [],
+          previousMovementsResult.data || []
         );
         priorItems = previousHistory[previousHistory.length - 1]?.nextOpeningItems || [];
       }

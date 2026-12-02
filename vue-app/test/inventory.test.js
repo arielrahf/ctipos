@@ -234,6 +234,52 @@ test("unclosed opening carries In/Out into later opening while leaving ending bl
   assert.equal(records[1].nextOpeningItems[0].ending, 8);
 });
 
+test("stock carries through a day without Opening and includes its submitted movements", () => {
+  const records = buildInventoryHistoryRecords(
+    [
+      {
+        operational_date: "2026-11-23",
+        area: "waiter",
+        shift: "Opening",
+        submitted_at: "2026-11-23T02:00:00Z",
+        is_submitted: true,
+        items: [{ name: "Beans", opening: 100, in: 0, out: 0, ending: "" }]
+      },
+      {
+        operational_date: "2026-11-23",
+        area: "waiter",
+        shift: "Closing",
+        submitted_at: "2026-11-23T11:00:00Z",
+        is_submitted: true,
+        items: [{ name: "Beans", opening: 100, in: 0, out: 0, unpredicted_out: 0, ending: 100 }]
+      },
+      {
+        operational_date: "2026-11-24",
+        area: "waiter",
+        shift: "Closing",
+        submitted_at: "2026-11-24T11:00:00Z",
+        is_submitted: true,
+        items: [{ name: "Beans", opening: "", in: 0, out: 0, unpredicted_out: 0, ending: "" }]
+      }
+    ],
+    [{
+      operational_date: "2026-11-24",
+      area: "waiter",
+      updated_at: "2026-11-24T10:00:00Z",
+      items: [{
+        name: "Beans",
+        in: 0,
+        out: 5,
+        unpredicted_out: 7,
+        kasir_recipe_out: 5
+      }]
+    }]
+  );
+
+  assert.equal(records[1].openingSubmittedAt, "");
+  assert.equal(records[1].nextOpeningItems[0].ending, 88);
+});
+
 test("checkout after a submitted Closing is retained separately and deducted next day", () => {
   const records = buildInventoryHistoryRecords(
     [{
