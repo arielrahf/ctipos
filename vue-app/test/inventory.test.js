@@ -170,6 +170,8 @@ test("inventory rows carry forward closing stock but keep token stock manual", (
   assert.equal(rows[1].opening, "");
   assert.equal(rows[0].out, 0);
   assert.equal(rows[0].unpredicted_out, 0);
+  assert.equal(rows[0].waste, 0);
+  assert.equal(rows[0].test_product, 0);
 });
 
 test("checkout movement creates an inventory history record without fake submissions", () => {
@@ -339,8 +341,50 @@ test("Barista physical closing variance and middle columns match inventory rules
   assert.equal(formatSignedVariance(item.spoiled), "-3");
   assert.deepEqual(
     inventoryColumns("barista", "Middle").map(column => column.key),
-    ["name", "in", "out", "unpredicted_out"]
+    ["name", "in", "out", "unpredicted_out", "waste", "test_product"]
   );
+});
+
+test("Waste is available in every area and reduces stock across inventory calculations", () => {
+  for (const area of ["waiter", "barista", "kitchen"]) {
+    assert.equal(
+      inventoryColumns(area, "Middle").find(column => column.key === "waste")?.label,
+      "Waste"
+    );
+    assert.equal(
+      inventoryColumns(area, "Closing").findIndex(column => column.key === "waste") >= 0,
+      true
+    );
+    assert.equal(
+      inventoryColumns(area, "Middle").find(column => column.key === "test_product")?.label,
+      "Test Product"
+    );
+  }
+
+  const item = {
+    opening: 20,
+    in: 2,
+    out: 5,
+    unpredicted_out: 1,
+    waste: 3,
+    test_product: 0,
+    ending: 10
+  };
+  assert.equal(calcStockEnding(item), 13);
+  assert.equal(baristaClosingVariance(item), -3);
+  applyInventoryEdit(item, "waste", "4", {
+    area: "barista",
+    shift: "Closing",
+    isToken: false
+  });
+  assert.equal(item.spoiled, -2);
+  applyInventoryEdit(item, "test_product", "1", {
+    area: "barista",
+    shift: "Closing",
+    isToken: false
+  });
+  assert.equal(calcStockEnding(item), 11);
+  assert.equal(item.spoiled, -1);
 });
 
 test("manual unpredicted Out is available in all areas and deducted from stock", () => {
@@ -362,6 +406,42 @@ test("manual unpredicted Out is available in all areas and deducted from stock",
   assert.equal(item.unpredicted_out, 2);
   assert.equal(calcStockEnding(item), 15);
   assert.equal(item.spoiled, -1);
+});
+
+test("Waste movements persist in history and reduce carried stock", () => {
+  const [day] = buildInventoryHistoryRecords(
+    [{
+      operational_date: "2026-11-23",
+      area: "waiter",
+      shift: "Opening",
+      submitted_at: "2026-11-23T02:00:00Z",
+      is_submitted: true,
+      items: [{ name: "Milk", opening: 20, in: 0, out: 0, ending: "" }]
+    }],
+    [{
+      operational_date: "2026-11-23",
+      area: "waiter",
+      updated_at: "2026-11-23T05:00:00Z",
+      items: [{
+        name: "Milk",
+        in: 2,
+        out: 3,
+        unpredicted_out: 1,
+        waste: 4,
+        test_product: 2
+      }]
+    }]
+  );
+
+  assert.equal(day.hasMovement, true);
+  assert.equal(day.items[0].waste, 4);
+  assert.equal(day.items[0].test_product, 2);
+  assert.equal(day.movementSnapshotItems[0].waste, 4);
+  assert.equal(day.movementSnapshotItems[0].test_product, 2);
+  assert.equal(day.nextOpeningItems[0].ending, 12);
+  assert.deepEqual(summarizeInventoryMovements([day], "waiter"), [
+    { name: "Milk", in: 2, out: 10, spoiled: 0 }
+  ]);
 });
 
 test("unpredicted Out survives daily movement history and counts toward usage", () => {

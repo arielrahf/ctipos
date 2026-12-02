@@ -680,7 +680,9 @@ async function submitInventory() {
                 name: item.name,
                 in: item.in ?? "",
                 out: item.out ?? "",
-                unpredicted_out: item.unpredicted_out ?? ""
+                unpredicted_out: item.unpredicted_out ?? "",
+                waste: item.waste ?? "",
+                test_product: item.test_product ?? ""
               };
               if (item.recipe_out_unit) movement.recipe_out_unit = item.recipe_out_unit;
               if (item.kasir_recipe_out !== undefined) {
@@ -970,7 +972,7 @@ onUnmounted(() => {
                   v-else-if="column.type === 'text' || column.key === 'note' || column.key === 'order'"
                   :value="item[column.key]"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'unpredicted_out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <input
@@ -980,7 +982,7 @@ onUnmounted(() => {
                   min="0"
                   step="any"
                   :aria-label="`${column.label} ${item.name}`"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'unpredicted_out', 'spoiled'].includes(column.key))"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <small v-if="column.key === 'out' && isRecipeOutLocked(item)" class="recipe-out-lock">

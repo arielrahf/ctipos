@@ -169,6 +169,8 @@ const detailColumns = computed(() => {
       { key: "in", label: "In" },
       { key: "out", label: "Out" },
       { key: "unpredicted_out", label: "Out (Unpredicted)" },
+      { key: "waste", label: "Waste" },
+      { key: "test_product", label: "Test Product" },
       { key: "spoiled", label: "Spoiled" },
       { key: "note", label: "Keterangan" },
       { key: "ending", label: "Stock Akhir" },
@@ -182,6 +184,8 @@ const detailColumns = computed(() => {
       { key: "in", label: "In" },
       { key: "out", label: "Out" },
       { key: "unpredicted_out", label: "Out (Unpredicted)" },
+      { key: "waste", label: "Waste" },
+      { key: "test_product", label: "Test Product" },
       { key: "ending", label: "Stock Akhir" },
       { key: "spoiled", label: "Spoiled" },
       { key: "note", label: "Keterangan" }
@@ -193,6 +197,8 @@ const detailColumns = computed(() => {
     { key: "in", label: "In" },
     { key: "out", label: "Out" },
     { key: "unpredicted_out", label: "Out (Unpredicted)" },
+    { key: "waste", label: "Waste" },
+    { key: "test_product", label: "Test Product" },
     { key: "spoiled", label: "Spoiled" },
     { key: "ending", label: "Stock Akhir" },
     { key: "note", label: "Keterangan" }
