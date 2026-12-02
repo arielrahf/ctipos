@@ -532,10 +532,6 @@ function autoFill() {
     statusMessage.value = "Auto Fill Stock Akhir hanya tersedia di Closing.";
     return;
   }
-  if (props.selectedArea === "barista") {
-    statusMessage.value = "Stock Akhir Barista harus diisi dari hasil timbang fisik.";
-    return;
-  }
   for (const item of items.value) {
     if (isToken(item)) {
       if (item.ending === "" || item.ending == null) {
@@ -862,7 +858,7 @@ onUnmounted(() => {
         Ambil Closing sebelumnya
       </button>
       <button
-        v-if="selectedShift === 'Closing' && selectedArea !== 'barista'"
+        v-if="selectedShift === 'Closing'"
         class="secondary-button"
         type="button"
         :disabled="isReadOnly"
