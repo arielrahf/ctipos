@@ -124,7 +124,7 @@ function addTransactionRows(sheet, report, { headerRow, firstDataRow, footer = t
     from: { row: headerRow, column: 1 },
     to: { row: lastDataRow, column: transactionHeaders.length }
   };
-  addCurrencyFormat(sheet, [4, 5, 6, 7, 8, 9, 10], lastDataRow, firstDataRow);
+  addCurrencyFormat(sheet, [4, 5, 6, 7, 8, 9, 10], totalRow.number, firstDataRow);
 }
 
 function styleHeader(row) {
@@ -185,32 +185,58 @@ function addReportSheets(workbook, report) {
   summary.addRow([]);
   summary.addRow(["Metrik", "Total"]);
   styleHeader(summary.getRow(6));
-  [
+  const summaryMetrics = [
     ["Jumlah Transaksi", report.totals.orderCount],
     ["Item Terjual", report.totals.quantitySold],
     ["Item Refund", report.totals.quantityRefunded],
     ["Penjualan Kotor", report.totals.grossSales],
+    ...report.taxColumns.map((column, index) => [
+      column.title,
+      report.taxTotals[index] || 0
+    ]),
     ["Diskon/Promo", report.totals.discount],
     ["Nominal Refund", report.totals.refundAmount],
+    ["Penjualan Kotor Akhir", report.totals.grossSales - report.totals.refundAmount],
     ["Penjualan Bersih", report.totals.netSales]
-  ].forEach(row => summary.addRow(row));
-  for (const row of [10, 11, 12, 13]) {
-    summary.getCell(row, 2).numFmt = '"Rp" #,##0;[Red]-"Rp" #,##0';
-  }
-  summary.getCell("A14").value = "Ringkasan Pembayaran";
-  summary.getCell("A14").font = { bold: true, size: 13 };
+  ];
+  summaryMetrics.forEach((metric, index) => {
+    const row = summary.addRow(metric);
+    if (index >= 3) {
+      row.getCell(2).numFmt = '"Rp" #,##0;[Red]-"Rp" #,##0';
+    }
+  });
+  const paymentSectionTitle = summary.addRow(["Ringkasan Pembayaran"]);
+  paymentSectionTitle.getCell(1).font = { bold: true, size: 13 };
   summary.addRow([]);
-  summary.addRow(["Metode Pembayaran", "Penjualan Kotor", "Refund", "Bersih"]);
-  styleHeader(summary.getRow(16));
+  const hasPaymentRefunds = report.paymentRows.some(payment =>
+    Number(payment.refundAmount) > 0
+  );
+  const paymentHeaders = [
+    "Metode Pembayaran",
+    "Penjualan Kotor",
+    "Refund",
+    ...(hasPaymentRefunds ? ["Penjualan Kotor - Refund"] : []),
+    "Bersih"
+  ];
+  const paymentHeaderRow = summary.addRow(paymentHeaders);
+  styleHeader(paymentHeaderRow);
   report.paymentRows.forEach(payment => {
     summary.addRow([
       payment.title,
       payment.grossAmount,
       payment.refundAmount,
+      ...(hasPaymentRefunds
+        ? [payment.grossAmount - payment.refundAmount]
+        : []),
       payment.netAmount
     ]);
   });
-  addCurrencyFormat(summary, [2, 3, 4], summary.rowCount, 17);
+  addCurrencyFormat(
+    summary,
+    hasPaymentRefunds ? [2, 3, 4, 5] : [2, 3, 4],
+    summary.rowCount,
+    17
+  );
   summary.addRow([]);
   const itemSummaryTitle = summary.addRow(["Rekap Item Terjual"]);
   itemSummaryTitle.getCell(1).font = { bold: true, size: 13 };
@@ -381,13 +407,67 @@ function addReportSheets(workbook, report) {
   taxes.autoFilter.to.row = Math.max(1, taxTotals.number - 1);
 }
 
-function createLineChartXml(days, sheetName) {
+function addMonthlyReportSheets(workbook, reports, ExcelJS) {
+  const chartAnchorRows = [];
+  reports.forEach(report => {
+    const sourceStartDate = report.startDate;
+    const [year, month] = sourceStartDate.split("-").map(Number);
+    const monthTitle = new Intl.DateTimeFormat("id-ID", {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC"
+    }).format(new Date(Date.UTC(year, month - 1, 1))).toLocaleUpperCase("id-ID");
+    const temporaryWorkbook = new ExcelJS.Workbook();
+    addReportSheets(temporaryWorkbook, report);
+    temporaryWorkbook.worksheets.forEach(source => {
+      let target = workbook.getWorksheet(source.name);
+      if (!target) {
+        target = workbook.addWorksheet(source.name);
+        source.columns.forEach((column, index) => {
+          if (column.width) target.getColumn(index + 1).width = column.width;
+        });
+        target.views = [{ state: "frozen", ySplit: 1 }];
+      }
+
+      const monthRow = target.addRow([`BULAN ${monthTitle}`]);
+      if (source.name === "Ringkasan") chartAnchorRows.push(monthRow.number + 1);
+      monthRow.height = 25;
+      monthRow.font = { bold: true, size: 14, color: { argb: "FF176B58" } };
+      for (let column = 1; column <= Math.max(source.columnCount, target.columnCount); column += 1) {
+        monthRow.getCell(column).fill = {
+          type: "pattern",
+          pattern: "solid",
+          fgColor: { argb: "FFE8F2ED" }
+        };
+      }
+
+      for (let rowNumber = 1; rowNumber <= source.rowCount; rowNumber += 1) {
+        const sourceRow = source.getRow(rowNumber);
+        const targetRow = target.addRow(sourceRow.values);
+        targetRow.height = sourceRow.height;
+        for (let column = 1; column <= source.columnCount; column += 1) {
+          targetRow.getCell(column).style = sourceRow.getCell(column).style;
+        }
+      }
+      target.addRow([]);
+    });
+  });
+  return chartAnchorRows;
+}
+
+function createLineChartXml(
+  days,
+  sheetName,
+  valueColumnNumber = 8,
+  dataStartRow = 2,
+  title = "Penjualan Bersih per Hari"
+) {
   const quotedSheet = `'${sheetName.replace(/'/g, "''")}'`;
-  const lastRow = days.length + 1;
+  const lastRow = dataStartRow + days.length - 1;
   const categoryColumn = excelColumnName(1);
-  const valueColumn = excelColumnName(8);
-  const categoryFormula = `${quotedSheet}!$${categoryColumn}$2:$${categoryColumn}$${lastRow}`;
-  const valueFormula = `${quotedSheet}!$${valueColumn}$2:$${valueColumn}$${lastRow}`;
+  const valueColumn = excelColumnName(valueColumnNumber);
+  const categoryFormula = `${quotedSheet}!$${categoryColumn}$${dataStartRow}:$${categoryColumn}$${lastRow}`;
+  const valueFormula = `${quotedSheet}!$${valueColumn}$${dataStartRow}:$${valueColumn}$${lastRow}`;
   const categories = days.map((day, index) =>
     `<c:pt idx="${index}"><c:v>${escapeXml(day.date)}</c:v></c:pt>`
   ).join("");
@@ -395,18 +475,21 @@ function createLineChartXml(days, sheetName) {
     `<c:pt idx="${index}"><c:v>${escapeXml(day.netSales)}</c:v></c:pt>`
   ).join("");
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:lang val="id-ID"/><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang="id-ID" b="1" sz="1400"/><a:t>Penjualan Bersih per Hari</a:t></a:r><a:endParaRPr lang="id-ID"/></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:strRef><c:f>${quotedSheet}!$${valueColumn}$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Penjualan Bersih</c:v></c:pt></c:strCache></c:strRef></c:tx><c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="16735F"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr><a:solidFill><a:srgbClr val="16735F"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="16735F"/></a:solidFill></a:ln></c:spPr></c:marker><c:cat><c:strRef><c:f>${categoryFormula}</c:f><c:strCache><c:ptCount val="${days.length}"/>${categories}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>${valueFormula}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${days.length}"/>${values}</c:numCache></c:numRef></c:val></c:ser><c:smooth val="0"/><c:axId val="123456"/><c:axId val="654321"/></c:lineChart><c:catAx><c:axId val="123456"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="654321"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="654321"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="D9E1F2"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:numFmt formatCode="#,##0" sourceLinked="0"/><c:crossAx val="123456"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:lang val="id-ID"/><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang="id-ID" b="1" sz="1400"/><a:t>${escapeXml(title)}</a:t></a:r><a:endParaRPr lang="id-ID"/></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:strRef><c:f>${quotedSheet}!$${valueColumn}$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Penjualan Bersih</c:v></c:pt></c:strCache></c:strRef></c:tx><c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="16735F"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr><a:solidFill><a:srgbClr val="16735F"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="16735F"/></a:solidFill></a:ln></c:spPr></c:marker><c:cat><c:strRef><c:f>${categoryFormula}</c:f><c:strCache><c:ptCount val="${days.length}"/>${categories}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>${valueFormula}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${days.length}"/>${values}</c:numCache></c:numRef></c:val></c:ser><c:smooth val="0"/><c:axId val="123456"/><c:axId val="654321"/></c:lineChart><c:catAx><c:axId val="123456"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="654321"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="654321"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="D9E1F2"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:numFmt formatCode="#,##0" sourceLinked="0"/><c:crossAx val="123456"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
 }
 
-function createDrawingXml() {
+function createDrawingXml(charts) {
+  const anchors = charts.map((chart, index) => {
+    const fromRow = (chart.anchorRow || 2) - 1;
+    const toRow = fromRow + 19;
+    const chartName = escapeXml(chart.title || "Penjualan Bersih per Hari");
+    const relationshipId = `rId${index + 1}`;
+    return `<xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>11</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${index + 2}" name="${chartName}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${relationshipId}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`;
+  }).join("");
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
-    '<xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>' +
-    '<xdr:to><xdr:col>10</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>20</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>' +
-    '<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Penjualan Bersih per Hari"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>' +
-    '<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">' +
-    '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/>' +
-    '</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>';
+    anchors +
+    '</xdr:wsDr>';
 }
 
 function appendRelationship(xml, relationship) {
@@ -416,7 +499,7 @@ function appendRelationship(xml, relationship) {
   return xml.replace("</Relationships>", `${relationship}</Relationships>`);
 }
 
-async function injectLineChart(buffer, days) {
+async function injectLineCharts(buffer, charts) {
   const JSZip = (await import("jszip")).default;
   const zip = await JSZip.loadAsync(buffer);
   const worksheetPath = "xl/worksheets/sheet1.xml";
@@ -454,9 +537,12 @@ async function injectLineChart(buffer, days) {
     `<Relationship Id="${drawingId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>`
   );
 
+  const drawingRelationships = charts.map((chart, index) =>
+    `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${index + 1}.xml"/>`
+  ).join("");
   const drawingRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>' +
+    drawingRelationships +
     '</Relationships>';
   let contentTypesXml = await contentTypesFile.async("string");
   if (!contentTypesXml.includes('PartName="/xl/drawings/drawing1.xml"')) {
@@ -465,18 +551,27 @@ async function injectLineChart(buffer, days) {
       '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>'
     );
   }
-  if (!contentTypesXml.includes('PartName="/xl/charts/chart1.xml"')) {
-    contentTypesXml = contentTypesXml.replace(
-      "</Types>",
-      '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>'
-    );
-  }
-
   zip.file(worksheetPath, worksheetXml);
   zip.file(worksheetRelsPath, worksheetRelsXml);
-  zip.file("xl/drawings/drawing1.xml", createDrawingXml());
+  zip.file("xl/drawings/drawing1.xml", createDrawingXml(charts));
   zip.file("xl/drawings/_rels/drawing1.xml.rels", drawingRelsXml);
-  zip.file("xl/charts/chart1.xml", createLineChartXml(days, "Rekap Harian"));
+  charts.forEach((chart, index) => {
+    const chartPath = `xl/charts/chart${index + 1}.xml`;
+    zip.file(
+      chartPath,
+      createLineChartXml(
+        chart.days,
+        chart.sheetName,
+        chart.valueColumn || 8,
+        chart.dataStartRow || 2,
+        chart.title
+      )
+    );
+    contentTypesXml = contentTypesXml.replace(
+      "</Types>",
+      `<Override PartName="/${chartPath}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>`
+    );
+  });
   zip.file("[Content_Types].xml", contentTypesXml);
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
@@ -488,22 +583,81 @@ export async function createBookkeepingWorkbookBuffer(report) {
   workbook.created = new Date();
   addReportSheets(workbook, report);
   const buffer = await workbook.xlsx.writeBuffer();
-  return injectLineChart(buffer, report.days);
+  return injectLineCharts(buffer, [{
+    days: report.days,
+    sheetName: "Rekap Harian",
+    valueColumn: 8,
+    dataStartRow: 2,
+    anchorRow: 2
+  }]);
 }
 
-export async function downloadBookkeepingWorkbook(report) {
-  const buffer = await createBookkeepingWorkbookBuffer(report);
+export async function createMonthlyBookkeepingWorkbookBuffer(reports) {
+  if (!Array.isArray(reports) || reports.length === 0) {
+    throw new Error("Pilih setidaknya satu bulan untuk diekspor.");
+  }
+  const ExcelJS = (await import("exceljs")).default;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "KoPinisi Hub";
+  workbook.created = new Date();
+  const chartAnchorRows = addMonthlyReportSheets(workbook, reports, ExcelJS);
+  const chartData = workbook.addWorksheet("Data Grafik");
+  chartData.state = "hidden";
+  chartData.addRow(["Tanggal", "Penjualan Bersih"]);
+  const charts = reports.map((report, index) => {
+    const dataStartRow = chartData.rowCount + 1;
+    report.days.forEach(day => chartData.addRow([day.date, day.netSales]));
+    const [year, month] = report.startDate.split("-").map(Number);
+    const monthTitle = new Intl.DateTimeFormat("id-ID", {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC"
+    }).format(new Date(Date.UTC(year, month - 1, 1)));
+    return {
+      days: report.days,
+      sheetName: "Data Grafik",
+      valueColumn: 2,
+      dataStartRow,
+      anchorRow: chartAnchorRows[index],
+      title: `Penjualan Bersih per Hari - ${monthTitle}`
+    };
+  });
+  chartData.getColumn(1).width = 16;
+  chartData.getColumn(2).width = 22;
+  const buffer = await workbook.xlsx.writeBuffer();
+  return injectLineCharts(buffer, charts);
+}
+
+function downloadWorkbookBuffer(buffer, filename) {
   const blob = new Blob([buffer], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `Pembukuan_Penjualan_${report.startDate}_${report.endDate}.xlsx`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+export async function downloadBookkeepingWorkbook(report) {
+  const buffer = await createBookkeepingWorkbookBuffer(report);
+  downloadWorkbookBuffer(
+    buffer,
+    `Pembukuan_Penjualan_${report.startDate}_${report.endDate}.xlsx`
+  );
+}
+
+export async function downloadMonthlyBookkeepingWorkbook(reports) {
+  const buffer = await createMonthlyBookkeepingWorkbookBuffer(reports);
+  const firstMonth = reports[0].startDate.slice(0, 7);
+  const lastMonth = reports[reports.length - 1].startDate.slice(0, 7);
+  downloadWorkbookBuffer(
+    buffer,
+    `Pembukuan_Bulanan_${firstMonth}_${lastMonth}.xlsx`
+  );
 }
 
 export { formatCurrency };

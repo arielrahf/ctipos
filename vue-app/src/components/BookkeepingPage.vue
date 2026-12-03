@@ -2,11 +2,17 @@
 import { computed, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
 import {
+  buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
   getBookkeepingDateRange,
+  getBookkeepingMonthDateRange,
   getJakartaDate
 } from "../domain/bookkeeping.js";
-import { downloadBookkeepingWorkbook, formatCurrency } from "../domain/bookkeepingExcel.js";
+import {
+  downloadBookkeepingWorkbook,
+  downloadMonthlyBookkeepingWorkbook,
+  formatCurrency
+} from "../domain/bookkeepingExcel.js";
 import { watchForToast } from "../domain/toast.js";
 
 const today = getJakartaDate();
@@ -15,11 +21,55 @@ const toDate = ref(today);
 const report = ref(buildBookkeepingReport([], [], today, today));
 const loading = ref(false);
 const exporting = ref(false);
+const monthlyExportOpen = ref(false);
+const monthlyExporting = ref(false);
+const monthlyExportYear = ref(Number(today.slice(0, 4)));
+const selectedMonths = ref([]);
+const yearlyYear = ref(Number(today.slice(0, 4)));
+const yearlyMonthlySales = ref([]);
+const yearlyLoading = ref(false);
+const yearlyError = ref("");
 const errorMessage = ref("");
 const statusMessage = ref("");
 let requestVersion = 0;
+let yearlyRequestVersion = 0;
 
 watchForToast(errorMessage);
+
+const currentYear = Number(today.slice(0, 4));
+const currentMonth = Number(today.slice(5, 7));
+const monthOptions = Array.from({ length: 12 }, (_, index) => ({
+  value: index + 1,
+  shortLabel: new Intl.DateTimeFormat("id-ID", {
+    month: "short",
+    timeZone: "UTC"
+  }).format(new Date(Date.UTC(2020, index, 1))),
+  label: new Intl.DateTimeFormat("id-ID", {
+    month: "long",
+    timeZone: "UTC"
+  }).format(new Date(Date.UTC(2020, index, 1)))
+}));
+const yearOptions = Array.from(
+  { length: currentYear - 1999 },
+  (_, index) => currentYear - index
+);
+const availableMonths = computed(() => {
+  if (
+    !Number.isInteger(monthlyExportYear.value) ||
+    monthlyExportYear.value < 2000 ||
+    monthlyExportYear.value > currentYear
+  ) return [];
+  return monthlyExportYear.value === currentYear
+    ? monthOptions.slice(0, currentMonth)
+    : monthOptions;
+});
+const canExportMonthly = computed(() =>
+  Number.isInteger(monthlyExportYear.value) &&
+  monthlyExportYear.value >= 2000 &&
+  monthlyExportYear.value <= currentYear &&
+  selectedMonths.value.length > 0 &&
+  !monthlyExporting.value
+);
 
 const totalNetItemSalesAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.netItemSalesAmount, 0)
@@ -89,6 +139,45 @@ const chart = computed(() => {
   };
 });
 
+const yearlyChart = computed(() => {
+  const width = 940;
+  const height = 330;
+  const left = 78;
+  const right = 18;
+  const top = 24;
+  const bottom = 48;
+  const values = yearlyMonthlySales.value.map(month => month.netSales);
+  const minimum = Math.min(0, ...values);
+  let maximum = Math.max(0, ...values);
+  if (minimum === maximum) maximum = minimum + 1;
+  const span = maximum - minimum;
+  const plotHeight = height - top - bottom;
+  const baseline = top + maximum / span * plotHeight;
+  const step = (width - left - right) / 12;
+  const barWidth = Math.min(38, step * 0.62);
+  const bars = yearlyMonthlySales.value.map((month, index) => {
+    const valueY = top + (maximum - month.netSales) / span * plotHeight;
+    return {
+      ...month,
+      x: left + index * step + (step - barWidth) / 2,
+      y: Math.min(baseline, valueY),
+      height: Math.max(0, Math.abs(baseline - valueY)),
+      labelX: left + index * step + step / 2
+    };
+  });
+  const grid = [0, 1, 2, 3].map(index => {
+    const value = maximum - index / 3 * span;
+    return {
+      y: top + index / 3 * plotHeight,
+      label: new Intl.NumberFormat("id-ID", {
+        notation: "compact",
+        maximumFractionDigits: 1
+      }).format(value)
+    };
+  });
+  return { width, height, left, right, top, bottom, bars, grid, baseline, barWidth };
+});
+
 function formatDate(value) {
   if (!value) return "—";
   const [year, month, day] = value.split("-").map(Number);
@@ -117,6 +206,24 @@ async function fetchAllPages(buildQuery) {
   }
 }
 
+async function fetchBookkeepingData(range) {
+  return Promise.all([
+    fetchAllPages(() => supabase
+      .from("orders")
+      .select("id, created_at, customer_name, order_type, total, subtotal, discount_amount, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)))")
+      .gte("created_at", range.start)
+      .lt("created_at", range.end)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })),
+    fetchAllPages(() => supabase
+      .from("order_item_refunds")
+      .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
+      .gte("created_at", range.start)
+      .lt("created_at", range.end)
+      .order("created_at", { ascending: true }))
+  ]);
+}
+
 async function loadReport() {
   const request = ++requestVersion;
   loading.value = true;
@@ -125,21 +232,7 @@ async function loadReport() {
   try {
     if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
     const range = getBookkeepingDateRange(fromDate.value, toDate.value);
-    const [orders, refunds] = await Promise.all([
-      fetchAllPages(() => supabase
-        .from("orders")
-        .select("id, created_at, customer_name, order_type, total, subtotal, discount_amount, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)))")
-        .gte("created_at", range.start)
-        .lt("created_at", range.end)
-        .order("created_at", { ascending: true })
-        .order("id", { ascending: true })),
-      fetchAllPages(() => supabase
-        .from("order_item_refunds")
-        .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
-        .gte("created_at", range.start)
-        .lt("created_at", range.end)
-        .order("created_at", { ascending: true }))
-    ]);
+    const [orders, refunds] = await fetchBookkeepingData(range);
     if (request !== requestVersion) return;
     report.value = buildBookkeepingReport(orders, refunds, fromDate.value, toDate.value);
     statusMessage.value = `${formatCount(orders.length)} transaksi dan ${formatCount(refunds.length)} refund dimuat.`;
@@ -149,6 +242,95 @@ async function loadReport() {
     errorMessage.value = `Pembukuan gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
   } finally {
     if (request === requestVersion) loading.value = false;
+  }
+}
+
+async function loadYearlyReport() {
+  const request = ++yearlyRequestVersion;
+  yearlyLoading.value = true;
+  yearlyError.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const year = Number(yearlyYear.value);
+    const yearRange = getBookkeepingMonthDateRange(year, 1);
+    const yearEnd = getBookkeepingMonthDateRange(year, 12);
+    const range = getBookkeepingDateRange(yearRange.startDate, yearEnd.endDate);
+    const [orders, refunds] = await fetchBookkeepingData(range);
+    if (request !== yearlyRequestVersion) return;
+    const annualReport = buildBookkeepingReport(
+      orders,
+      refunds,
+      yearRange.startDate,
+      yearEnd.endDate
+    );
+    const monthlyTotals = new Map(monthOptions.map(month => [month.value, 0]));
+    annualReport.days.forEach(day => {
+      const month = Number(day.date.slice(5, 7));
+      monthlyTotals.set(month, monthlyTotals.get(month) + day.netSales);
+    });
+    yearlyMonthlySales.value = monthOptions.map(month => {
+      return {
+        ...month,
+        netSales: monthlyTotals.get(month.value)
+      };
+    });
+  } catch (error) {
+    if (request !== yearlyRequestVersion) return;
+    console.error("Gagal memuat tren pembukuan tahunan:", error);
+    yearlyError.value = `Grafik tahunan gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    if (request === yearlyRequestVersion) yearlyLoading.value = false;
+  }
+}
+
+function updateSelectedMonthsForYear() {
+  selectedMonths.value = availableMonths.value.map(month => month.value);
+}
+
+function openMonthlyExport() {
+  monthlyExportYear.value = currentYear;
+  updateSelectedMonthsForYear();
+  errorMessage.value = "";
+  monthlyExportOpen.value = true;
+}
+
+function closeMonthlyExport() {
+  if (!monthlyExporting.value) monthlyExportOpen.value = false;
+}
+
+async function exportMonthlyReport() {
+  if (!canExportMonthly.value) return;
+  monthlyExporting.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    const months = [...selectedMonths.value].sort((left, right) => left - right);
+    const monthRanges = months.map(month => ({
+      month,
+      ...getBookkeepingMonthDateRange(monthlyExportYear.value, month)
+    }));
+    const queryRange = getBookkeepingDateRange(
+      monthRanges[0].startDate,
+      monthRanges[monthRanges.length - 1].endDate
+    );
+    const [orders, refunds] = await fetchBookkeepingData(queryRange);
+    const reports = monthRanges.map(({ month }) =>
+      buildBookkeepingMonthlyReport(
+        orders,
+        refunds,
+        monthlyExportYear.value,
+        month
+      )
+    );
+    await downloadMonthlyBookkeepingWorkbook(reports);
+    statusMessage.value = `${reports.length} bulan berhasil diekspor dalam satu file Excel.`;
+    monthlyExportOpen.value = false;
+  } catch (error) {
+    console.error("Ekspor pembukuan bulanan gagal:", error);
+    errorMessage.value = `Ekspor laporan bulanan gagal: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    monthlyExporting.value = false;
   }
 }
 
@@ -167,7 +349,10 @@ async function exportReport() {
   }
 }
 
-onMounted(loadReport);
+onMounted(() => {
+  loadReport();
+  loadYearlyReport();
+});
 </script>
 
 <template>
@@ -178,15 +363,87 @@ onMounted(loadReport);
         <h1>Pembukuan</h1>
         <p class="muted">Rekap penjualan, refund, dan jumlah item berdasarkan tanggal transaksi.</p>
       </div>
-      <button
-        type="button"
-        class="primary-button bookkeeping-export"
-        :disabled="loading || exporting"
-        @click="exportReport"
-      >
-        {{ exporting ? "Membuat Excel..." : "Export Excel" }}
-      </button>
+      <div class="bookkeeping-export-actions">
+        <button
+          type="button"
+          class="primary-button bookkeeping-export"
+          :disabled="loading || exporting"
+          @click="exportReport"
+        >
+          {{ exporting ? "Membuat Excel..." : "Export Excel" }}
+        </button>
+        <button
+          type="button"
+          class="bookkeeping-monthly-trigger"
+          :disabled="loading || exporting || monthlyExporting"
+          @click="openMonthlyExport"
+        >
+          Export Laporan Bulanan
+        </button>
+      </div>
     </div>
+
+    <Transition name="bookkeeping-modal">
+      <div
+        v-if="monthlyExportOpen"
+        class="bookkeeping-modal-backdrop"
+        @click.self="closeMonthlyExport"
+      >
+        <form
+          class="bookkeeping-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bookkeeping-monthly-title"
+          @submit.prevent="exportMonthlyReport"
+        >
+          <header class="bookkeeping-modal-heading">
+            <div>
+              <h2 id="bookkeeping-monthly-title">Export Laporan Bulanan</h2>
+              <p>Pilih tahun dan bulan. Setiap bulan akan disusun berurutan ke bawah dalam satu file Excel.</p>
+            </div>
+            <button type="button" aria-label="Tutup" :disabled="monthlyExporting" @click="closeMonthlyExport">×</button>
+          </header>
+          <label class="bookkeeping-year-picker">
+            <span>Tahun</span>
+            <input
+              v-model.number="monthlyExportYear"
+              type="number"
+              min="2000"
+              :max="currentYear"
+              required
+              @change="updateSelectedMonthsForYear"
+            />
+          </label>
+          <fieldset class="bookkeeping-month-picker">
+            <legend>Pilih bulan</legend>
+            <label
+              v-for="month in monthOptions"
+              :key="month.value"
+              :class="{ 'bookkeeping-month-disabled': !availableMonths.some(item => item.value === month.value) }"
+            >
+              <input
+                v-model="selectedMonths"
+                type="checkbox"
+                :value="month.value"
+                :disabled="!availableMonths.some(item => item.value === month.value) || monthlyExporting"
+              />
+              <span>{{ month.label }}</span>
+            </label>
+          </fieldset>
+          <p v-if="errorMessage" class="bookkeeping-message bookkeeping-error" role="alert">
+            {{ errorMessage }}
+          </p>
+          <footer class="bookkeeping-modal-actions">
+            <button type="button" class="bookkeeping-cancel" :disabled="monthlyExporting" @click="closeMonthlyExport">
+              Batal
+            </button>
+            <button type="submit" class="primary-button bookkeeping-monthly-submit" :disabled="!canExportMonthly">
+              {{ monthlyExporting ? "Membuat Excel..." : `Export ${selectedMonths.length} Bulan` }}
+            </button>
+          </footer>
+        </form>
+      </div>
+    </Transition>
 
     <form class="card bookkeeping-filter" @submit.prevent="loadReport">
       <label>
@@ -239,6 +496,88 @@ onMounted(loadReport);
         <strong>{{ formatCurrency(report.totals.netSales) }}</strong>
       </article>
     </div>
+
+    <section class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading bookkeeping-yearly-heading">
+        <div>
+          <h2>Penjualan bersih per bulan</h2>
+          <p>Perbandingan penjualan bersih tiap bulan pada tahun yang dipilih.</p>
+        </div>
+        <label class="bookkeeping-year-picker">
+          <span>Tahun</span>
+          <select v-model.number="yearlyYear" :disabled="yearlyLoading" @change="loadYearlyReport">
+            <option v-for="year in yearOptions" :key="year" :value="year">{{ year }}</option>
+          </select>
+        </label>
+      </div>
+      <p v-if="yearlyError" class="bookkeeping-message bookkeeping-error" role="alert">
+        {{ yearlyError }}
+      </p>
+      <p v-else-if="yearlyLoading" class="bookkeeping-message" role="status">
+        Memuat rekap bulanan tahun {{ yearlyYear }}...
+      </p>
+      <template v-else>
+        <div class="bookkeeping-chart-wrap">
+          <svg
+            class="bookkeeping-chart bookkeeping-yearly-chart"
+            :viewBox="`0 0 ${yearlyChart.width} ${yearlyChart.height}`"
+            role="img"
+            :aria-label="`Grafik penjualan bersih per bulan tahun ${yearlyYear}`"
+          >
+            <g v-for="line in yearlyChart.grid" :key="line.y">
+              <line
+                :x1="yearlyChart.left"
+                :x2="yearlyChart.width - yearlyChart.right"
+                :y1="line.y"
+                :y2="line.y"
+                class="bookkeeping-chart-grid"
+              />
+              <text x="0" :y="line.y + 4" class="bookkeeping-chart-axis">
+                Rp {{ line.label }}
+              </text>
+            </g>
+            <line
+              :x1="yearlyChart.left"
+              :x2="yearlyChart.width - yearlyChart.right"
+              :y1="yearlyChart.baseline"
+              :y2="yearlyChart.baseline"
+              class="bookkeeping-yearly-baseline"
+            />
+            <rect
+              v-for="bar in yearlyChart.bars"
+              :key="bar.value"
+              :x="bar.x"
+              :y="bar.y"
+              :width="yearlyChart.barWidth"
+              :height="bar.height"
+              :class="[
+                'bookkeeping-yearly-bar',
+                { 'bookkeeping-yearly-bar-negative': bar.netSales < 0 }
+              ]"
+              rx="4"
+            >
+              <title>{{ bar.label }} {{ yearlyYear }}: {{ formatCurrency(bar.netSales) }}</title>
+            </rect>
+            <text
+              v-for="bar in yearlyChart.bars"
+              :key="`month-${bar.value}`"
+              :x="bar.labelX"
+              :y="yearlyChart.height - 14"
+              text-anchor="middle"
+              class="bookkeeping-chart-axis bookkeeping-yearly-month-label"
+            >
+              {{ bar.shortLabel }}
+            </text>
+          </svg>
+        </div>
+        <div class="bookkeeping-monthly-sales-grid">
+          <div v-for="month in yearlyMonthlySales" :key="month.value">
+            <span>{{ month.label }}</span>
+            <strong>{{ formatCurrency(month.netSales) }}</strong>
+          </div>
+        </div>
+      </template>
+    </section>
 
     <section class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
@@ -524,12 +863,39 @@ onMounted(loadReport);
 <style scoped>
 .bookkeeping-page { display: grid; gap: 16px; }
 .bookkeeping-heading { margin-bottom: 0; }
-.bookkeeping-heading .bookkeeping-export { flex: 0 0 auto; }
+.bookkeeping-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.bookkeeping-heading > div:first-child { flex: 1 1 320px; }
+.bookkeeping-export-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bookkeeping-heading .bookkeeping-export, .bookkeeping-heading .bookkeeping-monthly-trigger { flex: 0 0 auto; }
 .bookkeeping-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .bookkeeping-filter label { display: grid; min-width: 180px; gap: 6px; color: #53665e; font-size: 12px; font-weight: 700; }
 .bookkeeping-filter input { min-height: 40px; padding: 8px 10px; border: 1px solid #d5dfda; border-radius: 9px; color: #20352d; font: inherit; }
 .bookkeeping-filter button, .bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: white; cursor: pointer; font: inherit; font-weight: 700; }
 .bookkeeping-filter button:disabled, .bookkeeping-export:disabled { cursor: wait; opacity: .6; }
+.bookkeeping-monthly-trigger, .bookkeeping-cancel { min-height: 40px; padding: 9px 14px; border: 1px solid #cbd9d2; border-radius: 9px; background: #fff; color: #176b58; cursor: pointer; font: inherit; font-weight: 700; }
+.bookkeeping-monthly-trigger:disabled, .bookkeeping-cancel:disabled { cursor: wait; opacity: .6; }
+.bookkeeping-modal-backdrop { position: fixed; z-index: 1200; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: rgb(12 24 20 / 62%); }
+.bookkeeping-modal { display: grid; width: min(100%, 520px); max-height: min(90vh, 720px); gap: 18px; overflow-y: auto; padding: 22px; border: 1px solid #e3ebe7; border-radius: 16px; background: #fff; box-shadow: 0 24px 70px rgb(0 0 0 / 28%); }
+.bookkeeping-modal-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.bookkeeping-modal-heading h2, .bookkeeping-modal-heading p { margin: 0; }
+.bookkeeping-modal-heading h2 { color: #20352d; font-size: 19px; }
+.bookkeeping-modal-heading p { margin-top: 6px; color: #64746d; font-size: 13px; line-height: 1.5; }
+.bookkeeping-modal-heading > button { width: 34px; height: 34px; flex: 0 0 auto; border: 1px solid #d5dfda; border-radius: 50%; background: #fff; color: #36544a; cursor: pointer; font-size: 22px; line-height: 1; }
+.bookkeeping-year-picker { display: grid; max-width: 180px; gap: 6px; color: #53665e; font-size: 12px; font-weight: 700; }
+.bookkeeping-year-picker input, .bookkeeping-year-picker select { min-height: 40px; padding: 8px 10px; border: 1px solid #d5dfda; border-radius: 9px; color: #20352d; font: inherit; }
+.bookkeeping-year-picker select:disabled { cursor: wait; opacity: .65; }
+.bookkeeping-month-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 14px; border: 1px solid #e3ebe7; border-radius: 12px; }
+.bookkeeping-month-picker legend { padding: 0 5px; color: #36544a; font-size: 13px; font-weight: 750; }
+.bookkeeping-month-picker label { display: flex; align-items: center; gap: 8px; color: #30473d; font-size: 13px; text-transform: capitalize; }
+.bookkeeping-month-picker input { width: 16px; height: 16px; margin: 0; accent-color: #176b58; }
+.bookkeeping-month-disabled { color: #a7b2ac !important; }
+.bookkeeping-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.bookkeeping-monthly-submit { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: #fff; cursor: pointer; font: inherit; font-weight: 700; }
+.bookkeeping-monthly-submit:disabled { cursor: wait; opacity: .6; }
+.bookkeeping-modal-enter-active, .bookkeeping-modal-leave-active { transition: opacity .18s ease; }
+.bookkeeping-modal-enter-active .bookkeeping-modal, .bookkeeping-modal-leave-active .bookkeeping-modal { transition: opacity .18s ease, transform .2s cubic-bezier(.2, .8, .2, 1); }
+.bookkeeping-modal-enter-from, .bookkeeping-modal-leave-to { opacity: 0; }
+.bookkeeping-modal-enter-from .bookkeeping-modal, .bookkeeping-modal-leave-to .bookkeeping-modal { opacity: 0; transform: translateY(10px) scale(.97); }
 .bookkeeping-message { margin: 0; color: #176b58; font-size: 13px; }
 .bookkeeping-error { color: #a33; }
 .bookkeeping-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -541,6 +907,17 @@ onMounted(loadReport);
 .bookkeeping-card-heading p { margin: 5px 0 0; color: #64746d; font-size: 12px; }
 .bookkeeping-chart-wrap { overflow-x: auto; }
 .bookkeeping-chart { display: block; width: 100%; min-width: 540px; height: auto; }
+.bookkeeping-yearly-heading { display: flex; align-items: end; justify-content: space-between; gap: 14px; }
+.bookkeeping-yearly-heading .bookkeeping-year-picker { min-width: 140px; }
+.bookkeeping-yearly-chart { min-width: 760px; }
+.bookkeeping-yearly-baseline { stroke: #91a69b; stroke-width: 1.5; }
+.bookkeeping-yearly-bar { fill: #176b58; }
+.bookkeeping-yearly-bar-negative { fill: #bd554b; }
+.bookkeeping-yearly-month-label { text-transform: capitalize; }
+.bookkeeping-monthly-sales-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.bookkeeping-monthly-sales-grid > div { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid #e3ebe7; border-radius: 9px; }
+.bookkeeping-monthly-sales-grid span { color: #64746d; font-size: 12px; text-transform: capitalize; }
+.bookkeeping-monthly-sales-grid strong { font-size: 13px; overflow-wrap: anywhere; }
 .bookkeeping-chart-grid { stroke: #e3ebe7; stroke-width: 1; }
 .bookkeeping-chart-axis { fill: #64746d; font-size: 11px; }
 .bookkeeping-chart-line { stroke: #16735f; stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
@@ -555,7 +932,10 @@ onMounted(loadReport);
 .bookkeeping-empty { padding: 18px !important; color: #64746d; text-align: center !important; }
 @media (max-width: 760px) {
   .bookkeeping-heading { align-items: stretch; }
-  .bookkeeping-heading .bookkeeping-export { width: 100%; }
+  .bookkeeping-export-actions { width: 100%; }
+  .bookkeeping-heading .bookkeeping-export, .bookkeeping-heading .bookkeeping-monthly-trigger { flex: 1 1 100%; width: 100%; }
+  .bookkeeping-yearly-heading { align-items: stretch; flex-direction: column; }
+  .bookkeeping-yearly-heading .bookkeeping-year-picker { width: 100%; }
   .bookkeeping-filter { align-items: stretch; flex-direction: column; }
   .bookkeeping-filter label { width: 100%; }
   .bookkeeping-filter button { width: 100%; }
@@ -563,5 +943,10 @@ onMounted(loadReport);
 @media (max-width: 560px) {
   .bookkeeping-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bookkeeping-stat { padding: 13px; }
+  .bookkeeping-monthly-sales-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bookkeeping-modal { padding: 16px; }
+  .bookkeeping-month-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bookkeeping-modal-actions { flex-direction: column-reverse; }
+  .bookkeeping-modal-actions button { width: 100%; }
 }
 </style>

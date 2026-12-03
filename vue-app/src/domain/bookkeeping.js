@@ -49,6 +49,39 @@ export function getBookkeepingDateRange(startDate, endDate) {
   };
 }
 
+export function getBookkeepingMonthDateRange(year, month) {
+  if (
+    !Number.isInteger(year) ||
+    year < 2000 ||
+    year > 9999 ||
+    !Number.isInteger(month) ||
+    month < 1 ||
+    month > 12
+  ) {
+    throw new Error("Pilih tahun dan bulan yang valid.");
+  }
+  const monthText = String(month).padStart(2, "0");
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    startDate: `${year}-${monthText}-01`,
+    endDate: `${year}-${monthText}-${String(lastDay).padStart(2, "0")}`
+  };
+}
+
+export function buildBookkeepingMonthlyReport(orders, refunds, year, month) {
+  const { startDate, endDate } = getBookkeepingMonthDateRange(year, month);
+  const monthKey = startDate.slice(0, 7);
+  const inMonth = rows => (Array.isArray(rows) ? rows : []).filter(row =>
+    timestampDate(row.created_at).slice(0, 7) === monthKey
+  );
+  return buildBookkeepingReport(
+    inMonth(orders),
+    inMonth(refunds),
+    startDate,
+    endDate
+  );
+}
+
 function jakartaDateFromTimestamp(value) {
   const timestamp = new Date(value);
   return Number.isNaN(timestamp.getTime()) ? "" : getJakartaDate(timestamp);

@@ -47,6 +47,10 @@ const dashboardSalesPeriods = [
   { id: "7days", label: "7 hari" },
   { id: "month", label: "Bulan ini" }
 ];
+const dashboardSalesChartModes = [
+  { id: "daily", label: "Harian" },
+  { id: "monthly", label: "Bulanan" }
+];
 const roleLabels = {
   admin: "Admin",
   superadmin: "Superadmin",
@@ -111,6 +115,12 @@ const dashboardCatalogCount = ref(0);
 const dashboardShift = ref("");
 const dashboardShiftError = ref("");
 const dashboardSalesPeriod = ref("today");
+const dashboardSalesChartMode = ref("monthly");
+const dashboardSalesChartYear = ref(Number(dashboardDate.value.slice(0, 4)));
+const dashboardSalesChartDaily = ref([]);
+const dashboardSalesChartPending = ref(false);
+const dashboardSalesChartError = ref("");
+const dashboardSalesChartLoadedYear = ref(null);
 const dashboardSales = ref({
   total_sales: 0,
   order_count: 0,
@@ -125,6 +135,17 @@ const dashboardSales = ref({
 });
 const dashboardSalesPending = ref(false);
 const dashboardSalesError = ref("");
+const dashboardSalesMonths = Array.from({ length: 12 }, (_, index) => ({
+  value: index + 1,
+  label: new Intl.DateTimeFormat("id-ID", {
+    month: "long",
+    timeZone: "UTC"
+  }).format(new Date(Date.UTC(2020, index, 1)))
+}));
+const dashboardSalesChartYears = Array.from(
+  { length: Number(dashboardDate.value.slice(0, 4)) - 1999 },
+  (_, index) => Number(dashboardDate.value.slice(0, 4)) - index
+);
 const dashboardAttendanceStatus = ref("loading");
 const dashboardAttendanceError = ref("");
 const dashboardClockInDone = ref(false);
@@ -159,6 +180,7 @@ let realtimeRetryDelay = 1000;
 let realtimeGeneration = 0;
 let realtimeEverConnected = false;
 let dashboardSalesRefreshTimer;
+let dashboardSalesChartRequestVersion = 0;
 let loginExpiryTimer;
 let loginWarningTimer;
 let lastLoginActivityAt = 0;
@@ -269,6 +291,40 @@ const managementPages = computed(() =>
 const isAdmin = computed(() => role.value === "admin" || role.value === "superadmin");
 const isTester = computed(() => role.value === "tester");
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
+const dashboardSalesChartMonthly = computed(() => {
+  const totals = Array.from({ length: 12 }, () => 0);
+  dashboardSalesChartDaily.value.forEach(day => {
+    const month = Number(day.date.slice(5, 7));
+    if (month >= 1 && month <= 12) totals[month - 1] += day.total_sales;
+  });
+  return dashboardSalesMonths.map((month, index) => ({
+    label: month.label,
+    total_sales: totals[index]
+  }));
+});
+const dashboardSalesChartDailyRows = computed(() => {
+  const year = String(dashboardSalesChartYear.value);
+  const lastDate = dashboardSalesChartYear.value === Number(todayJakarta().slice(0, 4))
+    ? todayJakarta()
+    : `${year}-12-31`;
+  return dashboardSalesChartDaily.value
+    .filter(day => day.date.startsWith(`${year}-`) && day.date <= lastDate)
+    .slice(-30)
+    .map(day => ({
+      label: formatSalesDate(day.date),
+      total_sales: day.total_sales
+    }));
+});
+const dashboardSalesChartRows = computed(() =>
+  dashboardSalesChartMode.value === "monthly"
+    ? dashboardSalesChartMonthly.value
+    : dashboardSalesChartDailyRows.value
+);
+const dashboardSalesChartCaption = computed(() =>
+  dashboardSalesChartMode.value === "monthly"
+    ? `Penjualan setelah refund per bulan · ${dashboardSalesChartYear.value}`
+    : `Penjualan setelah refund per hari · 30 hari terakhir di ${dashboardSalesChartYear.value}`
+);
 const operationalDropdown = ref(null);
 const manageDropdown = ref(null);
 const operationalMenuOpen = ref(false);
@@ -374,9 +430,9 @@ function formatSalesDate(dateText) {
 }
 
 function salesBarWidth(amount) {
-  const maximum = Math.max(0, ...dashboardSales.value.daily_sales.map(day => Number(day.total_sales) || 0));
+  const maximum = Math.max(0, ...dashboardSalesChartRows.value.map(day => Number(day.total_sales) || 0));
   const value = Number(amount) || 0;
-  return maximum > 0 ? `${Math.max(value / maximum * 100, value > 0 ? 2 : 0)}%` : "0%";
+  return maximum > 0 ? `${Math.max(0, Math.min(value / maximum * 100, 100))}%` : "0%";
 }
 
 function validSalesNumber(value, label) {
@@ -478,6 +534,49 @@ async function loadDashboardSales(period = dashboardSalesPeriod.value) {
   }
 }
 
+async function loadDashboardSalesChart() {
+  const request = ++dashboardSalesChartRequestVersion;
+  dashboardSalesChartPending.value = true;
+  dashboardSalesChartError.value = "";
+  try {
+    const year = Number(dashboardSalesChartYear.value);
+    if (!dashboardSalesChartYears.includes(year)) {
+      throw new Error("Pilih tahun grafik yang valid.");
+    }
+    const { data, error } = await supabase.rpc("get_admin_sales_summary", {
+      p_start_date: `${year}-01-01`,
+      p_end_date: `${year}-12-31`
+    });
+    if (error) throw error;
+    if (!data || typeof data !== "object" || !Array.isArray(data.daily_sales)) {
+      throw new Error("Format tren penjualan dari Supabase tidak valid.");
+    }
+    const dailySales = data.daily_sales.map(day => ({
+      date: String(day.date),
+      total_sales: validSalesNumber(day.total_sales, "omzet harian")
+    }));
+    if (request !== dashboardSalesChartRequestVersion) return;
+    dashboardSalesChartDaily.value = dailySales;
+    dashboardSalesChartLoadedYear.value = year;
+  } catch (error) {
+    if (request !== dashboardSalesChartRequestVersion) return;
+    console.error("Gagal memuat tren penjualan dashboard:", error);
+    dashboardSalesChartError.value = `Grafik penjualan gagal dimuat: ${error.message}`;
+  } finally {
+    if (request === dashboardSalesChartRequestVersion) {
+      dashboardSalesChartPending.value = false;
+    }
+  }
+}
+
+function selectDashboardSalesChartMode(mode) {
+  if (!dashboardSalesChartModes.some(option => option.id === mode)) return;
+  dashboardSalesChartMode.value = mode;
+  if (dashboardSalesChartLoadedYear.value !== Number(dashboardSalesChartYear.value)) {
+    void loadDashboardSalesChart();
+  }
+}
+
 async function loadDashboardAttendance() {
   dashboardAttendanceStatus.value = "loading";
   dashboardAttendanceError.value = "";
@@ -529,7 +628,9 @@ async function loadDashboard() {
     const dashboardDetailLoads = Promise.all([
       loadDashboardShift(date),
       loadDashboardAttendance(),
-      isAdmin.value ? loadDashboardSales() : Promise.resolve()
+      isAdmin.value
+        ? Promise.all([loadDashboardSales(), loadDashboardSalesChart()])
+        : Promise.resolve()
     ]);
     if (isTester.value) {
       const database = JSON.parse(localStorage.getItem("diw_v02_testing") || '{"records":[]}');
@@ -1203,7 +1304,10 @@ function scheduleDashboardSalesRefresh() {
   if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
   dashboardSalesRefreshTimer = window.setTimeout(() => {
     dashboardSalesRefreshTimer = undefined;
-    if (activePage.value === "dashboard" && isAdmin.value) void loadDashboardSales();
+    if (activePage.value === "dashboard" && isAdmin.value) {
+      void loadDashboardSales();
+      void loadDashboardSalesChart();
+    }
   }, 180);
 }
 
@@ -2052,15 +2156,63 @@ onUnmounted(() => {
               </div>
               <div class="dashboard-sales-details">
                 <section class="card dashboard-sales-panel">
-                  <h2>Tren penjualan</h2>
-                  <p v-if="!dashboardSales.daily_sales.length" class="muted">Belum ada data penjualan.</p>
-                  <div v-else class="dashboard-sales-chart">
-                    <div v-for="day in dashboardSales.daily_sales" :key="day.date" class="dashboard-sales-chart-row">
-                      <span>{{ formatSalesDate(day.date) }}</span>
-                      <div class="dashboard-sales-bar-track" aria-hidden="true">
-                        <span :style="{ width: salesBarWidth(day.total_sales) }"></span>
+                  <div class="dashboard-sales-chart-heading">
+                    <div>
+                      <h2>Tren penjualan</h2>
+                      <p class="muted">{{ dashboardSalesChartCaption }}</p>
+                    </div>
+                    <div class="dashboard-sales-chart-controls">
+                      <div class="dashboard-period-filter" role="group" aria-label="Tampilan grafik penjualan">
+                        <button
+                          v-for="mode in dashboardSalesChartModes"
+                          :key="mode.id"
+                          type="button"
+                          :class="{ active: dashboardSalesChartMode === mode.id }"
+                          :aria-pressed="dashboardSalesChartMode === mode.id"
+                          :disabled="dashboardSalesChartPending"
+                          @click="selectDashboardSalesChartMode(mode.id)"
+                        >
+                          {{ mode.label }}
+                        </button>
                       </div>
-                      <strong>{{ formatCurrency(day.total_sales) }}</strong>
+                      <label class="dashboard-sales-chart-year">
+                        <span>Tahun</span>
+                        <select
+                          v-model.number="dashboardSalesChartYear"
+                          :disabled="dashboardSalesChartPending"
+                          @change="loadDashboardSalesChart"
+                        >
+                          <option v-for="year in dashboardSalesChartYears" :key="year" :value="year">
+                            {{ year }}
+                          </option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                  <div v-if="dashboardSalesChartError" class="dashboard-sales-error-actions">
+                    <p class="dashboard-sales-chart-error">{{ dashboardSalesChartError }}</p>
+                    <button
+                      class="dashboard-retry"
+                      type="button"
+                      :disabled="dashboardSalesChartPending"
+                      @click="loadDashboardSalesChart"
+                    >
+                      Coba lagi
+                    </button>
+                  </div>
+                  <p v-else-if="dashboardSalesChartPending" class="muted">
+                    Memuat tren penjualan {{ dashboardSalesChartYear }}...
+                  </p>
+                  <p v-else-if="!dashboardSalesChartRows.length" class="muted">
+                    Belum ada data penjualan.
+                  </p>
+                  <div v-else class="dashboard-sales-chart">
+                    <div v-for="row in dashboardSalesChartRows" :key="row.label" class="dashboard-sales-chart-row">
+                      <span>{{ row.label }}</span>
+                      <div class="dashboard-sales-bar-track" aria-hidden="true">
+                        <span :style="{ width: salesBarWidth(row.total_sales) }"></span>
+                      </div>
+                      <strong>{{ formatCurrency(row.total_sales) }}</strong>
                     </div>
                   </div>
                 </section>

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
   getBookkeepingDateRange,
+  getBookkeepingMonthDateRange,
   getJakartaDate
 } from "../src/domain/bookkeeping.js";
 
@@ -15,6 +17,67 @@ test("bookkeeping date ranges use inclusive Jakarta dates and exclusive UTC end 
   assert.equal(getJakartaDate(new Date("2026-11-10T17:30:00.000Z")), "2026-11-11");
   assert.throws(() => getBookkeepingDateRange("2026-02-30", "2026-03-01"));
   assert.throws(() => getBookkeepingDateRange("2026-11-12", "2026-11-11"));
+});
+
+test("monthly bookkeeping reports bucket orders and refunds by Jakarta month", () => {
+  const orders = [
+    {
+      id: 1,
+      created_at: "2026-01-31T16:59:00.000Z",
+      total: 1000,
+      subtotal: 1000,
+      payment_method_title: "Tunai",
+      order_items: [{
+        id: 10,
+        product_id: 1,
+        product_name: "Kopi",
+        quantity: 1,
+        price: 1000,
+        subtotal: 1000
+      }]
+    },
+    {
+      id: 2,
+      created_at: "2026-02-01T03:00:00.000Z",
+      total: 2000,
+      subtotal: 2000,
+      payment_method_title: "Tunai",
+      order_items: []
+    }
+  ];
+  const refunds = [{
+    created_at: "2026-02-02T03:00:00.000Z",
+    quantity: 1,
+    amount: 500,
+    order_item: {
+      id: 10,
+      product_id: 1,
+      product_name: "Kopi",
+      quantity: 1,
+      price: 1000,
+      subtotal: 1000,
+      order: {
+        id: 1,
+        created_at: "2026-01-31T16:59:00.000Z",
+        payment_method_title: "Tunai",
+        subtotal: 1000
+      }
+    }
+  }];
+
+  const january = buildBookkeepingMonthlyReport(orders, refunds, 2026, 1);
+  const february = buildBookkeepingMonthlyReport(orders, refunds, 2026, 2);
+
+  assert.deepEqual(getBookkeepingMonthDateRange(2028, 2), {
+    startDate: "2028-02-01",
+    endDate: "2028-02-29"
+  });
+  assert.equal(january.totals.grossSales, 1000);
+  assert.equal(january.totals.refundAmount, 0);
+  assert.equal(february.totals.grossSales, 2000);
+  assert.equal(february.totals.refundAmount, 500);
+  assert.equal(february.totals.netSales, 1500);
+  assert.throws(() => getBookkeepingMonthDateRange(2026, 13));
 });
 
 test("bookkeeping aggregates sales by order date and refunds by refund date", () => {
