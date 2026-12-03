@@ -1,3 +1,5 @@
+import { getBookkeepingRefundTaxColumnTitles } from "./bookkeeping.js";
+
 function excelColumnName(index) {
   let name = "";
   let column = index;
@@ -166,7 +168,13 @@ function addCurrencyFormat(sheet, columns, lastRow, firstRow = 2) {
   }
 }
 
+function hasReportRefunds(report) {
+  return Number(report.totals.quantityRefunded) > 0 ||
+    Number(report.totals.refundAmount) > 0;
+}
+
 function addReportSheets(workbook, report) {
+  const hasRefunds = hasReportRefunds(report);
   const summary = workbook.addWorksheet("Ringkasan");
   summary.columns = [
     { width: 28 }, { width: 22 }, { width: 20 }, { width: 20 },
@@ -185,6 +193,17 @@ function addReportSheets(workbook, report) {
   summary.addRow([]);
   summary.addRow(["Metrik", "Total"]);
   styleHeader(summary.getRow(6));
+  const categoryTotals = report.categorySalesRows.reduce((totals, row) => ({
+    grossSales: totals.grossSales + row.grossSales,
+    netSalesBeforeRefund: totals.netSalesBeforeRefund + row.netSalesBeforeRefund,
+    refundAmount: totals.refundAmount + row.refundAmount,
+    netSales: totals.netSales + row.netSales
+  }), {
+    grossSales: 0,
+    netSalesBeforeRefund: 0,
+    refundAmount: 0,
+    netSales: 0
+  });
   const summaryMetrics = [
     ["Jumlah Transaksi", report.totals.orderCount],
     ["Item Terjual", report.totals.quantitySold],
@@ -197,6 +216,9 @@ function addReportSheets(workbook, report) {
     ["Diskon/Promo", report.totals.discount],
     ["Nominal Refund", report.totals.refundAmount],
     ["Penjualan Kotor Akhir", report.totals.grossSales - report.totals.refundAmount],
+    ...(hasRefunds
+      ? [["Penjualan Bersih Sebelum Refund", report.totals.netSalesBeforeRefund]]
+      : []),
     ["Penjualan Bersih", report.totals.netSales]
   ];
   summaryMetrics.forEach((metric, index) => {
@@ -205,6 +227,43 @@ function addReportSheets(workbook, report) {
       row.getCell(2).numFmt = '"Rp" #,##0;[Red]-"Rp" #,##0';
     }
   });
+  const categorySectionTitle = summary.addRow(["Rekap Kategori"]);
+  categorySectionTitle.getCell(1).font = { bold: true, size: 13 };
+  const categoryHeaderRow = summary.addRow([
+    "Kelompok Menu",
+    "Penjualan Kotor + Pajak",
+    ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
+    "Nominal Refund Bersih",
+    "Penjualan Bersih (tanpa pajak)"
+  ]);
+  styleHeader(categoryHeaderRow);
+  report.categorySalesRows.forEach(row => {
+    summary.addRow([
+      row.menuGroup,
+      row.grossSales,
+      ...(hasRefunds ? [row.netSalesBeforeRefund] : []),
+      row.refundAmount,
+      row.netSales
+    ]);
+  });
+  const categoryTotalsRow = summary.addRow([
+    "Total:",
+    categoryTotals.grossSales,
+    ...(hasRefunds ? [categoryTotals.netSalesBeforeRefund] : []),
+    categoryTotals.refundAmount,
+    categoryTotals.netSales
+  ]);
+  styleTotal(categoryTotalsRow);
+  const categoryCurrencyColumns = [2];
+  let categoryColumn = 3;
+  if (hasRefunds) categoryCurrencyColumns.push(categoryColumn++);
+  categoryCurrencyColumns.push(categoryColumn++, categoryColumn);
+  addCurrencyFormat(
+    summary,
+    categoryCurrencyColumns,
+    categoryTotalsRow.number,
+    categoryHeaderRow.number + 1
+  );
   const paymentSectionTitle = summary.addRow(["Ringkasan Pembayaran"]);
   paymentSectionTitle.getCell(1).font = { bold: true, size: 13 };
   summary.addRow([]);
@@ -214,6 +273,7 @@ function addReportSheets(workbook, report) {
   const paymentHeaders = [
     "Metode Pembayaran",
     "Penjualan Kotor",
+    ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
     "Refund",
     ...(hasPaymentRefunds ? ["Penjualan Kotor - Refund"] : []),
     "Bersih"
@@ -224,6 +284,7 @@ function addReportSheets(workbook, report) {
     summary.addRow([
       payment.title,
       payment.grossAmount,
+      ...(hasRefunds ? [payment.netAmountBeforeRefund] : []),
       payment.refundAmount,
       ...(hasPaymentRefunds
         ? [payment.grossAmount - payment.refundAmount]
@@ -231,11 +292,17 @@ function addReportSheets(workbook, report) {
       payment.netAmount
     ]);
   });
+  const paymentCurrencyColumns = [2];
+  let paymentColumn = 3;
+  if (hasRefunds) paymentCurrencyColumns.push(paymentColumn++);
+  paymentCurrencyColumns.push(paymentColumn++);
+  if (hasPaymentRefunds) paymentCurrencyColumns.push(paymentColumn++);
+  paymentCurrencyColumns.push(paymentColumn);
   addCurrencyFormat(
     summary,
-    hasPaymentRefunds ? [2, 3, 4, 5] : [2, 3, 4],
+    paymentCurrencyColumns,
     summary.rowCount,
-    17
+    paymentHeaderRow.number + 1
   );
   summary.addRow([]);
   const itemSummaryTitle = summary.addRow(["Rekap Item Terjual"]);
@@ -320,21 +387,36 @@ function addReportSheets(workbook, report) {
   items.autoFilter.to.row = Math.max(1, itemTotals.number - 1);
 
   const nominal = workbook.addWorksheet("Rekap Nominal");
-  nominal.mergeCells("A1:H1");
+  const hasItemRefunds = report.itemRows.some(item => item.quantityRefunded > 0);
+  const refundTaxColumnTitles = getBookkeepingRefundTaxColumnTitles(report.taxColumns);
+  const nominalColumnCount = 8 + (hasRefunds ? 1 : 0) + (hasItemRefunds ? 2 : 0);
+  nominal.mergeCells(1, 1, 1, nominalColumnCount);
   nominal.getCell("A1").value =
-    "Penjualan item bersih mengurangi nilai produk yang direfund (sebelum pajak/biaya); nominal refund mencakup alokasi pajak/biaya.";
+    "Penjualan item kotor sebelum diskon dan termasuk pajak; penjualan dan refund bersih tidak mencakup pajak.";
   nominal.getCell("A1").font = { italic: true, color: { argb: "FF596B63" } };
-  nominal.columns = [34, 22, 14, 14, 14, 24, 22, 24].map(width => ({ width }));
+  nominal.columns = [
+    34, 22, 14, 14, 14, 24,
+    ...(hasRefunds ? [24] : []),
+    22,
+    ...(hasItemRefunds ? [22, 22] : []),
+    24
+  ].map(width => ({ width }));
   nominal.addRow([]);
   nominal.addRow([
     "Item Name", "Category", "Qty Terjual", "Qty Refund", "Qty Bersih",
-    "Penjualan Item Kotor", "Nominal Refund", "Penjualan Item Bersih"
+    "Penjualan Item Kotor + Pajak",
+    ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
+    "Nominal Refund Bersih",
+    ...(hasItemRefunds
+      ? [refundTaxColumnTitles.tax, refundTaxColumnTitles.additionalFee]
+      : []),
+    "Penjualan Item Bersih"
   ]);
   styleHeader(nominal.getRow(3));
   nominal.views = [{ state: "frozen", ySplit: 3 }];
   nominal.autoFilter = {
     from: { row: 3, column: 1 },
-    to: { row: 3, column: 8 }
+    to: { row: 3, column: nominalColumnCount }
   };
   report.itemRows.forEach(item => nominal.addRow([
     item.name,
@@ -342,29 +424,59 @@ function addReportSheets(workbook, report) {
     item.quantitySold,
     item.quantityRefunded,
     item.netQuantity,
-    item.itemSalesAmount,
+    item.grossItemSalesAmount,
+    ...(hasRefunds ? [item.netItemSalesBeforeRefundAmount] : []),
     item.refundAmount,
+    ...(hasItemRefunds ? [item.refundTaxAmount, item.refundTaxServiceAmount] : []),
     item.netItemSalesAmount
   ]));
+  const refundTotals = report.itemRows.reduce((total, item) => total + item.refundAmount, 0);
   const nominalTotals = nominal.addRow([
     "Totals:", "",
     report.totals.quantitySold,
     report.totals.quantityRefunded,
     report.totals.quantitySold - report.totals.quantityRefunded,
-    report.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0),
-    report.totals.refundAmount,
+    report.itemRows.reduce((total, item) => total + item.grossItemSalesAmount, 0),
+    ...(hasRefunds
+      ? [report.itemRows.reduce((total, item) =>
+        total + item.netItemSalesBeforeRefundAmount, 0)]
+      : []),
+    refundTotals,
+    ...(hasItemRefunds
+      ? [
+          report.itemRows.reduce((total, item) => total + item.refundTaxAmount, 0),
+          report.itemRows.reduce((total, item) => total + item.refundTaxServiceAmount, 0)
+        ]
+      : []),
     report.itemRows.reduce((total, item) => total + item.netItemSalesAmount, 0)
   ]);
   styleTotal(nominalTotals);
-  addCurrencyFormat(nominal, [6, 7, 8], nominal.rowCount, 4);
+  const nominalCurrencyColumns = [6];
+  let nominalColumn = 7;
+  if (hasRefunds) nominalCurrencyColumns.push(nominalColumn++);
+  nominalCurrencyColumns.push(nominalColumn++);
+  if (hasItemRefunds) nominalCurrencyColumns.push(nominalColumn++, nominalColumn++);
+  nominalCurrencyColumns.push(nominalColumn);
+  addCurrencyFormat(
+    nominal,
+    nominalCurrencyColumns,
+    nominal.rowCount,
+    4
+  );
   nominal.autoFilter.from.row = 3;
   nominal.autoFilter.to.row = Math.max(3, nominalTotals.number - 1);
 
   const daily = workbook.addWorksheet("Rekap Harian");
   setupTable(daily, [
     "Tanggal", "Transaksi", "Qty Terjual", "Qty Refund",
-    "Penjualan Kotor", "Diskon/Promo", "Refund", "Penjualan Bersih"
-  ], [16, 14, 14, 14, 22, 20, 20, 22]);
+    "Penjualan Kotor", "Diskon/Promo",
+    ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
+    "Refund", "Penjualan Bersih"
+  ], [
+    16, 14, 14, 14, 22, 20,
+    ...(hasRefunds ? [24] : []),
+    20, 22
+  ]);
   report.days.forEach(day => daily.addRow([
     day.date,
     day.orderCount,
@@ -372,6 +484,7 @@ function addReportSheets(workbook, report) {
     day.quantityRefunded,
     day.grossSales,
     day.discount,
+    ...(hasRefunds ? [day.netSalesBeforeRefund] : []),
     day.refundAmount,
     day.netSales
   ]));
@@ -382,25 +495,57 @@ function addReportSheets(workbook, report) {
     report.totals.quantityRefunded,
     report.totals.grossSales,
     report.totals.discount,
+    ...(hasRefunds ? [report.totals.netSalesBeforeRefund] : []),
     report.totals.refundAmount,
     report.totals.netSales
   ]);
   styleTotal(dailyTotals);
-  addCurrencyFormat(daily, [5, 6, 7, 8], daily.rowCount, 2);
+  addCurrencyFormat(
+    daily,
+    hasRefunds ? [5, 6, 7, 8, 9] : [5, 6, 7, 8],
+    daily.rowCount,
+    2
+  );
   daily.autoFilter.to.row = Math.max(1, dailyTotals.number - 1);
 
   const taxes = workbook.addWorksheet("Rekap Pajak");
-  const taxHeaders = ["Tanggal", ...report.taxColumns.map(charge => charge.title), "Total"];
-  const taxWidths = [16, ...report.taxColumns.map(() => 20), 22];
+  const taxHeaders = [
+    "Tanggal",
+    ...report.taxColumns.flatMap(charge => hasRefunds
+      ? [`${charge.title} Sebelum Refund`, `${charge.title} Setelah Refund`]
+      : [charge.title]),
+    ...(hasRefunds ? ["Total Sebelum Refund"] : []),
+    hasRefunds ? "Total Setelah Refund" : "Total"
+  ];
+  const taxWidths = [
+    16,
+    ...report.taxColumns.flatMap(() => hasRefunds ? [20, 20] : [20]),
+    ...(hasRefunds ? [22] : []),
+    22
+  ];
   setupTable(taxes, taxHeaders, taxWidths);
   report.taxRows.forEach(row => {
-    taxes.addRow([row.date, ...row.amounts, row.total]);
+    taxes.addRow([
+      row.date,
+      ...report.taxColumns.flatMap((charge, index) => hasRefunds
+        ? [row.amountsBeforeRefund[index], row.amounts[index]]
+        : [row.amounts[index]]),
+      ...(hasRefunds ? [row.totalBeforeRefund] : []),
+      row.total
+    ]);
   });
-  const taxTotals = taxes.addRow(["Totals:", ...report.taxTotals, report.taxGrandTotal]);
+  const taxTotals = taxes.addRow([
+    "Totals:",
+    ...report.taxColumns.flatMap((charge, index) => hasRefunds
+      ? [report.taxTotalsBeforeRefund[index], report.taxTotals[index]]
+      : [report.taxTotals[index]]),
+    ...(hasRefunds ? [report.taxGrandTotalBeforeRefund] : []),
+    report.taxGrandTotal
+  ]);
   styleTotal(taxTotals);
   addCurrencyFormat(
     taxes,
-    Array.from({ length: report.taxColumns.length + 1 }, (_, index) => index + 2),
+    Array.from({ length: taxHeaders.length - 1 }, (_, index) => index + 2),
     taxes.rowCount,
     2
   );
@@ -586,7 +731,7 @@ export async function createBookkeepingWorkbookBuffer(report) {
   return injectLineCharts(buffer, [{
     days: report.days,
     sheetName: "Rekap Harian",
-    valueColumn: 8,
+    valueColumn: hasReportRefunds(report) ? 9 : 8,
     dataStartRow: 2,
     anchorRow: 2
   }]);

@@ -12,6 +12,7 @@ import {
   isWithinAttendanceGeofence
 } from "../domain/attendanceGeofence.js";
 import { watchForToast } from "../domain/toast.js";
+import DateRangePicker from "./DateRangePicker.vue";
 
 const ATTENDANCE_PHOTO_BUCKET = "attendance-photos";
 const MAX_PHOTO_SIZE = 5 * 1024 * 1024;
@@ -457,6 +458,12 @@ async function loadCurrentAttendance() {
   } finally {
     loadingToday.value = false;
   }
+}
+
+function handleRecordsDateRange(range) {
+  startDate.value = range.start;
+  endDate.value = range.end;
+  void loadRecords();
 }
 
 async function reloadAttendance() {
@@ -1063,19 +1070,14 @@ onUnmounted(() => {
             {{ isAdmin ? "Admin dapat melihat waktu dan foto absensi seluruh karyawan." : "Foto detail hanya dapat dilihat oleh kamu dan Admin." }}
           </p>
         </div>
-        <form class="attendance-date-filter" @submit.prevent="loadRecords">
-          <label>
-            Dari tanggal
-            <input v-model="startDate" type="date" required />
-          </label>
-          <label>
-            Sampai tanggal
-            <input v-model="endDate" type="date" required />
-          </label>
-          <button class="secondary-button" type="submit" :disabled="loadingRecords">
-            {{ loadingRecords ? "Memuat..." : "Tampilkan" }}
-          </button>
-        </form>
+        <div class="attendance-date-filter">
+          <DateRangePicker
+            :start-date="startDate"
+            :end-date="endDate"
+            :loading="loadingRecords"
+            @select="handleRecordsDateRange"
+          />
+        </div>
       </div>
 
       <p v-if="recordsError" class="attendance-error" role="alert">{{ recordsError }}</p>
@@ -1250,7 +1252,7 @@ onUnmounted(() => {
 .attendance-map-coordinates { flex: 1 1 100%; }
 .attendance-location-note { margin: 0; color: #6b7b82; font-size: 12px; }
 .attendance-clock-status { display: grid; gap: 5px; }
-.attendance-clock-status > span, .attendance-date-filter label { color: #53656c; font-size: 12px; font-weight: 700; }
+.attendance-clock-status > span { color: #53656c; font-size: 12px; font-weight: 700; }
 .attendance-clock-status strong { font-size: 20px; }
 .attendance-clock-status small { color: #9c3d35; }
 .attendance-present { color: #16803c; }
@@ -1268,8 +1270,7 @@ onUnmounted(() => {
 .attendance-history-heading h2 { margin: 0; font-size: 18px; }
 .attendance-history-heading p { margin: 5px 0 0; }
 .attendance-date-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
-.attendance-date-filter label { display: grid; gap: 6px; }
-.attendance-date-filter input { min-height: 40px; padding: 8px 10px; border: 1px solid #dfe7e6; border-radius: 9px; background: #fff; color: #172a33; font: inherit; }
+.attendance-date-filter .date-range-picker { width: min(100%, 320px); }
 .attendance-table-wrap { overflow-x: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
 .attendance-table { width: 100%; min-width: 640px; border-collapse: collapse; }
 .attendance-table th, .attendance-table td { padding: 11px 12px; border-bottom: 1px solid #edf1f0; text-align: left; vertical-align: middle; }
@@ -1303,8 +1304,7 @@ onUnmounted(() => {
 .attendance-photo-card p { margin: 0; color: #6b7b82; font-size: 12px; }
 @media (max-width: 600px) {
   .attendance-history-heading { align-items: stretch; }
-  .attendance-date-filter label { flex: 1 1 140px; }
-  .attendance-date-filter button { flex: 1 1 100%; }
+  .attendance-date-filter .date-range-picker { width: 100%; min-width: 0; }
   .attendance-actions button { flex: 1 1 120px; }
 }
 </style>

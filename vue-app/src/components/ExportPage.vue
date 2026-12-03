@@ -12,6 +12,7 @@ import {
   normalizeInventoryColumnLayout,
   summarizeInventoryMovements
 } from "../domain/inventory.js";
+import DateRangePicker from "./DateRangePicker.vue";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -30,6 +31,16 @@ const exporting = ref(false);
 const errorMessage = ref("");
 watchForToast(errorMessage);
 const statusMessage = ref("");
+
+function handleExportDateRange(range) {
+  from.value = range.start;
+  to.value = range.end;
+}
+
+function clearExportDateRange() {
+  from.value = "";
+  to.value = "";
+}
 
 const area = computed(() => {
   const requested = props.canSelectArea ? props.selectedArea : props.role;
@@ -624,14 +635,14 @@ watch(area, () => {
 
     <div class="panel export-panel">
       <div class="export-toolbar">
-        <label class="field">
-          <span>Dari tanggal</span>
-          <input v-model="from" type="date" :disabled="exporting">
-        </label>
-        <label class="field">
-          <span>Sampai tanggal</span>
-          <input v-model="to" type="date" :disabled="exporting">
-        </label>
+        <DateRangePicker
+          :start-date="from"
+          :end-date="to"
+          :loading="exporting"
+          clearable
+          @select="handleExportDateRange"
+          @clear="clearExportDateRange"
+        />
         <button class="primary-button" type="button" :disabled="!canExport" @click="exportExcel">
           {{ exporting ? "Menyiapkan..." : "Download Excel" }}
         </button>
@@ -657,8 +668,8 @@ watch(area, () => {
   flex-wrap: wrap;
 }
 .export-toolbar { justify-content: flex-start; }
-.area-picker,
-.field { display: grid; gap: 6px; min-width: 180px; }
+.area-picker { display: grid; gap: 6px; min-width: 180px; }
+.export-toolbar .date-range-picker { width: min(100%, 320px); }
 .export-panel { display: grid; gap: 10px; }
 .muted { margin: 0; color: var(--muted, #667085); }
 </style>

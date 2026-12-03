@@ -155,7 +155,7 @@ const activeDraftOrderId = ref("");
 const historyDate = ref(toLocalDateInput(new Date()));
 const shiftSessions = ref([]);
 const selectedShiftId = ref("");
-const shiftHistoryFilter = ref("last7days");
+const shiftHistoryFilter = ref("today");
 const shiftHistoryDate = ref(toLocalDateInput(new Date()));
 const openingCashInput = ref("");
 const closingCashInput = ref("");
@@ -378,6 +378,7 @@ const loadingProducts = ref(false);
 const loadingOrders = ref(false);
 const checkingOut = ref(false);
 const checkoutRequestId = ref("");
+const reservationSaveRequest = ref({ id: "", signature: "" });
 const completedOrder = ref(null);
 const checkoutPreviewCreatedAt = ref("");
 const receiptWarning = ref("");
@@ -524,7 +525,18 @@ const reservationPayment = computed(() =>
   )
 );
 const activeReservationProgress = computed(() =>
-  getReservationProgress(activeReservation.value, activeReservation.value?.orders || [])
+  getReservationProgress(
+    activeReservation.value,
+    activeReservation.value?.orders || [],
+    activeReservation.value?.pending_orders || []
+  )
+);
+const activeReservationPendingTotal = computed(() =>
+  (activeReservation.value?.pending_orders || [])
+    .reduce((total, order) => total + (Number(order.total) || 0), 0)
+);
+const hasLoadedOpenBill = computed(() =>
+  cart.value.some(item => Boolean(item.pendingOrderId))
 );
 const selectedPaymentMethod = computed(() => paymentMethods.value.find(
   method => String(method.id) === String(selectedPaymentMethodId.value)
@@ -1993,7 +2005,10 @@ function selectReservation(reservation) {
   }
   activeReservation.value = {
     ...reservation,
-    deposit_balance: Number(reservation.deposit_balance) || 0
+    deposit_balance: Number(reservation.deposit_balance) || 0,
+    pending_orders: reservation.pending_orders ||
+      reservation.kasir_reservation_pending_orders ||
+      []
   };
   customerName.value = "";
   orderType.value = "Dine In";
@@ -2001,11 +2016,175 @@ function selectReservation(reservation) {
   statusMessage.value = `Keranjang terhubung ke reservasi ${reservation.customer_name}.`;
 }
 
+function resetCancelledReservation(reservationId) {
+  if (activeReservation.value?.id !== reservationId) return;
+  activeReservation.value = null;
+  clearCurrentOrder();
+  selectedPaymentMethodId.value = null;
+  completedOrder.value = null;
+  receiptWarning.value = "";
+  customerDialogStep.value = "";
+  activeView.value = "menu";
+  errorMessage.value = "";
+  statusMessage.value = "Reservasi dibatalkan. Keranjang dikosongkan.";
+}
+
+function getSavedReservationCartItems() {
+  const pendingOrders = activeReservation.value?.pending_orders || [];
+  return pendingOrders.flatMap(order => (order.items || []).map((savedItem, index) => {
+    const productId = Number(savedItem.product_id);
+    const product = products.value.find(item => Number(item.id) === productId);
+    if (!product) {
+      throw new Error(`Menu ID ${savedItem.product_id} tidak tersedia untuk bill ini.`);
+    }
+
+    const recipeChoices = [];
+    const recipeModifiers = [];
+    for (const selection of savedItem.recipe_choices || []) {
+      if (selection.choice_id) {
+        const group = (product.recipe_choices || [])
+          .find(choice => String(choice.id) === String(selection.choice_id));
+        const option = group?.options?.find(item =>
+          String(item.id) === String(selection.option_id)
+        );
+        if (!group || !option) {
+          throw new Error(`Pilihan bahan untuk menu ${product.name} sudah berubah.`);
+        }
+        recipeChoices.push({
+          choiceId: selection.choice_id,
+          optionId: selection.option_id,
+          optionName: option.name || ""
+        });
+      } else if (selection.modifier_id) {
+        const modifier = (product.recipe_modifiers || [])
+          .find(item => String(item.id) === String(selection.modifier_id));
+        if (!modifier) {
+          throw new Error(`Modifier untuk menu ${product.name} sudah berubah.`);
+        }
+        recipeModifiers.push({ ...modifier });
+      } else {
+        throw new Error(`Pilihan menu ${product.name} tidak valid.`);
+      }
+    }
+
+    return {
+      cartItemId: savedItem.cart_item_id || `pending-${order.id}-${index}`,
+      pendingOrderId: order.id,
+      id: product.id,
+      name: product.name,
+      price: Number(product.price),
+      quantity: Number(savedItem.quantity),
+      promoFreeQuantity: 0,
+      customizationOptions: Array.isArray(savedItem.customization_options)
+        ? [...savedItem.customization_options]
+        : [],
+      customizationNote: savedItem.customization_note || "",
+      recipeChoices,
+      recipeModifiers
+    };
+  }));
+}
+
+function loadSavedReservationBill() {
+  if (!activeReservation.value || hasLoadedOpenBill.value) return false;
+  const pendingOrders = activeReservation.value.pending_orders || [];
+  if (!pendingOrders.length) return false;
+  if (activeDraftOrderId.value) {
+    errorMessage.value = "Selesaikan order berjalan sebelum membuka bill reservasi.";
+    return false;
+  }
+  try {
+    cart.value = [...getSavedReservationCartItems(), ...cart.value];
+    checkoutRequestId.value = "";
+    statusMessage.value = "Pesanan tersimpan digabungkan ke keranjang untuk checkout.";
+    return true;
+  } catch (error) {
+    console.error("Gagal membuka bill reservasi:", error);
+    errorMessage.value = `Bill reservasi gagal dibuka: ${error.message}`;
+    return false;
+  }
+}
+
 function clearReservation() {
   activeReservation.value = null;
   customerName.value = "";
   orderType.value = "";
   statusMessage.value = "Reservasi dilepas dari keranjang.";
+}
+
+async function saveReservationCart() {
+  if (!activeReservation.value || activeReservation.value.bill_mode !== "open_bill") return;
+  if (!cart.value.length || checkingOut.value) return;
+  if (activeDraftOrderId.value) {
+    errorMessage.value = "Selesaikan atau batalkan order berjalan sebelum menyimpan ke reservasi.";
+    return;
+  }
+  if (hasLoadedOpenBill.value) {
+    errorMessage.value = "Checkout bill yang sudah dimuat sebelum menyimpan pesanan baru.";
+    return;
+  }
+  if (appliedPromotion.value) {
+    errorMessage.value = "Simpan keranjang tanpa promo. Promo dapat dipilih saat checkout akhir.";
+    return;
+  }
+
+  checkingOut.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    const items = cart.value.map(item => ({
+      cart_item_id: item.cartItemId,
+      product_id: item.id,
+      quantity: item.quantity,
+      promo_free_quantity: 0,
+      notes: cartItemNotes(item),
+      recipe_choices: [
+        ...(item.recipeChoices || []).map(choice => ({
+          choice_id: choice.choiceId,
+          option_id: choice.optionId
+        })),
+        ...(item.recipeModifiers || []).map(modifier => ({
+          modifier_id: modifier.id
+        }))
+      ],
+      customization_options: [...(item.customizationOptions || [])],
+      customization_note: item.customizationNote || ""
+    }));
+    const signature = `${activeReservation.value.id}:${JSON.stringify(items)}`;
+    if (reservationSaveRequest.value.signature !== signature) {
+      reservationSaveRequest.value = {
+        id: crypto.randomUUID(),
+        signature
+      };
+    }
+    const { data, error } = await supabase.rpc("save_kasir_reservation_order", {
+      p_reservation_id: activeReservation.value.id,
+      p_save_id: reservationSaveRequest.value.id,
+      p_items: items
+    });
+    if (error) throw error;
+    if (!data?.id || !Array.isArray(data.items)) {
+      throw new Error("Respons penyimpanan Open Bill Supabase tidak valid.");
+    }
+    activeReservation.value = {
+      ...activeReservation.value,
+      status: "in_progress",
+      pending_orders: [
+        ...(activeReservation.value.pending_orders || [])
+          .filter(order => String(order.id) !== String(data.id)),
+        data
+      ]
+    };
+    reservationSaveRequest.value = { id: "", signature: "" };
+    clearCurrentOrder();
+    statusMessage.value = `Keranjang tersimpan ke reservasi · progres bertambah ${formatRupiah(data.total)}.`;
+  } catch (error) {
+    console.error("Gagal menyimpan keranjang reservasi:", error);
+    errorMessage.value = `Keranjang reservasi gagal disimpan: ${error.message}`;
+  } finally {
+    checkingOut.value = false;
+  }
 }
 
 function parkCurrentOrder() {
@@ -2428,6 +2607,10 @@ function cartItemNotes(item) {
 }
 
 function openCartItemCustomization(item) {
+  if (item.pendingOrderId) {
+    errorMessage.value = "Item bill tersimpan tidak dapat diedit sebelum pembayaran.";
+    return;
+  }
   editingCartItem.value = item;
   editingCartProduct.value = products.value.find(product => product.id === item.id) || null;
   isAddingCartItem.value = false;
@@ -2537,6 +2720,10 @@ function saveCartItemCustomization() {
 function changeQuantity(cartItemId, amount) {
   const item = cart.value.find(cartItem => cartItem.cartItemId === cartItemId);
   if (!item) return;
+  if (item.pendingOrderId) {
+    errorMessage.value = "Item bill tersimpan tidak dapat diedit sebelum pembayaran.";
+    return;
+  }
   const nextQuantity = item.quantity + amount;
   const product = products.value.find(menuItem => menuItem.id === item.id);
   if (nextQuantity > item.quantity && product?.is_sold_out) {
@@ -2564,6 +2751,12 @@ function changeQuantity(cartItemId, amount) {
 }
 
 function removeFromCart(cartItemId) {
+  if (cart.value.some(item =>
+    item.cartItemId === cartItemId && item.pendingOrderId
+  )) {
+    errorMessage.value = "Item bill tersimpan tidak dapat dihapus sebelum pembayaran.";
+    return;
+  }
   checkoutRequestId.value = "";
   cart.value = cart.value.filter(item => item.cartItemId !== cartItemId);
 }
@@ -2617,6 +2810,12 @@ function saveCustomerDetails() {
 }
 
 function checkout() {
+  if (
+    activeReservation.value?.bill_mode === "open_bill" &&
+    activeReservation.value.pending_orders?.length &&
+    !hasLoadedOpenBill.value &&
+    !loadSavedReservationBill()
+  ) return;
   if (!cart.value.length || checkingOut.value) return;
   if (chargesLoading.value || !chargesLoaded.value || chargesError.value) return;
   if (appliedPromotion.value && !promotionCalculation.value.valid) {
@@ -2648,6 +2847,11 @@ function checkout() {
   ) {
     selectedPaymentMethodId.value = paymentMethods.value[0].id;
   }
+}
+
+function checkoutSavedReservationBill() {
+  if (!loadSavedReservationBill()) return;
+  checkout();
 }
 
 function selectPaymentMethod(methodId) {
@@ -2806,6 +3010,10 @@ async function confirmPayment() {
       p_customer_name: customerName.value,
       p_order_type: orderType.value,
       p_items: cart.value.map(item => ({
+        cart_item_id: item.cartItemId,
+        ...(item.pendingOrderId
+          ? { pending_order_id: item.pendingOrderId }
+          : {}),
         product_id: item.id,
         quantity: item.quantity,
         promo_free_quantity: Number(item.promoFreeQuantity) || 0,
@@ -2879,6 +3087,7 @@ async function confirmPayment() {
         ...activeReservation.value,
         deposit_balance: Number(result.deposit_remaining) || 0,
         status: result.reservation_status || activeReservation.value.status,
+        pending_orders: [],
         orders: [
           ...(activeReservation.value.orders || []),
           { total: Number(result.total) || 0, order_items: [] }
@@ -3264,6 +3473,53 @@ function onSharedDataUpdated(event) {
   }
   if (event.detail?.table === "kasir_charges") void loadKasirCharges();
   if (event.detail?.table === "kasir_promotions") void loadKasirPromotions();
+  if (
+    event.detail?.table === "kasir_reservations" &&
+    supabase &&
+    activeReservation.value
+  ) {
+    const reservationId = activeReservation.value.id;
+    void supabase
+      .from("kasir_reservations")
+      .select("status")
+      .eq("id", reservationId)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (error) throw error;
+        if (data?.status === "cancelled") {
+          resetCancelledReservation(reservationId);
+        }
+      })
+      .catch(error => {
+        console.error("Gagal memeriksa status reservasi aktif:", error);
+        errorMessage.value = `Status reservasi gagal diperiksa: ${error.message}`;
+      });
+  }
+  if (
+    event.detail?.table === "kasir_reservation_pending_orders" &&
+    supabase &&
+    activeReservation.value &&
+    !hasLoadedOpenBill.value
+  ) {
+    const reservationId = activeReservation.value.id;
+    void supabase
+      .from("kasir_reservation_pending_orders")
+      .select("id, items, total, created_at")
+      .eq("reservation_id", reservationId)
+      .order("created_at", { ascending: true })
+      .then(({ data, error }) => {
+        if (error) throw error;
+        if (activeReservation.value?.id !== reservationId || hasLoadedOpenBill.value) return;
+        activeReservation.value = {
+          ...activeReservation.value,
+          pending_orders: data || []
+        };
+      })
+      .catch(error => {
+        console.error("Gagal memperbarui bill reservasi:", error);
+        errorMessage.value = `Bill reservasi gagal diperbarui: ${error.message}`;
+      });
+  }
   if (event.detail?.table === "payment_methods" && !completedOrder.value) {
     void loadPaymentMethods();
   }
@@ -3545,6 +3801,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       v-else-if="activeView === 'reservations'"
       :shift-id="currentShift?.id || ''"
       @select="selectReservation"
+      @cancelled="resetCancelledReservation"
     />
 
     <div v-else-if="activeView === 'menu'" class="kasir-layout">
@@ -3725,6 +3982,23 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <span v-if="Number(activeReservation.deposit_balance) > 0">
             Saldo DP {{ formatRupiah(activeReservation.deposit_balance) }} akan dipakai untuk mengurangi tagihan checkout.
           </span>
+          <div
+            v-if="activeReservation.bill_mode === 'open_bill' && activeReservation.pending_orders?.length"
+            class="kasir-open-bill"
+          >
+            <strong>
+              {{ activeReservation.pending_orders.length }} keranjang tersimpan ·
+              {{ formatRupiah(activeReservationPendingTotal) }}
+            </strong>
+            <span>Keranjang aktif akan digabung dan dibayar sekali saat checkout.</span>
+            <button
+              type="button"
+              :disabled="checkingOut || hasLoadedOpenBill"
+              @click="checkoutSavedReservationBill"
+            >
+              {{ hasLoadedOpenBill ? "Bill sudah dimuat" : "Bayar bill tersimpan" }}
+            </button>
+          </div>
         </div>
         <div class="kasir-cart-items">
           <p v-if="!cart.length" class="kasir-empty">Belum ada menu dipilih.</p>
@@ -3732,25 +4006,30 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <button
               class="kasir-cart-item-customize"
               type="button"
+              :disabled="Boolean(item.pendingOrderId)"
               :aria-label="`Catatan untuk ${item.name}`"
               @click="openCartItemCustomization(item)"
             >
               <strong>{{ item.name }}</strong>
               <small>{{ formatRupiah(item.price) }}</small>
               <span>{{ cartItemNotes(item) || "Tambah catatan atau pilihan" }}</span>
+              <span v-if="item.pendingOrderId" class="kasir-pending-item-label">Tersimpan di Open Bill</span>
               <span v-if="item.promoFreeQuantity" class="kasir-promo-gift-label">
                 {{ item.promoFreeQuantity }} gratis
               </span>
             </button>
             <div class="kasir-quantity">
-              <button type="button" :aria-label="`Kurangi ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
+              <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`Kurangi ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
               <span>{{ item.quantity }}</span>
-              <button type="button" :aria-label="`Tambah ${item.name}`" @click="changeQuantity(item.cartItemId, 1)">+</button>
-              <button class="remove" type="button" :aria-label="`Hapus ${item.name}`" @click="removeFromCart(item.cartItemId)">×</button>
+              <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`Tambah ${item.name}`" @click="changeQuantity(item.cartItemId, 1)">+</button>
+              <button class="remove" type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`Hapus ${item.name}`" @click="removeFromCart(item.cartItemId)">×</button>
             </div>
           </article>
         </div>
-        <div class="kasir-cart-order-tools">
+        <div
+          class="kasir-cart-order-tools"
+          :class="{ 'kasir-cart-order-tools-open-bill': activeReservation?.bill_mode === 'open_bill' }"
+        >
           <button
             type="button"
             :class="{ cancel: activeDraftOrderId }"
@@ -3758,6 +4037,14 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             @click="saveOrCancelCurrentOrder"
           >
             {{ activeDraftOrderId ? "Batalkan order" : "Simpan order" }}
+          </button>
+          <button
+            v-if="activeReservation?.bill_mode === 'open_bill'"
+            type="button"
+            :disabled="!cart.length || checkingOut || hasLoadedOpenBill"
+            @click="saveReservationCart"
+          >
+            Simpan Reservasi
           </button>
           <button type="button" :disabled="!cart.length || checkingOut || printerActionPending === 'crew'" @click="printCrewOrder">
             {{ printerActionPending === "crew" ? "Mencetak order..." : "Cetak order" }}
@@ -4863,31 +5150,34 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 <span>{{ option.name }}</span>
               </label>
             </fieldset>
-            <div
-              v-for="group in recipeModifierGroups"
-              :key="group.key"
-              class="kasir-customization-modifier-group"
+            <fieldset
+              v-if="recipeModifierGroups.length"
+              class="kasir-customization-modifier-section"
             >
-              <label
-                v-for="modifier in group.options"
-                :key="modifier.id"
-                class="kasir-customization-option"
-                :class="{ selected: draftRecipeModifierSelections[group.key] === modifier.id }"
+              <legend>Opsi Kasir</legend>
+              <div
+                v-for="group in recipeModifierGroups"
+                :key="group.key"
+                class="kasir-customization-modifier-group"
               >
-                <input
-                  type="checkbox"
-                  :checked="draftRecipeModifierSelections[group.key] === modifier.id"
-                  :aria-label="modifier.name"
-                  @change="toggleRecipeModifierSelection(group.key, modifier.id, $event.target.checked)"
-                />
-                <span>{{ modifier.name }}</span>
-              </label>
-            </div>
+                <label
+                  v-for="modifier in group.options"
+                  :key="modifier.id"
+                  class="kasir-customization-option"
+                  :class="{ selected: draftRecipeModifierSelections[group.key] === modifier.id }"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="draftRecipeModifierSelections[group.key] === modifier.id"
+                    :aria-label="modifier.name"
+                    @change="toggleRecipeModifierSelection(group.key, modifier.id, $event.target.checked)"
+                  />
+                  <span>{{ modifier.name }}</span>
+                </label>
+              </div>
+            </fieldset>
             <p v-if="recipeChoiceError" class="kasir-choice-error" role="alert">
               {{ recipeChoiceError }}
-            </p>
-            <p v-if="recipeModifierGroups.length" class="kasir-customization-help">
-              Bisa memilih penyesuaian untuk beberapa bahan sekaligus.
             </p>
             <label class="kasir-customization-note">
               Catatan tambahan
@@ -5075,6 +5365,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 64px 104px; gap: 8px; margin-bottom: 10px; }
 .kasir-reservation-context { display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #c5e1d6; border-radius: 10px; background: #eff8f3; color: #275b48; font-size: 12px; }
 .kasir-reservation-context span { color: #4a6b60; line-height: 1.4; }
+.kasir-open-bill { display: grid; gap: 5px; margin-top: 6px; padding-top: 8px; border-top: 1px solid #c5e1d6; }
+.kasir-open-bill button { justify-self: start; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 7px; background: #087e72; color: #fff; cursor: pointer; font-size: 11px; font-weight: 750; }
+.kasir-open-bill button:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-pending-item-label { color: #087e72 !important; font-size: 10px; font-weight: 800; }
 .kasir-customer-trigger { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .kasir-customer-trigger:hover { background: #d7eee6; }
 .kasir-orders-trigger { min-height: 40px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-weight: 750; }
@@ -5082,6 +5376,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-promo-trigger.active { background: var(--kasir-soft); }
 .kasir-promo-trigger:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-cart-order-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.kasir-cart-order-tools-open-bill { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .kasir-cart-order-tools button { min-height: 34px; padding: 6px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 11px; font-weight: 700; }
 .kasir-cart-order-tools button.cancel, .kasir-open-order-actions button.cancel { color: #a33; background: #fff5f4; }
 .kasir-cart-order-tools button:disabled { cursor: not-allowed; opacity: .55; }
@@ -5318,6 +5613,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-customization-dialog p { color: var(--kasir-muted); font-size: 13px; }
 .kasir-customization-choice-group { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 0; border: 0; }
 .kasir-customization-choice-group legend { margin-bottom: 2px; padding: 0; font-size: 13px; font-weight: 700; }
+.kasir-customization-modifier-section { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--kasir-border); }
+.kasir-customization-modifier-section legend { padding: 0; font-size: 13px; font-weight: 700; }
 .kasir-customization-modifier-group { display: grid; gap: 8px; }
 .kasir-customization-option { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 14px; font-weight: 700; transition: background .15s ease, border-color .15s ease; }
 .kasir-customization-option.selected { border-color: var(--kasir-primary); background: #e8f4f0; color: var(--kasir-primary-dark); }

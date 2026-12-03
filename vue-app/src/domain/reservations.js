@@ -25,10 +25,17 @@ export function getReservationOrderValue(orders = []) {
   }, 0);
 }
 
-export function getReservationProgress(reservation, orders = []) {
+export function getReservationProgress(reservation, orders = [], pendingOrders = []) {
   const minimumOrder = amount(reservation?.minimum_order);
+  const pendingTotal = (Array.isArray(pendingOrders) ? pendingOrders : [])
+    .reduce((total, order) => total + amount(order?.total), 0);
+  const pendingDepositApplied = Math.min(
+    pendingTotal,
+    amount(reservation?.deposit_balance)
+  );
   const orderValue = amount(reservation?.deposit_received_total) +
-    getReservationOrderValue(orders);
+    getReservationOrderValue(orders) +
+    Math.max(0, pendingTotal - pendingDepositApplied);
   return {
     minimumOrder,
     orderValue,

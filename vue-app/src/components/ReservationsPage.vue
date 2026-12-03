@@ -8,7 +8,7 @@ import { getReservationProgress } from "../domain/reservations.js";
 const props = defineProps({
   shiftId: { type: String, default: "" }
 });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "cancelled"]);
 
 const reservations = ref([]);
 const paymentMethods = ref([]);
@@ -46,6 +46,7 @@ function createEmptyForm() {
     partySize: "2",
     roomName: "",
     minimumOrder: "",
+    billMode: "close_bill",
     depositAmount: "",
     depositPaymentMethodId: "",
     notes: ""
@@ -75,7 +76,11 @@ function formatReservationDate(value) {
 }
 
 function reservationProgress(reservation) {
-  return getReservationProgress(reservation, reservation.orders || []);
+  return getReservationProgress(
+    reservation,
+    reservation.orders || [],
+    reservation.kasir_reservation_pending_orders || []
+  );
 }
 
 function statusTitle(status) {
@@ -102,7 +107,7 @@ async function loadReservations() {
   try {
     const reservationResult = await supabase
       .from("kasir_reservations")
-      .select("id, customer_name, customer_phone, reserved_at, party_size, room_name, minimum_order, deposit_received_total, deposit_balance, status, notes, created_at, orders(id, total, deposit_applied, order_items(order_item_refunds(amount, reservation_deposit_refund)))")
+      .select("id, customer_name, customer_phone, reserved_at, party_size, room_name, minimum_order, deposit_received_total, deposit_balance, status, bill_mode, notes, created_at, orders(id, total, deposit_applied, order_items(order_item_refunds(amount, reservation_deposit_refund))), kasir_reservation_pending_orders(id, items, total, created_at)")
       .order("reserved_at", { ascending: true });
     if (reservationResult.error) throw reservationResult.error;
     if (requestId !== reservationLoadRequestId) return false;
@@ -131,6 +136,7 @@ function onSharedDataUpdated(event) {
   if (
     [
       "kasir_reservations",
+      "kasir_reservation_pending_orders",
       "reservation_deposits",
       "orders",
       "order_item_refunds",
@@ -159,6 +165,7 @@ function openEditForm(reservation) {
     partySize: String(reservation.party_size || 1),
     roomName: reservation.room_name || "",
     minimumOrder: String(reservation.minimum_order || 0),
+    billMode: reservation.bill_mode || "close_bill",
     depositAmount: "",
     depositPaymentMethodId: "",
     notes: reservation.notes || ""
@@ -178,6 +185,7 @@ function validateForm() {
   const reservedAt = new Date(reservationForm.value.reservedAt);
   const partySize = Number(reservationForm.value.partySize);
   const minimumOrder = parseCashInput(reservationForm.value.minimumOrder);
+  const billMode = reservationForm.value.billMode;
   const depositAmount = editingReservationId.value
     ? 0
     : parseCashInput(reservationForm.value.depositAmount || "0");
@@ -190,6 +198,9 @@ function validateForm() {
   }
   if (minimumOrder === null || !Number.isSafeInteger(minimumOrder) || minimumOrder < 0) {
     return "Minimal order harus berupa angka nol atau lebih.";
+  }
+  if (!["open_bill", "close_bill"].includes(billMode)) {
+    return "Pilih mode tagihan reservasi.";
   }
   if (depositAmount === null || !Number.isSafeInteger(depositAmount) || depositAmount < 0) {
     return "DP harus berupa angka nol atau lebih.";
@@ -226,6 +237,7 @@ async function saveReservation() {
     p_party_size: Number(form.partySize),
     p_room_name: form.roomName.trim(),
     p_minimum_order: parseCashInput(form.minimumOrder),
+    p_bill_mode: form.billMode,
     p_notes: form.notes.trim()
   };
 
@@ -331,6 +343,7 @@ async function changeStatus(reservation, status) {
       p_status: status
     });
     if (error) throw error;
+    if (status === "cancelled") emit("cancelled", reservation.id);
     if (await loadReservations()) {
       successMessage.value = `Reservasi ${statusTitle(status).toLowerCase()}.`;
     }
@@ -393,6 +406,9 @@ onUnmounted(() => {
         <div class="reservation-details">
           <span>{{ reservation.party_size }} orang</span>
           <span>{{ reservation.room_name }}</span>
+          <span class="reservation-bill-mode">
+            {{ reservation.bill_mode === "open_bill" ? "Open Bill" : "Close Bill" }}
+          </span>
           <span v-if="reservation.customer_phone">{{ reservation.customer_phone }}</span>
         </div>
         <p v-if="reservation.notes" class="reservation-notes">{{ reservation.notes }}</p>
@@ -542,6 +558,16 @@ onUnmounted(() => {
               <input v-model="reservationForm.minimumOrder" type="text" inputmode="numeric" placeholder="0" required />
             </div>
           </label>
+          <label>
+            Mode tagihan
+            <select v-model="reservationForm.billMode" required>
+              <option value="close_bill">Close Bill — bayar setiap checkout</option>
+              <option value="open_bill">Open Bill — simpan pesanan, bayar sekali di akhir</option>
+            </select>
+          </label>
+          <p v-if="reservationForm.billMode === 'open_bill'" class="reservation-form-hint">
+            Pesanan yang disimpan akan menambah progres tanpa mencatat penjualan. Semua pesanan dibayar sekali saat checkout akhir.
+          </p>
           <template v-if="!editingReservationId">
             <label>
               DP diterima <span>(opsional)</span>

@@ -130,6 +130,7 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
       grossSales: 33000,
       discount: 0,
       refundAmount: 16500,
+      netSalesBeforeRefund: 33000,
       netSales: 16500
     },
     {
@@ -140,6 +141,7 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
       grossSales: 11000,
       discount: 0,
       refundAmount: 0,
+      netSalesBeforeRefund: 11000,
       netSales: 11000
     }
   ]);
@@ -150,8 +152,12 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
     category: "Kopi",
     quantitySold: 3,
     quantityRefunded: 1,
-    itemSalesAmount: 41000,
-    refundAmount: 16500,
+    grossItemSalesAmount: 41000,
+    netItemSalesBeforeRefundAmount: 41000,
+    refundAmount: 15000,
+    refundTaxDetails: [],
+    refundTaxAmount: 0,
+    refundTaxServiceAmount: 0,
     netQuantity: 2,
     netItemSalesAmount: 26000
   }]);
@@ -162,11 +168,101 @@ test("bookkeeping aggregates sales by order date and refunds by refund date", ()
     grossSales: 44000,
     discount: 0,
     refundAmount: 16500,
+    netSalesBeforeRefund: 44000,
     netSales: 27500
   });
-  assert.deepEqual(report.paymentRows.map(row => [row.title, row.grossAmount, row.refundAmount, row.netAmount]), [
-    ["QRIS", 11000, 0, 11000],
-    ["Tunai", 33000, 16500, 16500]
+  assert.deepEqual(report.paymentRows.map(row => [
+    row.title,
+    row.grossAmount,
+    row.netAmountBeforeRefund,
+    row.refundAmount,
+    row.netAmount
+  ]), [
+    ["QRIS", 11000, 11000, 0, 11000],
+    ["Tunai", 33000, 33000, 16500, 16500]
+  ]);
+});
+
+test("bookkeeping groups category sales by menu group instead of subcategory", () => {
+  const foodItem = {
+    product_id: 1,
+    product_name: "Roti",
+    quantity: 1,
+    price: 90,
+    subtotal: 90,
+    discount_amount: 10,
+    product: { category: { name: "Bakery", menu_group: "Makanan" } }
+  };
+  const report = buildBookkeepingReport([{
+    id: 1,
+    created_at: "2026-11-11T03:00:00.000Z",
+    subtotal: 365,
+    tax: 36.5,
+    total: 401.5,
+    order_items: [
+      foodItem,
+      {
+        product_id: 2,
+        product_name: "Cake",
+        quantity: 1,
+        price: 200,
+        subtotal: 200,
+        product: { category: { name: "Dessert", menu_group: "Makanan" } }
+      },
+      {
+        product_id: 3,
+        product_name: "Kopi",
+        quantity: 1,
+        price: 50,
+        subtotal: 50,
+        product: { category: { name: "Kopi", menu_group: "Minuman" } }
+      },
+      {
+        product_id: 4,
+        product_name: "Menu Lama",
+        quantity: 1,
+        price: 25,
+        subtotal: 25,
+        product: { category: { name: "Lainnya" } }
+      }
+    ]
+  }], [{
+    created_at: "2026-11-11T04:00:00.000Z",
+    quantity: 1,
+    amount: 90,
+    order_item: {
+      ...foodItem,
+      order: {
+        subtotal: 365,
+        discount_amount: 0,
+        tax: 36.5,
+        additional_fee: 0
+      }
+    }
+  }], "2026-11-11", "2026-11-11");
+
+  assert.deepEqual(report.categorySalesRows, [
+    {
+      menuGroup: "Makanan",
+      grossSales: 329,
+      refundAmount: 90,
+      netSalesBeforeRefund: 290,
+      netSales: 200
+    },
+    {
+      menuGroup: "Minuman",
+      grossSales: 55,
+      refundAmount: 0,
+      netSalesBeforeRefund: 50,
+      netSales: 50
+    },
+    {
+      menuGroup: "Tidak diketahui",
+      grossSales: 27.5,
+      refundAmount: 0,
+      netSalesBeforeRefund: 25,
+      netSales: 25
+    }
   ]);
 });
 
@@ -235,9 +331,14 @@ test("bookkeeping net sales excludes tax and Tax Service after refunds", () => {
     }
   }], "2026-11-11", "2026-11-12");
 
-  assert.deepEqual(report.days.map(day => [day.grossSales, day.refundAmount, day.netSales]), [
-    [40425, 0, 35000],
-    [23000, 23000, 0]
+  assert.deepEqual(report.days.map(day => [
+    day.grossSales,
+    day.refundAmount,
+    day.netSalesBeforeRefund,
+    day.netSales
+  ]), [
+    [40425, 0, 35000, 35000],
+    [23000, 23000, 20000, 0]
   ]);
   assert.deepEqual(report.totals, {
     orderCount: 2,
@@ -246,18 +347,45 @@ test("bookkeeping net sales excludes tax and Tax Service after refunds", () => {
     grossSales: 63425,
     discount: 0,
     refundAmount: 23000,
+    netSalesBeforeRefund: 55000,
     netSales: 35000
   });
-  assert.deepEqual(report.paymentRows.map(row => [row.grossAmount, row.refundAmount, row.netAmount]), [
-    [63425, 23000, 35000]
+  assert.deepEqual(report.paymentRows.map(row => [
+    row.grossAmount,
+    row.netAmountBeforeRefund,
+    row.refundAmount,
+    row.netAmount
+  ]), [
+    [63425, 55000, 23000, 35000]
   ]);
   assert.deepEqual(report.taxColumns.map(charge => charge.title), ["PPN", "Tax Service"]);
   assert.deepEqual(report.taxRows.map(row => [row.date, ...row.amounts, row.total]), [
     ["2026-11-11", 3675, 1750, 5425],
     ["2026-11-12", 0, 0, 0]
   ]);
+  assert.deepEqual(report.taxRows.map(row => [
+    row.date,
+    ...row.amountsBeforeRefund,
+    row.totalBeforeRefund
+  ]), [
+    ["2026-11-11", 3675, 1750, 5425],
+    ["2026-11-12", 2000, 1000, 3000]
+  ]);
+  assert.deepEqual(report.taxTotalsBeforeRefund, [5675, 2750]);
+  assert.equal(report.taxGrandTotalBeforeRefund, 8425);
   assert.deepEqual(report.taxTotals, [3675, 1750]);
   assert.equal(report.taxGrandTotal, 5425);
+  const tea = report.itemRows.find(item => item.name === "Teh");
+  assert.equal(tea.grossItemSalesAmount, 22000);
+  assert.equal(tea.netItemSalesBeforeRefundAmount, 20000);
+  assert.equal(tea.refundAmount, 20000);
+  assert.equal(tea.refundTaxAmount, 2000);
+  assert.equal(tea.refundTaxServiceAmount, 1000);
+  assert.deepEqual(tea.refundTaxDetails.map(({ title, amount }) => [title, amount]), [
+    ["PPN", 2000],
+    ["Tax Service", 1000]
+  ]);
+  assert.equal(tea.netItemSalesAmount, 0);
 });
 
 test("bookkeeping keeps empty dates and refund-only products in the selected range", () => {
@@ -429,4 +557,13 @@ test("bookkeeping keeps promotion discounts in sales rows and refunds net item v
   ]);
   assert.equal(report.days[0].discount, 1000);
   assert.equal(report.totals.discount, 1000);
+  assert.equal(report.itemRows[0].grossItemSalesAmount, 10900);
+  assert.equal(report.itemRows[0].netItemSalesBeforeRefundAmount, 9000);
+  assert.equal(report.itemRows[0].refundAmount, 4500);
+  assert.equal(report.itemRows[0].refundTaxAmount, 450);
+  assert.equal(report.itemRows[0].refundTaxServiceAmount, 0);
+  assert.deepEqual(report.itemRows[0].refundTaxDetails.map(({ title, amount }) => [title, amount]), [
+    ["PPN", 450]
+  ]);
+  assert.equal(report.itemRows[0].netItemSalesAmount, 4500);
 });

@@ -11,6 +11,7 @@ import {
   normalizeInventoryColumnLayout
 } from "../domain/inventory.js";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
+import DateRangePicker from "./DateRangePicker.vue";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -577,6 +578,12 @@ function changeCashierPage(pageIndex) {
 function applyCashierDateFilter() {
   cashierPageIndex.value = 0;
   loadActiveCashierHistory();
+}
+
+function handleCashierDateRange(range) {
+  cashierFromDate.value = range.start;
+  cashierToDate.value = range.end;
+  applyCashierDateFilter();
 }
 
 function clearCashierDateFilter() {
@@ -1545,32 +1552,25 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <form class="cashier-date-filter" @submit.prevent="applyCashierDateFilter">
-        <label>
-          <span>Dari tanggal</span>
-          <input v-model="cashierFromDate" type="date" :disabled="cashierHistoryPending">
-        </label>
-        <label>
-          <span>Sampai tanggal</span>
-          <input v-model="cashierToDate" type="date" :disabled="cashierHistoryPending">
-        </label>
-        <div class="cashier-date-actions">
-          <button type="submit" class="secondary" :disabled="cashierHistoryPending">
-            {{ cashierHistoryPending ? "Memuat..." : "Filter tanggal" }}
-          </button>
-          <button
-            type="button"
-            class="secondary"
-            :disabled="cashierHistoryPending || (!cashierFromDate && !cashierToDate)"
-            @click="clearCashierDateFilter"
-          >
-            Reset
-          </button>
-        </div>
+      <div class="cashier-date-filter">
+        <DateRangePicker
+          :start-date="cashierFromDate"
+          :end-date="cashierToDate"
+          :loading="cashierHistoryPending"
+          @select="handleCashierDateRange"
+        />
+        <button
+          type="button"
+          class="secondary"
+          :disabled="cashierHistoryPending || (!cashierFromDate && !cashierToDate)"
+          @click="clearCashierDateFilter"
+        >
+          Reset
+        </button>
         <p class="cashier-date-note">
-          Untuk satu hari, isi tanggal yang sama pada kedua kolom. Tanpa filter, ditampilkan maksimal 100 data terbaru.
+          Tanpa filter tanggal, ditampilkan maksimal 100 data terbaru.
         </p>
-      </form>
+      </div>
 
       <template v-if="cashierHistoryTab === 'orders'">
         <div v-if="cashierOrdersError" class="history-error-actions">
@@ -2039,28 +2039,7 @@ onUnmounted(() => {
   background: #fff;
 }
 
-.cashier-date-filter label {
-  display: grid;
-  gap: 0.35rem;
-  color: #52635b;
-  font-size: 0.84rem;
-  font-weight: 650;
-}
-
-.cashier-date-filter input {
-  min-height: 2.5rem;
-  padding: 0.4rem 0.55rem;
-  border: 1px solid #ccd7d0;
-  border-radius: 0.45rem;
-  color: #23332d;
-  font: inherit;
-}
-
-.cashier-date-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
+.cashier-date-filter .date-range-picker { width: min(100%, 320px); }
 
 .cashier-date-note {
   flex-basis: 100%;
@@ -2465,9 +2444,8 @@ onUnmounted(() => {
     flex-direction: column;
   }
 
-  .cashier-date-filter label,
-  .cashier-date-filter input,
-  .cashier-date-actions {
+  .cashier-date-filter .date-range-picker,
+  .cashier-date-filter > button {
     width: 100%;
   }
 

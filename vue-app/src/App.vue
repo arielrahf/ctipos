@@ -124,7 +124,6 @@ const dashboardSalesChartLoadedYear = ref(null);
 const dashboardSales = ref({
   total_sales: 0,
   order_count: 0,
-  average_order: 0,
   items_sold: 0,
   daily_sales: [],
   top_products: [],
@@ -273,12 +272,15 @@ const visiblePages = computed(() => role.value === "Kasir"
     page.roles.includes(role.value) ||
     (role.value === "superadmin" && page.roles.includes("admin"))
   ));
-const dashboardNavigationPages = computed(() =>
-  visiblePages.value.filter(page => page.id === "dashboard")
+const primaryNavigationPages = computed(() =>
+  visiblePages.value.filter(page =>
+    page.id === "dashboard" || page.id === "bookkeeping"
+  )
 );
 const navigationPages = computed(() =>
   visiblePages.value.filter(page =>
     page.id !== "dashboard" &&
+    page.id !== "bookkeeping" &&
     !managementPageIds.has(page.id) &&
     !operationalPageIds.has(page.id)
   )
@@ -292,6 +294,10 @@ const managementPages = computed(() =>
 const isAdmin = computed(() => role.value === "admin" || role.value === "superadmin");
 const isTester = computed(() => role.value === "tester");
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
+const dashboardAveragePerMenu = computed(() => {
+  const itemsSold = dashboardSales.value.items_sold;
+  return itemsSold > 0 ? dashboardSales.value.total_sales / itemsSold : null;
+});
 const dashboardSalesChartMonthly = computed(() => {
   const totals = Array.from({ length: 12 }, () => 0);
   dashboardSalesChartDaily.value.forEach(day => {
@@ -504,7 +510,6 @@ async function loadDashboardSales(period = dashboardSalesPeriod.value) {
     dashboardSales.value = {
       total_sales: validSalesNumber(data.total_sales, "omzet"),
       order_count: validSalesNumber(data.order_count, "jumlah transaksi"),
-      average_order: validSalesNumber(data.average_order, "rata-rata transaksi"),
       items_sold: validSalesNumber(data.items_sold, "jumlah menu terjual"),
       daily_sales: data.daily_sales.map(day => ({
         date: String(day.date),
@@ -1522,6 +1527,13 @@ function startRealtime() {
     }, () => {
       dispatchRealtimeDataUpdated("reservation_deposits");
     });
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "kasir_reservation_pending_orders"
+    }, () => {
+      dispatchRealtimeDataUpdated("kasir_reservation_pending_orders");
+    });
   }
 
   if (isAdmin.value || role.value === "barista" ||
@@ -2006,7 +2018,7 @@ onUnmounted(() => {
     <div class="app-layout">
       <nav class="navigation" aria-label="Navigasi utama" @scroll.passive="updateOpenNavigationDropdowns">
         <button
-          v-for="page in dashboardNavigationPages"
+          v-for="page in primaryNavigationPages"
           :key="page.id"
           type="button"
           :class="{ active: activePage === page.id }"
@@ -2159,8 +2171,8 @@ onUnmounted(() => {
                   <strong>{{ dashboardSales.order_count }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">
-                  <small>Rata-rata per transaksi</small>
-                  <strong>{{ formatCurrency(dashboardSales.average_order) }}</strong>
+                  <small>Rata-rata penjualan per menu</small>
+                  <strong>{{ dashboardAveragePerMenu === null ? "—" : formatCurrency(dashboardAveragePerMenu) }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">
                   <small>Menu terjual</small>

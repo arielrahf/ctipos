@@ -26,6 +26,10 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
       subtotal: 20000,
       tax: 2000,
       additional_fee: 0,
+      order_charges: [
+        { charge_type: "tax", charge_title: "PPN", amount: 2000 },
+        { charge_type: "additional_fee", charge_title: "Tax Service", amount: 0 }
+      ],
       customer_name: "Pelanggan",
       order_type: "Dine In",
       payment_method_title: "Tunai",
@@ -56,7 +60,10 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
         subtotal: 20000,
         tax: 2000,
         additional_fee: 0,
-        order_charges: [{ charge_type: "tax", charge_title: "Pajak", amount: 2000 }]
+        order_charges: [
+          { charge_type: "tax", charge_title: "PPN", amount: 2000 },
+          { charge_type: "additional_fee", charge_title: "Tax Service", amount: 0 }
+        ]
       },
     }
   }], "2026-11-11", "2026-11-12");
@@ -68,7 +75,7 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.match(chartXml, /<c:lineChart>/);
   assert.match(chartXml, /Penjualan Bersih per Hari/);
   assert.match(chartXml, /'Rekap Harian'!\$A\$2:\$A\$3/);
-  assert.match(chartXml, /'Rekap Harian'!\$H\$2:\$H\$3/);
+  assert.match(chartXml, /'Rekap Harian'!\$I\$2:\$I\$3/);
   assert.match(drawingXml, /<xdr:from><xdr:col>5<\/xdr:col>/);
 
   const workbook = new ExcelJS.Workbook();
@@ -84,18 +91,29 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   const summary = workbook.getWorksheet("Ringkasan");
   assert.equal(summary.getColumn(3).width, 20);
   assert.equal(summary.getColumn(4).width, 20);
-  assert.equal(summary.getCell(`B${findRowWithLabel(summary, "Pajak")}`).value, report.taxTotals[0]);
+  assert.equal(summary.getCell(`B${findRowWithLabel(summary, "PPN")}`).value, report.taxTotals[0]);
   assert.equal(summary.getCell(`B${findRowWithLabel(summary, "Penjualan Kotor Akhir")}`).value, 11000);
+  assert.equal(
+    summary.getCell(`B${findRowWithLabel(summary, "Penjualan Bersih Sebelum Refund")}`).value,
+    report.totals.netSalesBeforeRefund
+  );
+  const categoryHeaderRow = findRowWithLabel(summary, "Kelompok Menu");
+  assert.equal(
+    summary.getCell(`C${categoryHeaderRow}`).value,
+    "Nominal Bersih Sebelum Refund"
+  );
+  assert.equal(summary.getCell(`C${categoryHeaderRow + 4}`).value, 20000);
   const paymentHeaderRow = findRowWithLabel(summary, "Metode Pembayaran");
-  assert.deepEqual(summary.getRow(paymentHeaderRow).values.slice(1, 6), [
+  assert.deepEqual(summary.getRow(paymentHeaderRow).values.slice(1, 7), [
     "Metode Pembayaran",
     "Penjualan Kotor",
+    "Nominal Bersih Sebelum Refund",
     "Refund",
     "Penjualan Kotor - Refund",
     "Bersih"
   ]);
-  assert.equal(summary.getCell(`D${paymentHeaderRow + 1}`).value, 11000);
-  assert.equal(summary.getCell(`E${paymentHeaderRow + 1}`).value, report.paymentRows[0].netAmount);
+  assert.equal(summary.getCell(`E${paymentHeaderRow + 1}`).value, 11000);
+  assert.equal(summary.getCell(`F${paymentHeaderRow + 1}`).value, report.paymentRows[0].netAmount);
   const itemSummaryTitleRow = findRowWithLabel(summary, "Rekap Item Terjual");
   assert.equal(summary.getCell(`A${itemSummaryTitleRow + 2}`).value, "Kopi Susu");
   assert.equal(summary.getCell(`B${itemSummaryTitleRow + 2}`).value, 2);
@@ -110,12 +128,29 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F6").value, 11000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J6").value, -11000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J7").numFmt, '"Rp" #,##0;[Red]-"Rp" #,##0');
-  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("H4").value, 10000);
+  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("G4").value, 20000);
+  assert.equal(workbook.getWorksheet("Rekap Harian").getCell("I4").value, 10000);
   assert.equal(workbook.getWorksheet("Rekap Item").getCell("A2").value, "Kopi Susu");
+  const nominal = workbook.getWorksheet("Rekap Nominal");
+  assert.equal(nominal.getCell("F3").value, "Penjualan Item Kotor + Pajak");
+  assert.equal(nominal.getCell("F4").value, 22000);
+  assert.equal(nominal.getCell("G3").value, "Nominal Bersih Sebelum Refund");
+  assert.equal(nominal.getCell("G4").value, 20000);
+  assert.equal(nominal.getCell("H4").value, 10000);
+  assert.equal(nominal.getCell("I3").value, "PPN");
+  assert.equal(nominal.getCell("J3").value, "Tax Service");
+  assert.equal(nominal.getCell("I4").value, 1000);
+  assert.equal(nominal.getCell("J4").value, 0);
+  assert.equal(nominal.getCell("K4").value, 10000);
   assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("A1").value, "Tanggal");
-  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("B1").value, "Pajak");
-  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("C1").value, "Total");
-  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("C4").value, 1000);
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("B1").value, "PPN Sebelum Refund");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("C1").value, "PPN Setelah Refund");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("D1").value, "Tax Service Sebelum Refund");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("E1").value, "Tax Service Setelah Refund");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("F1").value, "Total Sebelum Refund");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("G1").value, "Total Setelah Refund");
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("F4").value, 2000);
+  assert.equal(workbook.getWorksheet("Rekap Pajak").getCell("G4").value, 1000);
 });
 
 test("bookkeeping Excel omits the payment sales-minus-refund column when no refunds exist", async () => {
@@ -131,13 +166,36 @@ test("bookkeeping Excel omits the payment sales-minus-refund column when no refu
   await workbook.xlsx.load(buffer);
 
   const summary = workbook.getWorksheet("Ringkasan");
+  assert.equal(summary.getColumn(1).values.includes("Penjualan Bersih Sebelum Refund"), false);
   const paymentHeaderRow = findRowWithLabel(summary, "Metode Pembayaran");
-  assert.deepEqual(summary.getRow(paymentHeaderRow).values.slice(1, 5), [
+  assert.deepEqual(summary.getRow(paymentHeaderRow).values.slice(1, 6), [
     "Metode Pembayaran",
     "Penjualan Kotor",
     "Refund",
     "Bersih"
   ]);
+  const categoryHeaderRow = findRowWithLabel(summary, "Kelompok Menu");
+  assert.deepEqual(summary.getRow(categoryHeaderRow).values.slice(1, 5), [
+    "Kelompok Menu",
+    "Penjualan Kotor + Pajak",
+    "Nominal Refund Bersih",
+    "Penjualan Bersih (tanpa pajak)"
+  ]);
+  const daily = workbook.getWorksheet("Rekap Harian");
+  assert.deepEqual(daily.getRow(1).values.slice(1, 9), [
+    "Tanggal",
+    "Transaksi",
+    "Qty Terjual",
+    "Qty Refund",
+    "Penjualan Kotor",
+    "Diskon/Promo",
+    "Refund",
+    "Penjualan Bersih"
+  ]);
+  const nominal = workbook.getWorksheet("Rekap Nominal");
+  assert.equal(nominal.getCell("G3").value, "Nominal Refund Bersih");
+  assert.equal(nominal.getCell("H3").value, "Penjualan Item Bersih");
+  assert.equal(nominal.getCell("I3").value, null);
 });
 
 test("monthly bookkeeping Excel stacks each selected month vertically in one workbook", async () => {

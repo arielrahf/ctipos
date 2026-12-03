@@ -6,6 +6,7 @@ import {
   buildBookkeepingReport,
   getBookkeepingDateRange,
   getBookkeepingMonthDateRange,
+  getBookkeepingRefundTaxColumnTitles,
   getJakartaDate
 } from "../domain/bookkeeping.js";
 import {
@@ -14,10 +15,20 @@ import {
   formatCurrency
 } from "../domain/bookkeepingExcel.js";
 import { watchForToast } from "../domain/toast.js";
+import DateRangePicker from "./DateRangePicker.vue";
 
 const today = getJakartaDate();
 const fromDate = ref(today);
 const toDate = ref(today);
+const selectedRecap = ref(null);
+const recapOptions = [
+  { id: "menu-groups", label: "Rekap Kategori" },
+  { id: "items", label: "Rekap item" },
+  { id: "item-nominal", label: "Rekap nominal per item" },
+  { id: "daily", label: "Rekap harian" },
+  { id: "payments", label: "Rekap pembayaran" },
+  { id: "taxes", label: "Rekap pajak" }
+];
 const report = ref(buildBookkeepingReport([], [], today, today));
 const loading = ref(false);
 const exporting = ref(false);
@@ -26,6 +37,7 @@ const monthlyExporting = ref(false);
 const monthlyExportYear = ref(Number(today.slice(0, 4)));
 const selectedMonths = ref([]);
 const yearlyYear = ref(Number(today.slice(0, 4)));
+const yearlySalesMode = ref("netSales");
 const yearlyMonthlySales = ref([]);
 const yearlyLoading = ref(false);
 const yearlyError = ref("");
@@ -70,12 +82,45 @@ const canExportMonthly = computed(() =>
   selectedMonths.value.length > 0 &&
   !monthlyExporting.value
 );
-
+const yearlySalesLabel = computed(() =>
+  yearlySalesMode.value === "grossSales" ? "Penjualan kotor" : "Penjualan bersih"
+);
+const averageSalesPerItem = computed(() => {
+  const netItemsSold = report.value.totals.quantitySold - report.value.totals.quantityRefunded;
+  return netItemsSold > 0 ? report.value.totals.netSales / netItemsSold : null;
+});
 const totalNetItemSalesAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.netItemSalesAmount, 0)
 );
 const totalItemSalesAmount = computed(() =>
-  report.value.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0)
+  report.value.itemRows.reduce((total, item) => total + item.grossItemSalesAmount, 0)
+);
+const totalCategoryGrossSales = computed(() =>
+  report.value.categorySalesRows.reduce((total, row) => total + row.grossSales, 0)
+);
+const totalCategoryNetBeforeRefund = computed(() =>
+  report.value.categorySalesRows.reduce((total, row) => total + row.netSalesBeforeRefund, 0)
+);
+const totalNetItemSalesBeforeRefundAmount = computed(() =>
+  report.value.itemRows.reduce((total, item) => total + item.netItemSalesBeforeRefundAmount, 0)
+);
+const totalItemRefundAmount = computed(() =>
+  report.value.itemRows.reduce((total, item) => total + item.refundAmount, 0)
+);
+const totalItemRefundTaxAmount = computed(() =>
+  report.value.itemRows.reduce((total, item) => total + item.refundTaxAmount, 0)
+);
+const totalItemRefundTaxServiceAmount = computed(() =>
+  report.value.itemRows.reduce((total, item) => total + item.refundTaxServiceAmount, 0)
+);
+const hasItemRefunds = computed(() =>
+  report.value.itemRows.some(item => item.quantityRefunded > 0)
+);
+const hasRefunds = computed(() =>
+  report.value.totals.quantityRefunded > 0 || report.value.totals.refundAmount > 0
+);
+const itemRefundTaxColumnTitles = computed(() =>
+  getBookkeepingRefundTaxColumnTitles(report.value.taxColumns)
 );
 const hasPaymentRefunds = computed(() =>
   report.value.paymentRows.some(payment => Number(payment.refundAmount) > 0)
@@ -83,10 +128,12 @@ const hasPaymentRefunds = computed(() =>
 const paymentTotals = computed(() =>
   report.value.paymentRows.reduce((totals, payment) => ({
     grossAmount: totals.grossAmount + payment.grossAmount,
+    netAmountBeforeRefund: totals.netAmountBeforeRefund + payment.netAmountBeforeRefund,
     refundAmount: totals.refundAmount + payment.refundAmount,
     netAmount: totals.netAmount + payment.netAmount
   }), {
     grossAmount: 0,
+    netAmountBeforeRefund: 0,
     refundAmount: 0,
     netAmount: 0
   })
@@ -146,7 +193,7 @@ const yearlyChart = computed(() => {
   const right = 18;
   const top = 24;
   const bottom = 48;
-  const values = yearlyMonthlySales.value.map(month => month.netSales);
+  const values = yearlyMonthlySales.value.map(month => month[yearlySalesMode.value]);
   const minimum = Math.min(0, ...values);
   let maximum = Math.max(0, ...values);
   if (minimum === maximum) maximum = minimum + 1;
@@ -156,9 +203,11 @@ const yearlyChart = computed(() => {
   const step = (width - left - right) / 12;
   const barWidth = Math.min(38, step * 0.62);
   const bars = yearlyMonthlySales.value.map((month, index) => {
-    const valueY = top + (maximum - month.netSales) / span * plotHeight;
+    const chartValue = month[yearlySalesMode.value];
+    const valueY = top + (maximum - chartValue) / span * plotHeight;
     return {
       ...month,
+      chartValue,
       x: left + index * step + (step - barWidth) / 2,
       y: Math.min(baseline, valueY),
       height: Math.max(0, Math.abs(baseline - valueY)),
@@ -189,6 +238,12 @@ function formatDate(value) {
   });
 }
 
+function handleDateRangeSelected(range) {
+  fromDate.value = range.start;
+  toDate.value = range.end;
+  loadReport();
+}
+
 function formatCount(value) {
   return new Intl.NumberFormat("id-ID").format(Number(value) || 0);
 }
@@ -210,14 +265,14 @@ async function fetchBookkeepingData(range) {
   return Promise.all([
     fetchAllPages(() => supabase
       .from("orders")
-      .select("id, created_at, customer_name, order_type, total, subtotal, discount_amount, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)))")
+      .select("id, created_at, customer_name, order_type, total, subtotal, discount_amount, tax, additional_fee, payment_method_title, order_charges(id, charge_type, charge_title, amount), order_items(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(menu_group, category:categories(name, menu_group)))")
       .gte("created_at", range.start)
       .lt("created_at", range.end)
       .order("created_at", { ascending: true })
       .order("id", { ascending: true })),
     fetchAllPages(() => supabase
       .from("order_item_refunds")
-      .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(category:categories(name)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
+      .select("order_item_id, quantity, amount, created_at, order_item:order_items!inner(id, order_id, product_id, product_name, quantity, price, subtotal, discount_amount, notes, product:products(menu_group, category:categories(name, menu_group)), order:orders!inner(id, created_at, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, order_charges(id, charge_type, charge_title, amount)))")
       .gte("created_at", range.start)
       .lt("created_at", range.end)
       .order("created_at", { ascending: true }))
@@ -263,15 +318,20 @@ async function loadYearlyReport() {
       yearRange.startDate,
       yearEnd.endDate
     );
-    const monthlyTotals = new Map(monthOptions.map(month => [month.value, 0]));
+    const monthlyTotals = new Map(monthOptions.map(month => [
+      month.value,
+      { grossSales: 0, netSales: 0 }
+    ]));
     annualReport.days.forEach(day => {
       const month = Number(day.date.slice(5, 7));
-      monthlyTotals.set(month, monthlyTotals.get(month) + day.netSales);
+      const totals = monthlyTotals.get(month);
+      totals.grossSales += day.grossSales;
+      totals.netSales += day.netSales;
     });
     yearlyMonthlySales.value = monthOptions.map(month => {
       return {
         ...month,
-        netSales: monthlyTotals.get(month.value)
+        ...monthlyTotals.get(month.value)
       };
     });
   } catch (error) {
@@ -445,19 +505,27 @@ onMounted(() => {
       </div>
     </Transition>
 
-    <form class="card bookkeeping-filter" @submit.prevent="loadReport">
-      <label>
-        <span>Dari tanggal</span>
-        <input v-model="fromDate" type="date" required />
-      </label>
-      <label>
-        <span>Sampai tanggal</span>
-        <input v-model="toDate" type="date" required />
-      </label>
-      <button type="submit" class="primary-button" :disabled="loading">
-        {{ loading ? "Memuat..." : "Tampilkan" }}
+    <nav class="bookkeeping-recap-nav" aria-label="Pilih jenis rekap">
+      <button
+        v-for="recap in recapOptions"
+        :key="recap.id"
+        type="button"
+        class="bookkeeping-recap-tab"
+        :aria-pressed="selectedRecap === recap.id"
+        @click="selectedRecap = selectedRecap === recap.id ? null : recap.id"
+      >
+        {{ recap.label }}
       </button>
-    </form>
+    </nav>
+
+    <div class="card bookkeeping-filter">
+      <DateRangePicker
+        :start-date="fromDate"
+        :end-date="toDate"
+        :loading="loading"
+        @select="handleDateRangeSelected"
+      />
+    </div>
 
     <p v-if="errorMessage" class="bookkeeping-message bookkeeping-error" role="alert">
       {{ errorMessage }}
@@ -466,6 +534,12 @@ onMounted(() => {
       {{ statusMessage }}
     </p>
 
+    <Transition name="bookkeeping-recap" mode="out-in">
+      <div
+        :key="selectedRecap || 'overview'"
+        class="bookkeeping-recap-view"
+      >
+    <template v-if="!selectedRecap">
     <div class="bookkeeping-stats">
       <article class="card bookkeeping-stat">
         <small>Transaksi</small>
@@ -487,6 +561,10 @@ onMounted(() => {
         <small>Diskon/Promo</small>
         <strong>{{ formatCurrency(report.totals.discount) }}</strong>
       </article>
+      <article v-if="hasRefunds" class="card bookkeeping-stat">
+        <small>Penjualan bersih sebelum refund</small>
+        <strong>{{ formatCurrency(report.totals.netSalesBeforeRefund) }}</strong>
+      </article>
       <article class="card bookkeeping-stat">
         <small>Nominal refund</small>
         <strong>{{ formatCurrency(report.totals.refundAmount) }}</strong>
@@ -495,20 +573,33 @@ onMounted(() => {
         <small>Penjualan bersih</small>
         <strong>{{ formatCurrency(report.totals.netSales) }}</strong>
       </article>
+      <article class="card bookkeeping-stat">
+        <small>Rata-rata penjualan per menu</small>
+        <strong>{{ averageSalesPerItem === null ? "—" : formatCurrency(averageSalesPerItem) }}</strong>
+      </article>
     </div>
 
     <section class="card bookkeeping-card">
       <div class="bookkeeping-card-heading bookkeeping-yearly-heading">
         <div>
-          <h2>Penjualan bersih per bulan</h2>
-          <p>Perbandingan penjualan bersih tiap bulan pada tahun yang dipilih.</p>
+          <h2>{{ yearlySalesLabel }} per bulan</h2>
+          <p>Perbandingan {{ yearlySalesLabel.toLocaleLowerCase("id-ID") }} tiap bulan pada tahun yang dipilih.</p>
         </div>
-        <label class="bookkeeping-year-picker">
-          <span>Tahun</span>
-          <select v-model.number="yearlyYear" :disabled="yearlyLoading" @change="loadYearlyReport">
-            <option v-for="year in yearOptions" :key="year" :value="year">{{ year }}</option>
-          </select>
-        </label>
+        <div class="bookkeeping-yearly-controls">
+          <label class="bookkeeping-year-picker">
+            <span>Jenis penjualan</span>
+            <select v-model="yearlySalesMode">
+              <option value="netSales">Bersih</option>
+              <option value="grossSales">Kotor</option>
+            </select>
+          </label>
+          <label class="bookkeeping-year-picker">
+            <span>Tahun</span>
+            <select v-model.number="yearlyYear" :disabled="yearlyLoading" @change="loadYearlyReport">
+              <option v-for="year in yearOptions" :key="year" :value="year">{{ year }}</option>
+            </select>
+          </label>
+        </div>
       </div>
       <p v-if="yearlyError" class="bookkeeping-message bookkeeping-error" role="alert">
         {{ yearlyError }}
@@ -522,7 +613,7 @@ onMounted(() => {
             class="bookkeeping-chart bookkeeping-yearly-chart"
             :viewBox="`0 0 ${yearlyChart.width} ${yearlyChart.height}`"
             role="img"
-            :aria-label="`Grafik penjualan bersih per bulan tahun ${yearlyYear}`"
+            :aria-label="`Grafik ${yearlySalesLabel.toLocaleLowerCase('id-ID')} per bulan tahun ${yearlyYear}`"
           >
             <g v-for="line in yearlyChart.grid" :key="line.y">
               <line
@@ -552,11 +643,11 @@ onMounted(() => {
               :height="bar.height"
               :class="[
                 'bookkeeping-yearly-bar',
-                { 'bookkeeping-yearly-bar-negative': bar.netSales < 0 }
+                { 'bookkeeping-yearly-bar-negative': bar.chartValue < 0 }
               ]"
               rx="4"
             >
-              <title>{{ bar.label }} {{ yearlyYear }}: {{ formatCurrency(bar.netSales) }}</title>
+              <title>{{ bar.label }} {{ yearlyYear }}: {{ formatCurrency(bar.chartValue) }}</title>
             </rect>
             <text
               v-for="bar in yearlyChart.bars"
@@ -573,7 +664,7 @@ onMounted(() => {
         <div class="bookkeeping-monthly-sales-grid">
           <div v-for="month in yearlyMonthlySales" :key="month.value">
             <span>{{ month.label }}</span>
-            <strong>{{ formatCurrency(month.netSales) }}</strong>
+            <strong>{{ formatCurrency(month[yearlySalesMode]) }}</strong>
           </div>
         </div>
       </template>
@@ -633,15 +724,62 @@ onMounted(() => {
         </svg>
       </div>
     </section>
+    </template>
 
-    <section class="card bookkeeping-card">
+    <section v-if="selectedRecap === 'menu-groups'" class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>Rekap Kategori</h2>
+          <p>Penjualan kotor termasuk pajak; penjualan bersih dan refund tidak termasuk pajak.</p>
+        </div>
+      </div>
+      <div
+        class="bookkeeping-table-wrap"
+        :class="{ 'bookkeeping-table-wrap--scroll': report.categorySalesRows.length > 10 }"
+      >
+        <table class="bookkeeping-table">
+          <thead>
+            <tr>
+              <th>Kelompok Menu</th>
+              <th>Penjualan Kotor + Pajak</th>
+              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
+              <th>Nominal Refund Bersih</th>
+              <th>Penjualan Bersih (tanpa pajak)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in report.categorySalesRows" :key="row.menuGroup">
+              <td>{{ row.menuGroup }}</td>
+              <td>{{ formatCurrency(row.grossSales) }}</td>
+              <td v-if="hasRefunds">{{ formatCurrency(row.netSalesBeforeRefund) }}</td>
+              <td>{{ formatCurrency(row.refundAmount) }}</td>
+              <td>{{ formatCurrency(row.netSales) }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>Total:</th>
+              <th>{{ formatCurrency(totalCategoryGrossSales) }}</th>
+              <th v-if="hasRefunds">{{ formatCurrency(totalCategoryNetBeforeRefund) }}</th>
+              <th>{{ formatCurrency(totalItemRefundAmount) }}</th>
+              <th>{{ formatCurrency(totalNetItemSalesAmount) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section v-if="selectedRecap === 'items'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap item</h2>
           <p>SKU belum disimpan di katalog POS, sehingga ditampilkan sebagai “—”. Penjualan juga belum dipisahkan antara a la carte dan bundle.</p>
         </div>
       </div>
-      <div class="bookkeeping-table-wrap">
+      <div
+        class="bookkeeping-table-wrap"
+        :class="{ 'bookkeeping-table-wrap--scroll': report.itemRows.length > 10 }"
+      >
         <table class="bookkeeping-table">
           <thead>
             <tr>
@@ -674,19 +812,27 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card bookkeeping-card">
+    <section v-if="selectedRecap === 'item-nominal'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap nominal per item</h2>
-          <p>Penjualan item bersih mengurangi nilai produk yang direfund (sebelum pajak/biaya); nominal refund mencakup alokasi pajak/biaya.</p>
+          <p>Penjualan kotor sebelum diskon dan termasuk pajak; penjualan dan refund bersih tidak mencakup pajak.</p>
         </div>
       </div>
-      <div class="bookkeeping-table-wrap">
+      <div
+        class="bookkeeping-table-wrap"
+        :class="{ 'bookkeeping-table-wrap--scroll': report.itemRows.length > 10 }"
+      >
         <table class="bookkeeping-table bookkeeping-nominal-table">
           <thead>
             <tr>
               <th>Item Name</th><th>Category</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Qty Bersih</th><th>Penjualan Item Kotor</th><th>Nominal Refund</th><th>Penjualan Item Bersih</th>
+              <th>Qty Bersih</th><th>Penjualan Item Kotor + Pajak</th>
+              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
+              <th>Nominal Refund Bersih</th>
+              <th v-if="hasItemRefunds">{{ itemRefundTaxColumnTitles.tax }}</th>
+              <th v-if="hasItemRefunds">{{ itemRefundTaxColumnTitles.additionalFee }}</th>
+              <th>Penjualan Item Bersih</th>
             </tr>
           </thead>
           <tbody>
@@ -696,12 +842,17 @@ onMounted(() => {
               <td>{{ formatCount(item.quantitySold) }}</td>
               <td>{{ formatCount(item.quantityRefunded) }}</td>
               <td>{{ formatCount(item.netQuantity) }}</td>
-              <td>{{ formatCurrency(item.itemSalesAmount) }}</td>
+              <td>{{ formatCurrency(item.grossItemSalesAmount) }}</td>
+              <td v-if="hasRefunds">{{ formatCurrency(item.netItemSalesBeforeRefundAmount) }}</td>
               <td>{{ formatCurrency(item.refundAmount) }}</td>
+              <td v-if="hasItemRefunds">{{ formatCurrency(item.refundTaxAmount) }}</td>
+              <td v-if="hasItemRefunds">{{ formatCurrency(item.refundTaxServiceAmount) }}</td>
               <td>{{ formatCurrency(item.netItemSalesAmount) }}</td>
             </tr>
             <tr v-if="!report.itemRows.length">
-              <td colspan="8" class="bookkeeping-empty">Tidak ada nominal pada rentang tanggal ini.</td>
+              <td :colspan="8 + (hasRefunds ? 1 : 0) + (hasItemRefunds ? 2 : 0)" class="bookkeeping-empty">
+                Tidak ada nominal pada rentang tanggal ini.
+              </td>
             </tr>
           </tbody>
           <tfoot>
@@ -711,7 +862,10 @@ onMounted(() => {
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</th>
               <th>{{ formatCurrency(totalItemSalesAmount) }}</th>
-              <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
+              <th v-if="hasRefunds">{{ formatCurrency(totalNetItemSalesBeforeRefundAmount) }}</th>
+              <th>{{ formatCurrency(totalItemRefundAmount) }}</th>
+              <th v-if="hasItemRefunds">{{ formatCurrency(totalItemRefundTaxAmount) }}</th>
+              <th v-if="hasItemRefunds">{{ formatCurrency(totalItemRefundTaxServiceAmount) }}</th>
               <th>{{ formatCurrency(totalNetItemSalesAmount) }}</th>
             </tr>
           </tfoot>
@@ -719,19 +873,23 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card bookkeeping-card">
+    <section v-if="selectedRecap === 'daily'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap harian</h2>
           <p>Refund dihitung pada tanggal refund diproses.</p>
         </div>
       </div>
-      <div class="bookkeeping-table-wrap">
+      <div
+        class="bookkeeping-table-wrap"
+        :class="{ 'bookkeeping-table-wrap--scroll': report.days.length > 10 }"
+      >
         <table class="bookkeeping-table bookkeeping-daily-table">
           <thead>
             <tr>
               <th>Tanggal</th><th>Transaksi</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Penjualan Kotor</th><th>Diskon/Promo</th><th>Refund</th>
+              <th>Penjualan Kotor</th><th>Diskon/Promo</th>
+              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th><th>Refund</th>
               <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
               <th>Penjualan Bersih</th>
             </tr>
@@ -744,6 +902,7 @@ onMounted(() => {
               <td>{{ formatCount(day.quantityRefunded) }}</td>
               <td>{{ formatCurrency(day.grossSales) }}</td>
               <td>{{ formatCurrency(day.discount) }}</td>
+              <td v-if="hasRefunds">{{ formatCurrency(day.netSalesBeforeRefund) }}</td>
               <td>{{ formatCurrency(day.refundAmount) }}</td>
               <td v-if="hasPaymentRefunds">
                 {{ formatCurrency(day.grossSales - day.refundAmount) }}
@@ -759,6 +918,7 @@ onMounted(() => {
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCurrency(report.totals.grossSales) }}</th>
               <th>{{ formatCurrency(report.totals.discount) }}</th>
+              <th v-if="hasRefunds">{{ formatCurrency(report.totals.netSalesBeforeRefund) }}</th>
               <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
               <th v-if="hasPaymentRefunds">
                 {{ formatCurrency(report.totals.grossSales - report.totals.refundAmount) }}
@@ -770,19 +930,23 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card bookkeeping-card">
+    <section v-if="selectedRecap === 'payments'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap pembayaran</h2>
           <p>Penjualan bersih sudah dikurangi refund, pajak, dan Tax Service.</p>
         </div>
       </div>
-      <div class="bookkeeping-table-wrap">
+      <div
+        class="bookkeeping-table-wrap"
+        :class="{ 'bookkeeping-table-wrap--scroll': report.paymentRows.length > 10 }"
+      >
         <table class="bookkeeping-table">
           <thead>
             <tr>
               <th>Metode Pembayaran</th>
               <th>Penjualan Kotor</th>
+              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
               <th>Refund</th>
               <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
               <th>Bersih</th>
@@ -792,6 +956,7 @@ onMounted(() => {
             <tr v-for="payment in report.paymentRows" :key="payment.title">
               <td>{{ payment.title }}</td>
               <td>{{ formatCurrency(payment.grossAmount) }}</td>
+              <td v-if="hasRefunds">{{ formatCurrency(payment.netAmountBeforeRefund) }}</td>
               <td>{{ formatCurrency(payment.refundAmount) }}</td>
               <td v-if="hasPaymentRefunds">
                 {{ formatCurrency(payment.grossAmount - payment.refundAmount) }}
@@ -799,7 +964,7 @@ onMounted(() => {
               <td>{{ formatCurrency(payment.netAmount) }}</td>
             </tr>
             <tr v-if="!report.paymentRows.length">
-              <td :colspan="hasPaymentRefunds ? 5 : 4" class="bookkeeping-empty">
+              <td :colspan="(hasRefunds ? 1 : 0) + (hasPaymentRefunds ? 1 : 0) + 4" class="bookkeeping-empty">
                 Tidak ada transaksi pada rentang tanggal ini.
               </td>
             </tr>
@@ -808,6 +973,7 @@ onMounted(() => {
             <tr>
               <th>Total</th>
               <th>{{ formatCurrency(paymentTotals.grossAmount) }}</th>
+              <th v-if="hasRefunds">{{ formatCurrency(paymentTotals.netAmountBeforeRefund) }}</th>
               <th>{{ formatCurrency(paymentTotals.refundAmount) }}</th>
               <th v-if="hasPaymentRefunds">
                 {{ formatCurrency(paymentTotals.grossAmount - paymentTotals.refundAmount) }}
@@ -819,37 +985,49 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card bookkeeping-card">
+    <section v-if="selectedRecap === 'taxes'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
           <h2>Rekap pajak</h2>
-          <p>Rincian tiap pajak dan Tax Service setelah refund diproses.</p>
+          <p>Rincian tiap pajak dan Tax Service sebelum dan setelah refund.</p>
         </div>
       </div>
-      <div v-if="report.taxColumns.length" class="bookkeeping-table-wrap">
+      <div
+        v-if="report.taxColumns.length"
+        class="bookkeeping-table-wrap"
+        :class="{ 'bookkeeping-table-wrap--scroll': report.taxRows.length > 10 }"
+      >
         <table class="bookkeeping-table bookkeeping-tax-table">
           <thead>
             <tr>
               <th>Tanggal</th>
-              <th v-for="charge in report.taxColumns" :key="charge.key">{{ charge.title }}</th>
-              <th>Total</th>
+              <template v-for="charge in report.taxColumns" :key="charge.key">
+                <th v-if="hasRefunds">{{ charge.title }} Sebelum Refund</th>
+                <th>{{ hasRefunds ? `${charge.title} Setelah Refund` : charge.title }}</th>
+              </template>
+              <th v-if="hasRefunds">Total Sebelum Refund</th>
+              <th>{{ hasRefunds ? "Total Setelah Refund" : "Total" }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="row in report.taxRows" :key="row.date">
               <td>{{ formatDate(row.date) }}</td>
-              <td v-for="(charge, index) in report.taxColumns" :key="charge.key">
-                {{ formatCurrency(row.amounts[index]) }}
-              </td>
+              <template v-for="(charge, index) in report.taxColumns" :key="charge.key">
+                <td v-if="hasRefunds">{{ formatCurrency(row.amountsBeforeRefund[index]) }}</td>
+                <td>{{ formatCurrency(row.amounts[index]) }}</td>
+              </template>
+              <td v-if="hasRefunds">{{ formatCurrency(row.totalBeforeRefund) }}</td>
               <td>{{ formatCurrency(row.total) }}</td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
               <th>Total:</th>
-              <th v-for="(charge, index) in report.taxColumns" :key="charge.key">
-                {{ formatCurrency(report.taxTotals[index]) }}
-              </th>
+              <template v-for="(charge, index) in report.taxColumns" :key="charge.key">
+                <th v-if="hasRefunds">{{ formatCurrency(report.taxTotalsBeforeRefund[index]) }}</th>
+                <th>{{ formatCurrency(report.taxTotals[index]) }}</th>
+              </template>
+              <th v-if="hasRefunds">{{ formatCurrency(report.taxGrandTotalBeforeRefund) }}</th>
               <th>{{ formatCurrency(report.taxGrandTotal) }}</th>
             </tr>
           </tfoot>
@@ -857,6 +1035,8 @@ onMounted(() => {
       </div>
       <p v-else class="bookkeeping-empty">Tidak ada pajak pada rentang tanggal ini.</p>
     </section>
+      </div>
+    </Transition>
   </section>
 </template>
 
@@ -868,10 +1048,11 @@ onMounted(() => {
 .bookkeeping-export-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .bookkeeping-heading .bookkeeping-export, .bookkeeping-heading .bookkeeping-monthly-trigger { flex: 0 0 auto; }
 .bookkeeping-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.bookkeeping-filter label { display: grid; min-width: 180px; gap: 6px; color: #53665e; font-size: 12px; font-weight: 700; }
-.bookkeeping-filter input { min-height: 40px; padding: 8px 10px; border: 1px solid #d5dfda; border-radius: 9px; color: #20352d; font: inherit; }
-.bookkeeping-filter button, .bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: white; cursor: pointer; font: inherit; font-weight: 700; }
-.bookkeeping-filter button:disabled, .bookkeeping-export:disabled { cursor: wait; opacity: .6; }
+.bookkeeping-recap-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.bookkeeping-recap-tab { min-height: 40px; padding: 9px 14px; border: 1px solid #cbd9d2; border-radius: 9px; background: #fff; color: #176b58; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; }
+.bookkeeping-recap-tab[aria-pressed="true"] { border-color: #176b58; background: #176b58; color: #fff; }
+.bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: white; cursor: pointer; font: inherit; font-weight: 700; }
+.bookkeeping-export:disabled { cursor: wait; opacity: .6; }
 .bookkeeping-monthly-trigger, .bookkeeping-cancel { min-height: 40px; padding: 9px 14px; border: 1px solid #cbd9d2; border-radius: 9px; background: #fff; color: #176b58; cursor: pointer; font: inherit; font-weight: 700; }
 .bookkeeping-monthly-trigger:disabled, .bookkeeping-cancel:disabled { cursor: wait; opacity: .6; }
 .bookkeeping-modal-backdrop { position: fixed; z-index: 1200; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: rgb(12 24 20 / 62%); }
@@ -899,6 +1080,9 @@ onMounted(() => {
 .bookkeeping-message { margin: 0; color: #176b58; font-size: 13px; }
 .bookkeeping-error { color: #a33; }
 .bookkeeping-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.bookkeeping-recap-view { display: grid; gap: 16px; }
+.bookkeeping-recap-enter-active, .bookkeeping-recap-leave-active { transition: opacity .18s ease; }
+.bookkeeping-recap-enter-from, .bookkeeping-recap-leave-to { opacity: 0; }
 .bookkeeping-stat { display: grid; min-width: 0; gap: 8px; }
 .bookkeeping-stat small { color: #64746d; }
 .bookkeeping-stat strong { overflow-wrap: anywhere; font-size: clamp(17px, 2vw, 22px); }
@@ -908,7 +1092,8 @@ onMounted(() => {
 .bookkeeping-chart-wrap { overflow-x: auto; }
 .bookkeeping-chart { display: block; width: 100%; min-width: 540px; height: auto; }
 .bookkeeping-yearly-heading { display: flex; align-items: end; justify-content: space-between; gap: 14px; }
-.bookkeeping-yearly-heading .bookkeeping-year-picker { min-width: 140px; }
+.bookkeeping-yearly-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.bookkeeping-yearly-controls .bookkeeping-year-picker { min-width: 140px; }
 .bookkeeping-yearly-chart { min-width: 760px; }
 .bookkeeping-yearly-baseline { stroke: #91a69b; stroke-width: 1.5; }
 .bookkeeping-yearly-bar { fill: #176b58; }
@@ -923,6 +1108,8 @@ onMounted(() => {
 .bookkeeping-chart-line { stroke: #16735f; stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
 .bookkeeping-chart-point { fill: #fff; stroke: #16735f; stroke-width: 2; }
 .bookkeeping-table-wrap { overflow-x: auto; }
+.bookkeeping-table-wrap--scroll { max-height: 430px; overflow: auto; }
+.bookkeeping-table-wrap--scroll .bookkeeping-table thead th { position: sticky; top: 0; z-index: 1; }
 .bookkeeping-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .bookkeeping-table th, .bookkeeping-table td { padding: 10px 12px; border-bottom: 1px solid #e8eeeb; text-align: left; white-space: nowrap; }
 .bookkeeping-table thead th { background: #f0f6f3; color: #36544a; font-size: 11px; }
@@ -935,10 +1122,11 @@ onMounted(() => {
   .bookkeeping-export-actions { width: 100%; }
   .bookkeeping-heading .bookkeeping-export, .bookkeeping-heading .bookkeeping-monthly-trigger { flex: 1 1 100%; width: 100%; }
   .bookkeeping-yearly-heading { align-items: stretch; flex-direction: column; }
-  .bookkeeping-yearly-heading .bookkeeping-year-picker { width: 100%; }
+  .bookkeeping-yearly-controls { width: 100%; }
+  .bookkeeping-yearly-controls .bookkeeping-year-picker { width: 100%; max-width: none; }
   .bookkeeping-filter { align-items: stretch; flex-direction: column; }
-  .bookkeeping-filter label { width: 100%; }
-  .bookkeeping-filter button { width: 100%; }
+  .bookkeeping-recap-nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+  .bookkeeping-recap-tab { flex: 0 0 auto; }
 }
 @media (max-width: 560px) {
   .bookkeeping-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

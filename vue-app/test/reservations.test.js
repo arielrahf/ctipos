@@ -56,6 +56,30 @@ test("reservation target counts the payment portion after applying DP", () => {
   assert.equal(progress.remaining, 100_000);
 });
 
+test("open bill progress includes saved orders and applies remaining deposit once", () => {
+  const progress = getReservationProgress(
+    {
+      minimum_order: 500_000,
+      deposit_received_total: 100_000,
+      deposit_balance: 60_000
+    },
+    [],
+    [{ total: 250_000 }, { total: 150_000 }]
+  );
+
+  assert.equal(progress.orderValue, 440_000);
+  assert.equal(progress.remaining, 60_000);
+  const afterCheckout = getReservationProgress(
+    {
+      minimum_order: 500_000,
+      deposit_received_total: 100_000,
+      deposit_balance: 0
+    },
+    [{ total: 400_000, deposit_applied: 60_000 }]
+  );
+  assert.equal(afterCheckout.orderValue, progress.orderValue);
+});
+
 test("reservation target restores refunded legacy DP credit without double counting", () => {
   const progress = getReservationProgress(
     { minimum_order: 500_000, deposit_received_total: 100_000 },
