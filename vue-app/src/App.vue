@@ -176,6 +176,7 @@ let orientationRequest = 0;
 let authSubscription;
 let realtimeChannel;
 let realtimeRetryTimer;
+let productsRealtimeRefreshTimer;
 let realtimeRetryDelay = 1000;
 let realtimeGeneration = 0;
 let realtimeEverConnected = false;
@@ -1166,6 +1167,16 @@ function dispatchRealtimeDataUpdated(table) {
   }));
 }
 
+function scheduleProductsRealtimeRefresh() {
+  if (productsRealtimeRefreshTimer) {
+    window.clearTimeout(productsRealtimeRefreshTimer);
+  }
+  productsRealtimeRefreshTimer = window.setTimeout(() => {
+    productsRealtimeRefreshTimer = null;
+    dispatchRealtimeDataUpdated("products");
+  }, 750);
+}
+
 function addPendingShiftSwapNotice(request) {
   if (
     !request?.id ||
@@ -1532,9 +1543,7 @@ function startRealtime() {
       schema: "public",
       table: "products"
     }, () => {
-      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
-        detail: { table: "products" }
-      }));
+      scheduleProductsRealtimeRefresh();
     });
     channel = channel.on("postgres_changes", {
       event: "*",
@@ -1576,6 +1585,10 @@ function stopRealtime() {
   if (realtimeRetryTimer) {
     window.clearTimeout(realtimeRetryTimer);
     realtimeRetryTimer = null;
+  }
+  if (productsRealtimeRefreshTimer) {
+    window.clearTimeout(productsRealtimeRefreshTimer);
+    productsRealtimeRefreshTimer = null;
   }
   const channel = realtimeChannel;
   realtimeChannel = null;

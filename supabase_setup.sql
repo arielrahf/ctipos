@@ -3557,7 +3557,17 @@ begin
     on trim(coalesce(menu.value ->> 'category', '')) <> ''
     and category.name = trim(menu.value ->> 'category')
   where product.recipe_area = p_recipe_area
-    and product.shared_recipe_id = nullif(trim(menu.value ->> 'recipe_id'), '');
+    and product.shared_recipe_id = nullif(trim(menu.value ->> 'recipe_id'), '')
+    and row(product.name, product.category_id, product.menu_group, product.is_active)
+      is distinct from row(
+        trim(menu.value ->> 'name'),
+        category.id,
+        public.normalize_kasir_menu_group(
+          menu.value ->> 'menu_group',
+          menu.value ->> 'category'
+        ),
+        true
+      );
 
   insert into public.products (
     name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, is_active
@@ -3617,7 +3627,34 @@ begin
   ), product.menu_group),
   updated_at = now()
   where product.recipe_area = p_recipe_area
-    and product.shared_recipe_id is not null;
+    and product.shared_recipe_id is not null
+    and (
+      product.is_active is distinct from (
+        exists (
+          select 1
+          from jsonb_array_elements(p_menus) as menu(value)
+          where nullif(trim(menu.value ->> 'recipe_id'), '') = product.shared_recipe_id
+        )
+      )
+      or product.category_id is distinct from (
+        select category.id
+        from jsonb_array_elements(p_menus) as menu(value)
+        left join public.categories as category
+          on trim(coalesce(menu.value ->> 'category', '')) <> ''
+          and category.name = trim(menu.value ->> 'category')
+        where nullif(trim(menu.value ->> 'recipe_id'), '') = product.shared_recipe_id
+        limit 1
+      )
+      or product.menu_group is distinct from coalesce((
+        select public.normalize_kasir_menu_group(
+          menu.value ->> 'menu_group',
+          menu.value ->> 'category'
+        )
+        from jsonb_array_elements(p_menus) as menu(value)
+        where nullif(trim(menu.value ->> 'recipe_id'), '') = product.shared_recipe_id
+        limit 1
+      ), product.menu_group)
+    );
 
   update public.products as product
   set is_active = exists (
@@ -3690,6 +3727,63 @@ begin
           and public.normalize_kasir_recipe_name(recipe.name)
             = public.normalize_kasir_recipe_name(product.name)
       )
+    )
+    and (
+      product.is_active is distinct from (
+        exists (
+          select 1
+          from jsonb_array_elements(p_menus) as menu(value)
+          where public.normalize_kasir_recipe_name(menu.value ->> 'name')
+            = public.normalize_kasir_recipe_name(product.name)
+            and (
+              nullif(trim(menu.value ->> 'recipe_id'), '') is null
+              or not exists (
+                select 1
+                from public.products as assigned
+                where assigned.recipe_area = p_recipe_area
+                  and assigned.shared_recipe_id = trim(menu.value ->> 'recipe_id')
+              )
+            )
+        )
+      )
+      or product.category_id is distinct from (
+        select category.id
+        from jsonb_array_elements(p_menus) as menu(value)
+        left join public.categories as category
+          on trim(coalesce(menu.value ->> 'category', '')) <> ''
+          and category.name = trim(menu.value ->> 'category')
+        where public.normalize_kasir_recipe_name(menu.value ->> 'name')
+          = public.normalize_kasir_recipe_name(product.name)
+          and (
+            nullif(trim(menu.value ->> 'recipe_id'), '') is null
+            or not exists (
+              select 1
+              from public.products as assigned
+              where assigned.recipe_area = p_recipe_area
+                and assigned.shared_recipe_id = trim(menu.value ->> 'recipe_id')
+            )
+          )
+        limit 1
+      )
+      or product.menu_group is distinct from coalesce((
+        select public.normalize_kasir_menu_group(
+          menu.value ->> 'menu_group',
+          menu.value ->> 'category'
+        )
+        from jsonb_array_elements(p_menus) as menu(value)
+        where public.normalize_kasir_recipe_name(menu.value ->> 'name')
+          = public.normalize_kasir_recipe_name(product.name)
+          and (
+            nullif(trim(menu.value ->> 'recipe_id'), '') is null
+            or not exists (
+              select 1
+              from public.products as assigned
+              where assigned.recipe_area = p_recipe_area
+                and assigned.shared_recipe_id = trim(menu.value ->> 'recipe_id')
+            )
+          )
+        limit 1
+      ), product.menu_group)
     );
 
   update public.products as product
@@ -3710,7 +3804,8 @@ begin
                   = public.normalize_kasir_recipe_name(product.name)
               )
             )
-    );
+    )
+    and product.is_active is distinct from false;
   return inserted_products;
 end;
 $$;
