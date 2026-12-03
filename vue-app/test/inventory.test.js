@@ -688,6 +688,29 @@ test("shared recipes normalize their area and reject duplicate records", () => {
   );
 });
 
+test("shared menu recipes may omit a subcategory while prep recipes still require a type", () => {
+  const [recipe] = normalizeSharedRecipes([{
+    id: "shared-no-subcategory",
+    name: "Seasonal Menu",
+    category: "",
+    menu_group: "Makanan",
+    ingredients: []
+  }]);
+
+  assert.equal(recipe.category, "");
+  assert.equal(normalizeKasirMenuRows([recipe])[0].category, "");
+  assert.equal(normalizeKasirMenuRows([recipe])[0].menu_group, "Makanan");
+  assert.throws(
+    () => normalizeSharedRecipes([{
+      ...recipe,
+      id: "prep-no-type",
+      is_prep_recipe: true,
+      ingredients: [["Fresh Milk", 100, "ml", "barista"]]
+    }]),
+    /Jenis racikan.*wajib diisi/
+  );
+});
+
 test("shared recipe source names survive normalization and partitioning", () => {
   const { recipes } = partitionSharedRecipes([{
     id: "shared-renamed-menu",

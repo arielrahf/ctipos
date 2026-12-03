@@ -159,6 +159,7 @@ const editingRecipe = computed(() =>
   recipes.value.find(recipe => recipe.id === editingRecipeId.value) || null
 );
 const categories = computed(() => [...new Set(recipes.value.map(recipe => recipe.category))]);
+const UNCATEGORIZED_FILTER = "__uncategorized__";
 const prepRecipes = computed(() =>
   recipes.value.filter(recipe => recipe.is_prep_recipe)
 );
@@ -170,7 +171,10 @@ const subcategoriesForDraft = computed(() =>
 const visibleRecipes = computed(() => {
   const query = recipeKey(search.value);
   return recipes.value.filter(recipe =>
-    (!category.value || recipe.category === category.value) &&
+    (!category.value ||
+      (category.value === UNCATEGORIZED_FILTER
+        ? !recipe.category
+        : recipe.category === category.value)) &&
     (!query || recipeKey(recipe.name).includes(query))
   );
 });
@@ -1202,16 +1206,16 @@ async function saveRecipeEdit() {
     if (!recipeName || recipeName.length > 80) {
       throw new Error("Judul menu wajib diisi dan maksimal 80 karakter.");
     }
-    if (!recipeCategory || recipeCategory.length > 40) {
+    if ((isPrepRecipe && !recipeCategory) || recipeCategory.length > 40) {
       throw new Error(isPrepRecipe
         ? "Jenis racikan wajib diisi dan maksimal 40 karakter."
-        : "Subkategori wajib diisi dan maksimal 40 karakter.");
+        : "Subkategori maksimal 40 karakter.");
     }
     if (shared) {
       if (!["Makanan", "Minuman"].includes(menuGroup)) {
         throw new Error("Pilih kelompok menu Makanan atau Minuman.");
       }
-      if (!isPrepRecipe) {
+      if (!isPrepRecipe && recipeCategory) {
         const existingCategory = menuCategories.value.find(item =>
           recipeKey(item.name) === recipeKey(recipeCategory)
         );
@@ -2269,7 +2273,7 @@ onBeforeUnmount(() => {
           <li v-for="recipe in duplicateSharedRecipes" :key="recipe.id">
             <div>
               <strong>{{ recipe.name }}</strong>
-              <small>{{ recipe.category }} · {{ recipe.ingredients.map(entry => entry?.type === "component"
+              <small>{{ recipe.category || "-" }} · {{ recipe.ingredients.map(entry => entry?.type === "component"
                 ? `${entry.name} ${entry.amount} ${entry.unit}`
                 : entry?.type === "choice"
                   ? `${entry.name}: ${entry.options.map(option => option.name).join(" / ")}`
@@ -2302,7 +2306,13 @@ onBeforeUnmount(() => {
           Kategori
           <select v-model="category">
             <option value="">Semua kategori</option>
-            <option v-for="name in categories" :key="name" :value="name">{{ name }}</option>
+            <option
+              v-if="categories.some(name => !name)"
+              :value="UNCATEGORIZED_FILTER"
+            >
+              -
+            </option>
+            <option v-for="name in categories.filter(Boolean)" :key="name" :value="name">{{ name }}</option>
           </select>
         </label>
         <label class="search-field">
@@ -2337,7 +2347,7 @@ onBeforeUnmount(() => {
                     Racikan · hasil {{ recipe.yield_quantity }} {{ recipe.yield_unit }}
                   </small>
                 </td>
-                <td>{{ recipe.is_prep_recipe ? "Racikan" : recipe.category }}</td>
+                <td>{{ recipe.is_prep_recipe ? "Racikan" : recipe.category || "-" }}</td>
                 <td class="ingredients">
                   <span v-if="recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">Belum ada bahan racikan</span>
                   <span v-else-if="!recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">Tidak menggunakan bahan inventory</span>
@@ -2573,9 +2583,8 @@ onBeforeUnmount(() => {
                       v-model="recipeDraft.category"
                       aria-label="Subkategori menu"
                       :disabled="applying"
-                      required
                     >
-                      <option value="" disabled>Pilih subkategori</option>
+                      <option value="">- (Tanpa subkategori)</option>
                       <option
                         v-if="recipeDraft.category && !subcategoriesForDraft.includes(recipeDraft.category)"
                         :value="recipeDraft.category"

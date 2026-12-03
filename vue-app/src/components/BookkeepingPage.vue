@@ -27,6 +27,20 @@ const totalNetItemSalesAmount = computed(() =>
 const totalItemSalesAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.itemSalesAmount, 0)
 );
+const hasPaymentRefunds = computed(() =>
+  report.value.paymentRows.some(payment => Number(payment.refundAmount) > 0)
+);
+const paymentTotals = computed(() =>
+  report.value.paymentRows.reduce((totals, payment) => ({
+    grossAmount: totals.grossAmount + payment.grossAmount,
+    refundAmount: totals.refundAmount + payment.refundAmount,
+    netAmount: totals.netAmount + payment.netAmount
+  }), {
+    grossAmount: 0,
+    refundAmount: 0,
+    netAmount: 0
+  })
+);
 
 const chart = computed(() => {
   const width = 760;
@@ -378,7 +392,9 @@ onMounted(loadReport);
           <thead>
             <tr>
               <th>Tanggal</th><th>Transaksi</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Penjualan Kotor</th><th>Diskon/Promo</th><th>Refund</th><th>Penjualan Bersih</th>
+              <th>Penjualan Kotor</th><th>Diskon/Promo</th><th>Refund</th>
+              <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
+              <th>Penjualan Bersih</th>
             </tr>
           </thead>
           <tbody>
@@ -390,6 +406,9 @@ onMounted(loadReport);
               <td>{{ formatCurrency(day.grossSales) }}</td>
               <td>{{ formatCurrency(day.discount) }}</td>
               <td>{{ formatCurrency(day.refundAmount) }}</td>
+              <td v-if="hasPaymentRefunds">
+                {{ formatCurrency(day.grossSales - day.refundAmount) }}
+              </td>
               <td>{{ formatCurrency(day.netSales) }}</td>
             </tr>
           </tbody>
@@ -402,6 +421,9 @@ onMounted(loadReport);
               <th>{{ formatCurrency(report.totals.grossSales) }}</th>
               <th>{{ formatCurrency(report.totals.discount) }}</th>
               <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
+              <th v-if="hasPaymentRefunds">
+                {{ formatCurrency(report.totals.grossSales - report.totals.refundAmount) }}
+              </th>
               <th>{{ formatCurrency(report.totals.netSales) }}</th>
             </tr>
           </tfoot>
@@ -418,18 +440,42 @@ onMounted(loadReport);
       </div>
       <div class="bookkeeping-table-wrap">
         <table class="bookkeeping-table">
-          <thead><tr><th>Metode Pembayaran</th><th>Penjualan Kotor</th><th>Refund</th><th>Bersih</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Metode Pembayaran</th>
+              <th>Penjualan Kotor</th>
+              <th>Refund</th>
+              <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
+              <th>Bersih</th>
+            </tr>
+          </thead>
           <tbody>
             <tr v-for="payment in report.paymentRows" :key="payment.title">
               <td>{{ payment.title }}</td>
               <td>{{ formatCurrency(payment.grossAmount) }}</td>
               <td>{{ formatCurrency(payment.refundAmount) }}</td>
+              <td v-if="hasPaymentRefunds">
+                {{ formatCurrency(payment.grossAmount - payment.refundAmount) }}
+              </td>
               <td>{{ formatCurrency(payment.netAmount) }}</td>
             </tr>
             <tr v-if="!report.paymentRows.length">
-              <td colspan="4" class="bookkeeping-empty">Tidak ada transaksi pada rentang tanggal ini.</td>
+              <td :colspan="hasPaymentRefunds ? 5 : 4" class="bookkeeping-empty">
+                Tidak ada transaksi pada rentang tanggal ini.
+              </td>
             </tr>
           </tbody>
+          <tfoot v-if="report.paymentRows.length">
+            <tr>
+              <th>Total</th>
+              <th>{{ formatCurrency(paymentTotals.grossAmount) }}</th>
+              <th>{{ formatCurrency(paymentTotals.refundAmount) }}</th>
+              <th v-if="hasPaymentRefunds">
+                {{ formatCurrency(paymentTotals.grossAmount - paymentTotals.refundAmount) }}
+              </th>
+              <th>{{ formatCurrency(paymentTotals.netAmount) }}</th>
+            </tr>
+          </tfoot>
         </table>
       </div>
     </section>

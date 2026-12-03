@@ -356,7 +356,7 @@ create table if not exists public.barista_recipes_shared (
   menu_group text not null default 'Minuman'
     check (menu_group in ('Makanan', 'Minuman')),
   name text not null check (length(trim(name)) > 0),
-  category text not null check (length(trim(category)) > 0),
+  category text not null check (length(trim(category)) <= 40),
   ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
   kasir_modifiers jsonb not null default '[]'::jsonb
     check (jsonb_typeof(kasir_modifiers) = 'array'),
@@ -382,6 +382,11 @@ alter table public.barista_recipes_shared
 alter table public.barista_recipes_shared
   add column if not exists kasir_modifiers jsonb not null default '[]'::jsonb
     check (jsonb_typeof(kasir_modifiers) = 'array');
+alter table public.barista_recipes_shared
+  drop constraint if exists barista_recipes_shared_category_check;
+alter table public.barista_recipes_shared
+  add constraint barista_recipes_shared_category_check
+  check (length(trim(category)) <= 40);
 
 update public.barista_recipes_shared
 set menu_group = 'Makanan'
@@ -2123,6 +2128,8 @@ create table if not exists public.products (
   is_sold_out boolean not null default false,
   recipe_area text not null default 'barista'
     check (recipe_area in ('barista', 'kitchen')),
+  menu_group text not null default 'Minuman'
+    check (menu_group in ('Makanan', 'Minuman')),
   shared_recipe_id text,
   is_active boolean not null default true,
   image_url text,
@@ -2134,6 +2141,9 @@ alter table public.products
 alter table public.products
   add column if not exists recipe_area text not null default 'barista';
 alter table public.products
+  add column if not exists menu_group text not null default 'Minuman'
+    check (menu_group in ('Makanan', 'Minuman'));
+alter table public.products
   add column if not exists shared_recipe_id text;
 alter table public.products
   add column if not exists menu_stock_limit integer not null default 0
@@ -2143,6 +2153,10 @@ alter table public.products
     check (menu_stock_remaining >= 0);
 alter table public.products
   add column if not exists is_sold_out boolean not null default false;
+update public.products as product
+set menu_group = category.menu_group
+from public.categories as category
+where category.id = product.category_id;
 
 update public.barista_recipes_shared
 set is_active = false,
@@ -3414,7 +3428,7 @@ begin
     from jsonb_array_elements(p_menus) as menu(value)
     where jsonb_typeof(menu.value) is distinct from 'object'
       or length(trim(coalesce(menu.value ->> 'name', ''))) not between 1 and 80
-      or length(trim(coalesce(menu.value ->> 'category', ''))) not between 1 and 40
+      or length(trim(coalesce(menu.value ->> 'category', ''))) > 40
       or (
         coalesce(menu.value ->> 'recipe_id', '') <> ''
         and length(trim(menu.value ->> 'recipe_id')) not between 1 and 200
@@ -3454,6 +3468,7 @@ begin
     from jsonb_array_elements(p_menus) as menu(value)
     join public.categories as category
       on category.name = trim(menu.value ->> 'category')
+      and trim(coalesce(menu.value ->> 'category', '')) <> ''
     where category.menu_group <> public.normalize_kasir_menu_group(
       menu.value ->> 'menu_group',
       menu.value ->> 'category'
@@ -3471,6 +3486,7 @@ begin
       menu.value ->> 'category'
     )
   from jsonb_array_elements(p_menus) as menu(value)
+  where trim(coalesce(menu.value ->> 'category', '')) <> ''
   on conflict (name) do nothing;
 
   with menu_rows as (
@@ -3530,22 +3546,33 @@ begin
   update public.products as product
   set name = trim(menu.value ->> 'name'),
       category_id = category.id,
+      menu_group = public.normalize_kasir_menu_group(
+        menu.value ->> 'menu_group',
+        menu.value ->> 'category'
+      ),
       is_active = true,
       updated_at = now()
   from jsonb_array_elements(p_menus) as menu(value)
-  join public.categories as category
-    on category.name = trim(menu.value ->> 'category')
+  left join public.categories as category
+    on trim(coalesce(menu.value ->> 'category', '')) <> ''
+    and category.name = trim(menu.value ->> 'category')
   where product.recipe_area = p_recipe_area
     and product.shared_recipe_id = nullif(trim(menu.value ->> 'recipe_id'), '');
 
   insert into public.products (
-    name, description, price, category_id, recipe_area, shared_recipe_id, is_active
+    name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, is_active
   )
   select trim(menu.value ->> 'name'), null, 0, category.id,
-    p_recipe_area, nullif(trim(menu.value ->> 'recipe_id'), ''), true
+    p_recipe_area,
+    public.normalize_kasir_menu_group(
+      menu.value ->> 'menu_group',
+      menu.value ->> 'category'
+    ),
+    nullif(trim(menu.value ->> 'recipe_id'), ''), true
   from jsonb_array_elements(p_menus) as menu(value)
-  join public.categories as category
-    on category.name = trim(menu.value ->> 'category')
+  left join public.categories as category
+    on trim(coalesce(menu.value ->> 'category', '')) <> ''
+    and category.name = trim(menu.value ->> 'category')
   where not exists (
     select 1
     from public.products as product
@@ -3570,14 +3597,24 @@ begin
     from jsonb_array_elements(p_menus) as menu(value)
     where nullif(trim(menu.value ->> 'recipe_id'), '') = product.shared_recipe_id
   ),
-  category_id = coalesce((
+  category_id = (
     select category.id
     from jsonb_array_elements(p_menus) as menu(value)
-    join public.categories as category
-      on category.name = trim(menu.value ->> 'category')
+    left join public.categories as category
+      on trim(coalesce(menu.value ->> 'category', '')) <> ''
+      and category.name = trim(menu.value ->> 'category')
     where nullif(trim(menu.value ->> 'recipe_id'), '') = product.shared_recipe_id
     limit 1
-  ), product.category_id),
+  ),
+  menu_group = coalesce((
+    select public.normalize_kasir_menu_group(
+      menu.value ->> 'menu_group',
+      menu.value ->> 'category'
+    )
+    from jsonb_array_elements(p_menus) as menu(value)
+    where nullif(trim(menu.value ->> 'recipe_id'), '') = product.shared_recipe_id
+    limit 1
+  ), product.menu_group),
   updated_at = now()
   where product.recipe_area = p_recipe_area
     and product.shared_recipe_id is not null;
@@ -3598,11 +3635,12 @@ begin
         )
       )
   ),
-  category_id = coalesce((
+  category_id = (
     select category.id
     from jsonb_array_elements(p_menus) as menu(value)
-    join public.categories as category
-      on category.name = trim(menu.value ->> 'category')
+    left join public.categories as category
+      on trim(coalesce(menu.value ->> 'category', '')) <> ''
+      and category.name = trim(menu.value ->> 'category')
     where public.normalize_kasir_recipe_name(menu.value ->> 'name')
       = public.normalize_kasir_recipe_name(product.name)
       and (
@@ -3615,7 +3653,26 @@ begin
         )
       )
     limit 1
-  ), product.category_id),
+  ),
+  menu_group = coalesce((
+      select public.normalize_kasir_menu_group(
+        menu.value ->> 'menu_group',
+        menu.value ->> 'category'
+      )
+      from jsonb_array_elements(p_menus) as menu(value)
+      where public.normalize_kasir_recipe_name(menu.value ->> 'name')
+        = public.normalize_kasir_recipe_name(product.name)
+        and (
+          nullif(trim(menu.value ->> 'recipe_id'), '') is null
+          or not exists (
+            select 1
+            from public.products as assigned
+            where assigned.recipe_area = p_recipe_area
+              and assigned.shared_recipe_id = trim(menu.value ->> 'recipe_id')
+          )
+        )
+      limit 1
+  ), product.menu_group),
   updated_at = now()
   where product.recipe_area = p_recipe_area
     and product.shared_recipe_id is null

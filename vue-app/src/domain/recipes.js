@@ -161,7 +161,12 @@ export function normalizeRecipeOverrides(sourceRecipes, value) {
   return overrides;
 }
 
-function normalizeRecipeRecords(value, customOnly, allowEmptyIngredients = false) {
+function normalizeRecipeRecords(
+  value,
+  customOnly,
+  allowEmptyIngredients = false,
+  allowEmptyCategory = false
+) {
   if (!Array.isArray(value)) {
     throw new Error("Format data resep tambahan tidak valid.");
   }
@@ -175,7 +180,7 @@ function normalizeRecipeRecords(value, customOnly, allowEmptyIngredients = false
     if (!id || (customOnly && !id.startsWith("custom-")) || ids.has(id)) {
       throw new Error(`ID resep tambahan pada baris ${index + 1} tidak valid atau duplikat.`);
     }
-    if (!name || name.length > 80 || !category || category.length > 40) {
+    if (!name || name.length > 80 || (!allowEmptyCategory && !category) || category.length > 40) {
       throw new Error(`Judul atau kategori resep tambahan pada baris ${index + 1} tidak valid.`);
     }
     const normalizedName = name.toLocaleLowerCase("id-ID");
@@ -214,13 +219,16 @@ export function inferMenuGroup(category) {
 }
 
 export function normalizeSharedRecipes(value) {
-  return normalizeRecipeRecords(value, false, true).map((recipe, index) => {
+  return normalizeRecipeRecords(value, false, true, true).map((recipe, index) => {
     const source = value[index];
     const recipeArea = String(value[index]?.recipe_area || "barista").trim().toLowerCase();
     if (!["barista", "kitchen"].includes(recipeArea)) {
       throw new Error(`Area resep bersama pada baris ${index + 1} tidak valid.`);
     }
     const isPrepRecipe = source?.is_prep_recipe === true;
+    if (isPrepRecipe && !recipe.category) {
+      throw new Error(`Jenis racikan pada baris ${index + 1} wajib diisi.`);
+    }
     const yieldQuantity = Number(source?.yield_quantity ?? 1);
     const yieldUnit = String(source?.yield_unit || "porsi").trim();
     if (!Number.isFinite(yieldQuantity) || yieldQuantity <= 0 || !yieldUnit) {
@@ -300,7 +308,7 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
     const name = String(recipe?.name || "").trim();
     const category = String(recipe?.category || "").trim();
     const legacyName = String(recipe?.legacy_name || "").trim();
-    if (!name || name.length > 80 || !category || category.length > 40) {
+    if (!name || name.length > 80 || category.length > 40) {
       throw new Error("Judul atau kategori resep untuk menu Kasir tidak valid.");
     }
     const key = name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");

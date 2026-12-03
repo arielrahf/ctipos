@@ -393,14 +393,21 @@ watchForToast(statusMessage, "success");
 watchForToast(endShiftReportError);
 
 const menuGroups = ["Semua", "Makanan", "Minuman", "Best Seller"];
+const UNCATEGORIZED_SUBCATEGORY = "__uncategorized__";
 const subcategories = computed(() => {
   if (selectedMenuGroup.value === "Semua") return [];
   if (selectedMenuGroup.value === "Best Seller") return ["Makanan", "Minuman"];
-  return [...new Set(products.value
-      .filter(product => product.menu_group === selectedMenuGroup.value)
-      .map(product => product.category_name)
-      .filter(Boolean))]
-      .sort((left, right) => left.localeCompare(right, "id"));
+  const groupProducts = products.value.filter(product =>
+    product.menu_group === selectedMenuGroup.value
+  );
+  const categories = [...new Set(groupProducts
+    .map(product => product.category_name)
+    .filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right, "id"));
+  if (groupProducts.some(product => !product.category_name)) {
+    categories.push(UNCATEGORIZED_SUBCATEGORY);
+  }
+  return categories;
 });
 const bestSellerProducts = computed(() =>
   products.value
@@ -428,7 +435,9 @@ const filteredProducts = computed(() => visibleMenuProducts.value.filter(product
     selectedSubcategory.value === "Semua" ||
     (isBestSeller
       ? product.menu_group === selectedSubcategory.value
-      : product.category_name === selectedSubcategory.value);
+      : selectedSubcategory.value === UNCATEGORIZED_SUBCATEGORY
+        ? !product.category_name
+        : product.category_name === selectedSubcategory.value);
   const matchesSearch = String(product.name || "")
     .toLocaleLowerCase("id-ID")
     .includes(searchQuery.value.trim().toLocaleLowerCase("id-ID"));
@@ -443,7 +452,9 @@ const menuTitle = computed(() => {
   }
   return selectedSubcategory.value === "Semua"
     ? selectedMenuGroup.value
-    : selectedSubcategory.value;
+    : selectedSubcategory.value === UNCATEGORIZED_SUBCATEGORY
+      ? "-"
+      : selectedSubcategory.value;
 });
 const subtotal = computed(() => cart.value.reduce(
   (total, item) => total + Number(item.price) * item.quantity,
@@ -2145,7 +2156,7 @@ async function loadProducts() {
     const [productsResult, categoriesResult] = await Promise.all([
       supabase
         .from("products")
-        .select("id, name, description, price, category_id, recipe_area, shared_recipe_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
+        .select("id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
         .eq("is_active", true)
         .order("id", { ascending: true }),
       supabase
@@ -2206,7 +2217,7 @@ async function loadProducts() {
       )
         ?.kasir_modifiers || [],
       category_name: categoryById.get(String(product.category_id))?.name || null,
-      menu_group: categoryById.get(String(product.category_id))?.menu_group || "Minuman",
+      menu_group: categoryById.get(String(product.category_id))?.menu_group || product.menu_group || "Minuman",
       price: Number(product.price),
       image_url: getProductImageUrl(product.image_url),
       is_sold_out: Boolean(product.is_sold_out),
@@ -3572,7 +3583,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :class="{ active: selectedSubcategory === subcategory }"
             @click="selectedSubcategory = subcategory"
           >
-            {{ subcategory }}
+            {{ subcategory === UNCATEGORIZED_SUBCATEGORY ? "-" : subcategory }}
           </button>
         </div>
         <div
@@ -3636,7 +3647,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <div v-else class="kasir-product-image kasir-product-placeholder">☕</div>
             <div class="kasir-product-info">
               <h3>{{ product.name }}</h3>
-              <p>{{ product.description || product.category_name || "Menu KoPinisi" }}</p>
+              <p>{{ product.description || product.category_name || "-" }}</p>
               <strong>{{ Number(product.price) > 0 ? formatRupiah(product.price) : "Harga belum diatur" }}</strong>
               <small v-if="selectedMenuGroup === 'Best Seller'">
                 Terjual bersih: {{ product.bestSellerQuantity }}
