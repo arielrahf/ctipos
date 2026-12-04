@@ -5028,9 +5028,9 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         from unnest(
           promo_row.qualifying_product_ids || promo_row.reward_product_ids
         ) as configured_product(product_id)
-        left join public.products as product_row
-          on product_row.id = configured_product.product_id
-        where product_row.id is null or not product_row.is_active
+        left join public.products as configured_menu
+          on configured_menu.id = configured_product.product_id
+        where configured_menu.id is null or not configured_menu.is_active
       ) then
         raise exception 'Pengaturan produk dalam kode Diskon/Promo sudah tidak tersedia.';
       end if;

@@ -2,6 +2,9 @@
   "appId": "com.kopinisihub.app",
   "appName": "KoPinisi Hub",
   "webDir": "dist",
+  "server": {
+    "url": "https://kopinisihub.pages.dev"
+  },
   "plugins": {
     "CapacitorHttp": {
       "enabled": true

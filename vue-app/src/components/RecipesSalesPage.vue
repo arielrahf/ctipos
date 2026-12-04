@@ -244,6 +244,14 @@ function canEditRecipe(recipe) {
   return isTester() || canEditSharedRecipe(props.role, recipe);
 }
 
+function canAddRecipeComposition() {
+  return isAdmin() || (
+    !isCreatingRecipe.value &&
+    (isBarista() || isKitchen()) &&
+    canEditRecipe(editingRecipe.value)
+  );
+}
+
 function canManageMenuAvailability() {
   return canManageSharedMenuAvailability(props.role, sharedRecipeArea.value);
 }
@@ -2893,7 +2901,7 @@ onBeforeUnmount(() => {
                 Tambah bahan inventory
               </button>
               <button
-                v-if="isAdmin() && !recipeDraft.is_prep_recipe"
+                v-if="canAddRecipeComposition() && !recipeDraft.is_prep_recipe"
                 class="secondary-button"
                 type="button"
                 :disabled="applying"
@@ -2902,7 +2910,7 @@ onBeforeUnmount(() => {
                 Tambah pilihan bahan Kasir
               </button>
               <button
-                v-if="isAdmin() && !recipeDraft.is_prep_recipe && prepRecipes.some(item => item.recipe_area === sharedRecipeArea)"
+                v-if="canAddRecipeComposition() && !recipeDraft.is_prep_recipe && prepRecipes.some(item => item.recipe_area === sharedRecipeArea)"
                 class="secondary-button"
                 type="button"
                 :disabled="applying"
