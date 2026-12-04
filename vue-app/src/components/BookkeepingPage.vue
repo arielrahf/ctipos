@@ -125,6 +125,9 @@ const itemRefundTaxColumnTitles = computed(() =>
 const hasPaymentRefunds = computed(() =>
   report.value.paymentRows.some(payment => Number(payment.refundAmount) > 0)
 );
+const taxRowsByDate = computed(() =>
+  new Map(report.value.taxRows.map(row => [row.date, row]))
+);
 const paymentTotals = computed(() =>
   report.value.paymentRows.reduce((totals, payment) => ({
     grossAmount: totals.grossAmount + payment.grossAmount,
@@ -561,6 +564,14 @@ onMounted(() => {
         <small>Diskon/Promo</small>
         <strong>{{ formatCurrency(report.totals.discount) }}</strong>
       </article>
+      <article
+        v-for="(taxColumn, index) in report.taxColumns"
+        :key="taxColumn.key"
+        class="card bookkeeping-stat"
+      >
+        <small>{{ taxColumn.title }}{{ hasRefunds ? " setelah refund" : "" }}</small>
+        <strong>{{ formatCurrency(report.taxTotals[index]) }}</strong>
+      </article>
       <article v-if="hasRefunds" class="card bookkeeping-stat">
         <small>Penjualan bersih sebelum refund</small>
         <strong>{{ formatCurrency(report.totals.netSalesBeforeRefund) }}</strong>
@@ -742,6 +753,12 @@ onMounted(() => {
             <tr>
               <th>Kelompok Menu</th>
               <th>Penjualan Kotor + Pajak</th>
+              <th
+                v-for="taxColumn in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+              </th>
               <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
               <th>Nominal Refund Bersih</th>
               <th>Penjualan Bersih (tanpa pajak)</th>
@@ -751,6 +768,12 @@ onMounted(() => {
             <tr v-for="row in report.categorySalesRows" :key="row.menuGroup">
               <td>{{ row.menuGroup }}</td>
               <td>{{ formatCurrency(row.grossSales) }}</td>
+              <td
+                v-for="(taxColumn, index) in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ formatCurrency(row.taxAmounts?.[index] || 0) }}
+              </td>
               <td v-if="hasRefunds">{{ formatCurrency(row.netSalesBeforeRefund) }}</td>
               <td>{{ formatCurrency(row.refundAmount) }}</td>
               <td>{{ formatCurrency(row.netSales) }}</td>
@@ -760,6 +783,9 @@ onMounted(() => {
             <tr>
               <th>Total:</th>
               <th>{{ formatCurrency(totalCategoryGrossSales) }}</th>
+              <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
+                {{ formatCurrency(report.taxTotals[index]) }}
+              </th>
               <th v-if="hasRefunds">{{ formatCurrency(totalCategoryNetBeforeRefund) }}</th>
               <th>{{ formatCurrency(totalItemRefundAmount) }}</th>
               <th>{{ formatCurrency(totalNetItemSalesAmount) }}</th>
@@ -828,6 +854,12 @@ onMounted(() => {
             <tr>
               <th>Item Name</th><th>Category</th><th>Qty Terjual</th><th>Qty Refund</th>
               <th>Qty Bersih</th><th>Penjualan Item Kotor + Pajak</th>
+              <th
+                v-for="taxColumn in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+              </th>
               <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
               <th>Nominal Refund Bersih</th>
               <th v-if="hasItemRefunds">{{ itemRefundTaxColumnTitles.tax }}</th>
@@ -843,6 +875,12 @@ onMounted(() => {
               <td>{{ formatCount(item.quantityRefunded) }}</td>
               <td>{{ formatCount(item.netQuantity) }}</td>
               <td>{{ formatCurrency(item.grossItemSalesAmount) }}</td>
+              <td
+                v-for="(taxColumn, index) in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ formatCurrency(item.taxAmounts?.[index] || 0) }}
+              </td>
               <td v-if="hasRefunds">{{ formatCurrency(item.netItemSalesBeforeRefundAmount) }}</td>
               <td>{{ formatCurrency(item.refundAmount) }}</td>
               <td v-if="hasItemRefunds">{{ formatCurrency(item.refundTaxAmount) }}</td>
@@ -850,7 +888,7 @@ onMounted(() => {
               <td>{{ formatCurrency(item.netItemSalesAmount) }}</td>
             </tr>
             <tr v-if="!report.itemRows.length">
-              <td :colspan="8 + (hasRefunds ? 1 : 0) + (hasItemRefunds ? 2 : 0)" class="bookkeeping-empty">
+              <td :colspan="8 + report.taxColumns.length + (hasRefunds ? 1 : 0) + (hasItemRefunds ? 2 : 0)" class="bookkeeping-empty">
                 Tidak ada nominal pada rentang tanggal ini.
               </td>
             </tr>
@@ -862,6 +900,9 @@ onMounted(() => {
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</th>
               <th>{{ formatCurrency(totalItemSalesAmount) }}</th>
+              <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
+                {{ formatCurrency(report.taxTotals[index]) }}
+              </th>
               <th v-if="hasRefunds">{{ formatCurrency(totalNetItemSalesBeforeRefundAmount) }}</th>
               <th>{{ formatCurrency(totalItemRefundAmount) }}</th>
               <th v-if="hasItemRefunds">{{ formatCurrency(totalItemRefundTaxAmount) }}</th>
@@ -888,7 +929,14 @@ onMounted(() => {
           <thead>
             <tr>
               <th>Tanggal</th><th>Transaksi</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Penjualan Kotor</th><th>Diskon/Promo</th>
+              <th>Penjualan Kotor</th>
+              <th
+                v-for="taxColumn in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+              </th>
+              <th>Diskon/Promo</th>
               <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th><th>Refund</th>
               <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
               <th>Penjualan Bersih</th>
@@ -901,6 +949,12 @@ onMounted(() => {
               <td>{{ formatCount(day.quantitySold) }}</td>
               <td>{{ formatCount(day.quantityRefunded) }}</td>
               <td>{{ formatCurrency(day.grossSales) }}</td>
+              <td
+                v-for="(taxColumn, index) in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ formatCurrency(taxRowsByDate.get(day.date)?.amounts[index] || 0) }}
+              </td>
               <td>{{ formatCurrency(day.discount) }}</td>
               <td v-if="hasRefunds">{{ formatCurrency(day.netSalesBeforeRefund) }}</td>
               <td>{{ formatCurrency(day.refundAmount) }}</td>
@@ -917,6 +971,9 @@ onMounted(() => {
               <th>{{ formatCount(report.totals.quantitySold) }}</th>
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCurrency(report.totals.grossSales) }}</th>
+              <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
+                {{ formatCurrency(report.taxTotals[index]) }}
+              </th>
               <th>{{ formatCurrency(report.totals.discount) }}</th>
               <th v-if="hasRefunds">{{ formatCurrency(report.totals.netSalesBeforeRefund) }}</th>
               <th>{{ formatCurrency(report.totals.refundAmount) }}</th>
@@ -946,6 +1003,12 @@ onMounted(() => {
             <tr>
               <th>Metode Pembayaran</th>
               <th>Penjualan Kotor</th>
+              <th
+                v-for="taxColumn in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+              </th>
               <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
               <th>Refund</th>
               <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
@@ -956,6 +1019,12 @@ onMounted(() => {
             <tr v-for="payment in report.paymentRows" :key="payment.title">
               <td>{{ payment.title }}</td>
               <td>{{ formatCurrency(payment.grossAmount) }}</td>
+              <td
+                v-for="(taxColumn, index) in report.taxColumns"
+                :key="taxColumn.key"
+              >
+                {{ formatCurrency(payment.taxAmounts?.[index] || 0) }}
+              </td>
               <td v-if="hasRefunds">{{ formatCurrency(payment.netAmountBeforeRefund) }}</td>
               <td>{{ formatCurrency(payment.refundAmount) }}</td>
               <td v-if="hasPaymentRefunds">
@@ -964,7 +1033,7 @@ onMounted(() => {
               <td>{{ formatCurrency(payment.netAmount) }}</td>
             </tr>
             <tr v-if="!report.paymentRows.length">
-              <td :colspan="(hasRefunds ? 1 : 0) + (hasPaymentRefunds ? 1 : 0) + 4" class="bookkeeping-empty">
+              <td :colspan="report.taxColumns.length + (hasRefunds ? 1 : 0) + (hasPaymentRefunds ? 1 : 0) + 4" class="bookkeeping-empty">
                 Tidak ada transaksi pada rentang tanggal ini.
               </td>
             </tr>
@@ -973,6 +1042,9 @@ onMounted(() => {
             <tr>
               <th>Total</th>
               <th>{{ formatCurrency(paymentTotals.grossAmount) }}</th>
+              <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
+                {{ formatCurrency(report.taxTotals[index]) }}
+              </th>
               <th v-if="hasRefunds">{{ formatCurrency(paymentTotals.netAmountBeforeRefund) }}</th>
               <th>{{ formatCurrency(paymentTotals.refundAmount) }}</th>
               <th v-if="hasPaymentRefunds">

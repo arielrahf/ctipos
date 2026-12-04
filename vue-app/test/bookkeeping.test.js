@@ -247,21 +247,24 @@ test("bookkeeping groups category sales by menu group instead of subcategory", (
       grossSales: 329,
       refundAmount: 90,
       netSalesBeforeRefund: 290,
-      netSales: 200
+      netSales: 200,
+      taxAmounts: [29]
     },
     {
       menuGroup: "Minuman",
       grossSales: 55,
       refundAmount: 0,
       netSalesBeforeRefund: 50,
-      netSales: 50
+      netSales: 50,
+      taxAmounts: [5]
     },
     {
       menuGroup: "Tidak diketahui",
       grossSales: 27.5,
       refundAmount: 0,
       netSalesBeforeRefund: 25,
-      netSales: 25
+      netSales: 25,
+      taxAmounts: [2.5]
     }
   ]);
 });
@@ -386,6 +389,74 @@ test("bookkeeping net sales excludes tax and Tax Service after refunds", () => {
     ["Tax Service", 1000]
   ]);
   assert.equal(tea.netItemSalesAmount, 0);
+});
+
+test("bookkeeping tax breakdowns are allocated by item, category, day, and payment after refunds", () => {
+  const orderCharges = [
+    { charge_type: "tax", charge_title: "PPN", amount: 40 },
+    { charge_type: "additional_fee", charge_title: "Tax Service", amount: 20 }
+  ];
+  const foodItem = {
+    id: 101,
+    product_id: 1,
+    product_name: "Makanan",
+    quantity: 1,
+    price: 100,
+    subtotal: 100,
+    product: { menu_group: "Makanan", category: { name: "Makanan", menu_group: "Makanan" } }
+  };
+  const drinkItem = {
+    id: 102,
+    product_id: 2,
+    product_name: "Minuman",
+    quantity: 1,
+    price: 300,
+    subtotal: 300,
+    product: { menu_group: "Minuman", category: { name: "Minuman", menu_group: "Minuman" } }
+  };
+  const report = buildBookkeepingReport([{
+    id: 1,
+    created_at: "2026-11-11T03:00:00.000Z",
+    payment_method_title: "QRIS",
+    subtotal: 400,
+    tax: 40,
+    additional_fee: 20,
+    total: 460,
+    order_charges: orderCharges,
+    order_items: [foodItem, drinkItem]
+  }], [{
+    created_at: "2026-11-12T03:00:00.000Z",
+    quantity: 1,
+    amount: 115,
+    order_item: {
+      ...foodItem,
+      order: {
+        payment_method_title: "QRIS",
+        subtotal: 400,
+        tax: 40,
+        additional_fee: 20,
+        order_charges: orderCharges
+      }
+    }
+  }], "2026-11-11", "2026-11-12");
+
+  assert.deepEqual(report.taxColumns.map(column => column.title), ["PPN", "Tax Service"]);
+  assert.deepEqual(report.categorySalesRows.map(row => [row.menuGroup, row.taxAmounts]), [
+    ["Makanan", [0, 0]],
+    ["Minuman", [30, 15]]
+  ]);
+  assert.deepEqual(report.itemRows.map(row => [row.name, row.taxAmounts]), [
+    ["Makanan", [0, 0]],
+    ["Minuman", [30, 15]]
+  ]);
+  assert.deepEqual(report.taxRows.map(row => [row.date, row.amounts]), [
+    ["2026-11-11", [40, 20]],
+    ["2026-11-12", [-10, -5]]
+  ]);
+  assert.deepEqual(report.paymentRows.map(row => [row.title, row.taxAmounts]), [
+    ["QRIS", [30, 15]]
+  ]);
+  assert.deepEqual(report.taxTotals, [30, 15]);
 });
 
 test("bookkeeping keeps empty dates and refund-only products in the selected range", () => {

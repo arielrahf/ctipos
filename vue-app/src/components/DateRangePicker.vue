@@ -303,4 +303,7 @@ function isCalendarDateSelected(date) {
 .date-range-calendar-day.is-in-range { border-radius: 0; background: #eaf4ef; color: #176b58; }
 .date-range-calendar-day.is-selected { border-radius: 8px; background: #176b58; color: #fff; }
 .date-range-calendar-day:disabled { cursor: default; opacity: 0; }
+@media (max-width: 760px) {
+  .date-range-picker { flex-basis: auto; }
+}
 </style>

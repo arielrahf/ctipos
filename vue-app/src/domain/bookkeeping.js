@@ -137,6 +137,11 @@ function productDetails(item) {
   };
 }
 
+function normalizePaymentKey(title) {
+  return String(title || "").trim().toLocaleLowerCase("id-ID") ||
+    "metode tidak diketahui";
+}
+
 function timestampDate(value) {
   const timestamp = new Date(value);
   return Number.isNaN(timestamp.getTime()) ? "" : getJakartaDate(timestamp);
@@ -249,6 +254,7 @@ function addItemRow(items, item, {
   grossAmount = 0,
   discountAmount = 0,
   taxAmount = 0,
+  taxDetails = [],
   refundedItemValue = 0,
   refundTaxDetails = []
 } = {}) {
@@ -263,6 +269,7 @@ function addItemRow(items, item, {
     discountAmount: 0,
     taxAmount: 0,
     refundAmount: 0,
+    taxAmounts: new Map(),
     refundTaxAmounts: new Map()
   };
   current.quantitySold += sold;
@@ -271,6 +278,13 @@ function addItemRow(items, item, {
   current.discountAmount += discountAmount;
   current.taxAmount += taxAmount;
   current.refundAmount += refundedItemValue;
+  for (const detail of taxDetails) {
+    if (!detail?.key) continue;
+    current.taxAmounts.set(
+      detail.key,
+      (current.taxAmounts.get(detail.key) || 0) + numberValue(detail.amount)
+    );
+  }
   for (const detail of refundTaxDetails) {
     if (detail.amount <= 0) continue;
     const currentDetail = current.refundTaxAmounts.get(detail.key) || {
@@ -292,6 +306,15 @@ function addItemRow(items, item, {
   items.set(key, current);
 }
 
+function sumTaxAmounts(items, taxColumns) {
+  return taxColumns.map(column =>
+    items.reduce(
+      (total, item) => total + (item.taxAmounts.get(column.key) || 0),
+      0
+    )
+  );
+}
+
 export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
   const { dates } = getBookkeepingDateRange(startDate, endDate);
   const dateSet = new Set(dates);
@@ -311,7 +334,14 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
   const taxColumnMap = new Map();
   const taxAmountsByDate = new Map(dates.map(date => [date, new Map()]));
   const taxAmountsBeforeRefundByDate = new Map(dates.map(date => [date, new Map()]));
-  const addTaxAmount = (date, charge, amount, beforeRefund = false) => {
+  const taxAmountsByPayment = new Map();
+  const addTaxAmount = (
+    date,
+    charge,
+    amount,
+    beforeRefund = false,
+    paymentMethodTitle = ""
+  ) => {
     if (!dateSet.has(date)) return;
     if (!taxColumnMap.has(charge.key)) {
       taxColumnMap.set(charge.key, {
@@ -322,6 +352,12 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     }
     const dailyTaxes = taxAmountsByDate.get(date);
     dailyTaxes.set(charge.key, (dailyTaxes.get(charge.key) || 0) + amount);
+    const paymentKey = normalizePaymentKey(paymentMethodTitle);
+    if (!taxAmountsByPayment.has(paymentKey)) {
+      taxAmountsByPayment.set(paymentKey, new Map());
+    }
+    const paymentTaxes = taxAmountsByPayment.get(paymentKey);
+    paymentTaxes.set(charge.key, (paymentTaxes.get(charge.key) || 0) + amount);
     if (beforeRefund) {
       const dailyTaxesBeforeRefund = taxAmountsBeforeRefundByDate.get(date);
       dailyTaxesBeforeRefund.set(
@@ -333,7 +369,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
 
   const paymentFor = title => {
     const name = String(title || "").trim() || "Metode tidak diketahui";
-    const key = name.toLocaleLowerCase("id-ID");
+    const key = normalizePaymentKey(name);
     if (!payments.has(key)) {
       payments.set(key, {
         title: name,
@@ -430,9 +466,18 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       const originalItemValue = Math.max(0, numberValue(item.subtotal));
       const itemDiscount = Math.max(0, numberValue(item.discount_amount));
       const grossItemValue = originalItemValue + itemDiscount;
-      addItemRow(items, item, { taxAmount: allocatedTax });
+      addItemRow(items, item, {
+        taxAmount: allocatedTax,
+        taxDetails: itemRecapCharges
+      });
       itemRecapCharges.forEach((charge, chargeIndex) => {
-        addTaxAmount(orderDate, charge, charge.amount, true);
+        addTaxAmount(
+          orderDate,
+          charge,
+          charge.amount,
+          true,
+          order.payment_method_title
+        );
       });
 
       transactionRows.push({
@@ -506,6 +551,10 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       [...recapChargeAmounts, unlistedCharges]
     );
     addItemRow(items, item, {
+      taxDetails: recapCharges.map((charge, index) => ({
+        ...charge,
+        amount: -(refundedRecapCharges[index] || 0)
+      })),
       refundTaxDetails: recapCharges.map((charge, index) => ({
         key: charge.key,
         title: charge.title,
@@ -515,7 +564,13 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     });
     recapCharges.forEach((charge, chargeIndex) => {
       const refundAmount = refundedRecapCharges[chargeIndex] || 0;
-      addTaxAmount(refundDate, charge, refundAmount ? -refundAmount : 0);
+      addTaxAmount(
+        refundDate,
+        charge,
+        refundAmount ? -refundAmount : 0,
+        false,
+        order.payment_method_title
+      );
     });
     transactionRows.push({
       date: refundDate,
@@ -538,9 +593,22 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       orderId: order.id
     });
   }
+  const taxColumns = [...taxColumnMap.values()];
+  if (taxColumns.length) {
+    for (const payment of paymentRows) {
+      payment.taxAmounts = taxColumns.map(column =>
+        taxAmountsByPayment.get(normalizePaymentKey(payment.title))?.get(column.key) || 0
+      );
+    }
+  }
   const itemRows = [...items.values()]
     .map(item => {
-      const { discountAmount, refundTaxAmounts, ...publicItem } = item;
+      const {
+        discountAmount,
+        refundTaxAmounts,
+        taxAmounts,
+        ...publicItem
+      } = item;
       delete publicItem.menuGroup;
       delete publicItem.taxAmount;
       const grossItemSalesAmount = publicItem.grossItemSalesAmount + item.taxAmount;
@@ -548,6 +616,9 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       const refundTaxDetails = [...refundTaxAmounts.values()];
       return {
         ...publicItem,
+        ...(taxColumns.length
+          ? { taxAmounts: taxColumns.map(column => taxAmounts.get(column.key) || 0) }
+          : {}),
         grossItemSalesAmount,
         netItemSalesBeforeRefundAmount,
         netQuantity: publicItem.quantitySold - publicItem.quantityRefunded,
@@ -566,9 +637,8 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       left.name.localeCompare(right.name, "id")
     );
   const categoryItems = [...items.values()];
-  const categorySalesRows = ["Makanan", "Minuman"].map(menuGroup => {
-    const groupItems = categoryItems.filter(item => item.menuGroup === menuGroup);
-    return groupItems.reduce((totals, item) => ({
+  const buildCategorySalesRow = (menuGroup, groupItems) => {
+    const totals = groupItems.reduce((totals, item) => ({
       menuGroup,
       grossSales: totals.grossSales + item.grossItemSalesAmount + item.taxAmount,
       refundAmount: totals.refundAmount + item.refundAmount,
@@ -581,24 +651,23 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       netSalesBeforeRefund: 0,
       netSales: 0
     });
-  });
+    return taxColumns.length
+      ? { ...totals, taxAmounts: sumTaxAmounts(groupItems, taxColumns) }
+      : totals;
+  };
+  const categorySalesRows = ["Makanan", "Minuman"].map(menuGroup =>
+    buildCategorySalesRow(
+      menuGroup,
+      categoryItems.filter(item => item.menuGroup === menuGroup)
+    )
+  );
   const unknownGroupItems = categoryItems.filter(item =>
     item.menuGroup !== "Makanan" && item.menuGroup !== "Minuman"
   );
   if (unknownGroupItems.length) {
-    categorySalesRows.push(unknownGroupItems.reduce((totals, item) => ({
-      menuGroup: "Tidak diketahui",
-      grossSales: totals.grossSales + item.grossItemSalesAmount + item.taxAmount,
-      refundAmount: totals.refundAmount + item.refundAmount,
-      netSalesBeforeRefund: totals.netSalesBeforeRefund + item.grossItemSalesAmount - item.discountAmount,
-      netSales: totals.netSales + item.grossItemSalesAmount - item.discountAmount - item.refundAmount
-    }), {
-      menuGroup: "Tidak diketahui",
-      grossSales: 0,
-      refundAmount: 0,
-      netSalesBeforeRefund: 0,
-      netSales: 0
-    }));
+    categorySalesRows.push(
+      buildCategorySalesRow("Tidak diketahui", unknownGroupItems)
+    );
   }
   transactionRows.sort((left, right) =>
     left.date.localeCompare(right.date) ||
@@ -614,7 +683,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
   for (const transaction of transactionRows) {
     const tax = numberValue(transaction.tax) + numberValue(transaction.taxService);
     taxByDate.set(transaction.date, (taxByDate.get(transaction.date) || 0) + tax);
-    const paymentKey = transaction.paymentMethod.toLocaleLowerCase("id-ID");
+    const paymentKey = normalizePaymentKey(transaction.paymentMethod);
     taxByPayment.set(paymentKey, (taxByPayment.get(paymentKey) || 0) + tax);
     if (transaction.refundAmount === 0) {
       taxBeforeRefundByDate.set(
@@ -633,13 +702,12 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     day.netSales = day.grossSales - day.refundAmount - (taxByDate.get(day.date) || 0);
   }
   for (const payment of paymentRows) {
-    const paymentKey = payment.title.toLocaleLowerCase("id-ID");
+    const paymentKey = normalizePaymentKey(payment.title);
     payment.netAmountBeforeRefund =
       payment.grossAmount - (taxBeforeRefundByPayment.get(paymentKey) || 0);
     payment.netAmount -= taxByPayment.get(paymentKey) || 0;
   }
 
-  const taxColumns = [...taxColumnMap.values()];
   const taxRows = days.map(day => {
     const amountsBeforeRefund = taxColumns.map(column =>
       taxAmountsBeforeRefundByDate.get(day.date)?.get(column.key) || 0
