@@ -1918,7 +1918,7 @@ onUnmounted(() => {
         <img :src="logoUrl" alt="KoPinisi Hub" class="brand-logo" />
         <div>
           <strong>KoPinisi Hub</strong>
-          <small>Ruang Kerja Tim KoPinisi jir</small>
+          <small>Ruang Kerja Tim KoPinisi</small>
         </div>
       </header>
       <h1>Masuk</h1>
