@@ -125,217 +125,6 @@ create table if not exists public.inventory_catalog_items (
   constraint inventory_catalog_items_area_name_key unique (area, name)
 );
 
--- Seed katalog awal; baris dan satuan yang sudah ada tidak ditimpa.
-insert into public.inventory_catalog_items (area, name, sort_order)
-select seed.area, seed.name, seed.sort_order
-from jsonb_to_recordset($inventory_catalog$
-[
-  {"area":"waiter","name":"Gula Pasir Sachet","sort_order":0},
-  {"area":"waiter","name":"Gula Aren Sachet","sort_order":1},
-  {"area":"waiter","name":"Sedotan Hitam","sort_order":2},
-  {"area":"waiter","name":"Sedotan Putih","sort_order":3},
-  {"area":"waiter","name":"Tissue Pop Up","sort_order":4},
-  {"area":"waiter","name":"Tissue Dinner Napkin","sort_order":5},
-  {"area":"waiter","name":"Sedotan Hot","sort_order":6},
-  {"area":"waiter","name":"Tissue toilet","sort_order":7},
-  {"area":"waiter","name":"Kresek Take Away Sedang","sort_order":8},
-  {"area":"waiter","name":"Tusuk Gigi","sort_order":9},
-  {"area":"waiter","name":"Trash Bag","sort_order":10},
-  {"area":"waiter","name":"Plastik OPP Ukuran 7x22","sort_order":11},
-  {"area":"waiter","name":"Lemon Pledge","sort_order":12},
-  {"area":"waiter","name":"Cairan Pembersih Kaca","sort_order":13},
-  {"area":"waiter","name":"Cairan Pembersih Toilet","sort_order":14},
-  {"area":"waiter","name":"Cairan Pembersih Lantai","sort_order":15},
-  {"area":"waiter","name":"Hand Soap","sort_order":16},
-  {"area":"waiter","name":"Detergen","sort_order":17},
-  {"area":"waiter","name":"kresek gelas uk s","sort_order":18},
-  {"area":"waiter","name":"kresek gelas double","sort_order":19},
-  {"area":"waiter","name":"Bayclin","sort_order":20},
-  {"area":"waiter","name":"Sendok Plastik","sort_order":21},
-  {"area":"waiter","name":"Trashbag Kecil","sort_order":22},
-  {"area":"waiter","name":"Token Belakang","sort_order":23},
-  {"area":"kitchen","name":"Kecap Ikan","sort_order":0},
-  {"area":"kitchen","name":"Minyak Wijen","sort_order":1},
-  {"area":"kitchen","name":"Kecap Manis","sort_order":2},
-  {"area":"kitchen","name":"Saos Teriyaki","sort_order":3},
-  {"area":"kitchen","name":"Glaze Coklat","sort_order":4},
-  {"area":"kitchen","name":"Glaze Tiramissu","sort_order":5},
-  {"area":"kitchen","name":"Glaze Strawberry","sort_order":6},
-  {"area":"kitchen","name":"Glaze Greentea","sort_order":7},
-  {"area":"kitchen","name":"Glaze Cappucino","sort_order":8},
-  {"area":"kitchen","name":"Mentega","sort_order":9},
-  {"area":"kitchen","name":"Lada bubuk","sort_order":10},
-  {"area":"kitchen","name":"Garam","sort_order":11},
-  {"area":"kitchen","name":"Gula Pasir","sort_order":12},
-  {"area":"kitchen","name":"Gula Merah","sort_order":13},
-  {"area":"kitchen","name":"Royco","sort_order":14},
-  {"area":"kitchen","name":"Ketumbar Bubuk","sort_order":15},
-  {"area":"kitchen","name":"Kunyit Bubuk","sort_order":16},
-  {"area":"kitchen","name":"Terasi","sort_order":17},
-  {"area":"kitchen","name":"Telur Ayam Negri","sort_order":18},
-  {"area":"kitchen","name":"Telur Ayam Kampung","sort_order":19},
-  {"area":"kitchen","name":"Mayonaise","sort_order":20},
-  {"area":"kitchen","name":"Keju Cheddar","sort_order":21},
-  {"area":"kitchen","name":"Keju Mozarella","sort_order":22},
-  {"area":"kitchen","name":"Keju Slice","sort_order":23},
-  {"area":"kitchen","name":"Asam Jawa","sort_order":24},
-  {"area":"kitchen","name":"Biji Wijen","sort_order":25},
-  {"area":"kitchen","name":"Bawang Goreng","sort_order":26},
-  {"area":"kitchen","name":"Parsley","sort_order":27},
-  {"area":"kitchen","name":"Oregano","sort_order":28},
-  {"area":"kitchen","name":"Dried Basil","sort_order":29},
-  {"area":"kitchen","name":"Mix plater","sort_order":30},
-  {"area":"kitchen","name":"FF 150 GR","sort_order":31},
-  {"area":"kitchen","name":"Singkong Goreng","sort_order":32},
-  {"area":"kitchen","name":"Cireng","sort_order":33},
-  {"area":"kitchen","name":"Sop Ubi","sort_order":34},
-  {"area":"kitchen","name":"Jamur Kancing","sort_order":35},
-  {"area":"kitchen","name":"Jamur Kuping","sort_order":36},
-  {"area":"kitchen","name":"Bandeng","sort_order":37},
-  {"area":"kitchen","name":"Tongkol","sort_order":38},
-  {"area":"kitchen","name":"Ayam Fillet 45 gr","sort_order":39},
-  {"area":"kitchen","name":"Ayam Fillet 65 gr","sort_order":40},
-  {"area":"kitchen","name":"Udang","sort_order":41},
-  {"area":"kitchen","name":"Daging Rendang","sort_order":42},
-  {"area":"kitchen","name":"Smooked Beef","sort_order":43},
-  {"area":"kitchen","name":"Pisang Ijo","sort_order":44},
-  {"area":"kitchen","name":"Sanggara Balanda","sort_order":45},
-  {"area":"kitchen","name":"Pompom Potato","sort_order":46},
-  {"area":"kitchen","name":"Pompom Banana","sort_order":47},
-  {"area":"kitchen","name":"Cheese Roll","sort_order":48},
-  {"area":"kitchen","name":"Sarabba","sort_order":49},
-  {"area":"kitchen","name":"Bakso","sort_order":50},
-  {"area":"kitchen","name":"Jagung Pipil","sort_order":51},
-  {"area":"kitchen","name":"Roti Tawar","sort_order":52},
-  {"area":"kitchen","name":"Kulit Lumpia","sort_order":53},
-  {"area":"kitchen","name":"Tempe Mendoan","sort_order":54},
-  {"area":"kitchen","name":"Tahu","sort_order":55},
-  {"area":"kitchen","name":"Ayam Serundeng","sort_order":56},
-  {"area":"kitchen","name":"Ayam Bakar Madu","sort_order":57},
-  {"area":"kitchen","name":"Kelapa Parut","sort_order":58},
-  {"area":"kitchen","name":"Bumbu Racik Rendang","sort_order":59},
-  {"area":"kitchen","name":"Bumbu Tomyum","sort_order":60},
-  {"area":"kitchen","name":"Minyak Goreng","sort_order":61},
-  {"area":"kitchen","name":"Santan Kara","sort_order":62},
-  {"area":"kitchen","name":"Tepung Roti","sort_order":63},
-  {"area":"kitchen","name":"Tepung Terigu","sort_order":64},
-  {"area":"kitchen","name":"Tepung Beras","sort_order":65},
-  {"area":"kitchen","name":"Tepung Tapioka","sort_order":66},
-  {"area":"kitchen","name":"Tepung Meizena","sort_order":67},
-  {"area":"kitchen","name":"Mie Atom","sort_order":68},
-  {"area":"kitchen","name":"Mie Telur","sort_order":69},
-  {"area":"kitchen","name":"Kwetiau","sort_order":70},
-  {"area":"kitchen","name":"Spaghetti","sort_order":71},
-  {"area":"kitchen","name":"Syrup DHT","sort_order":72},
-  {"area":"kitchen","name":"Saos Tomat","sort_order":73},
-  {"area":"kitchen","name":"Saos Sambal","sort_order":74},
-  {"area":"kitchen","name":"Beras","sort_order":75},
-  {"area":"kitchen","name":"Pisang Kepok","sort_order":76},
-  {"area":"kitchen","name":"Pisang Raja","sort_order":77},
-  {"area":"kitchen","name":"Cabe Rawit","sort_order":78},
-  {"area":"kitchen","name":"Cabe Merah Keriting","sort_order":79},
-  {"area":"kitchen","name":"Bawang Merah","sort_order":80},
-  {"area":"kitchen","name":"Bawang Putih","sort_order":81},
-  {"area":"kitchen","name":"Bawang Bombay","sort_order":82},
-  {"area":"kitchen","name":"Daun Bawang","sort_order":83},
-  {"area":"kitchen","name":"Sawi Hijau","sort_order":84},
-  {"area":"kitchen","name":"Sawi Putih","sort_order":85},
-  {"area":"kitchen","name":"Tomat","sort_order":86},
-  {"area":"kitchen","name":"Wortel","sort_order":87},
-  {"area":"kitchen","name":"Kobis","sort_order":88},
-  {"area":"kitchen","name":"Baby Corn","sort_order":89},
-  {"area":"kitchen","name":"Timun","sort_order":90},
-  {"area":"kitchen","name":"Jahe","sort_order":91},
-  {"area":"kitchen","name":"Lengkuas","sort_order":92},
-  {"area":"kitchen","name":"Bumbu Putih","sort_order":93},
-  {"area":"kitchen","name":"Bumbu Kopinisi","sort_order":94},
-  {"area":"kitchen","name":"Bumbu Rendang","sort_order":95},
-  {"area":"kitchen","name":"Paper Bowl 650 ml","sort_order":96},
-  {"area":"kitchen","name":"Thinwall 650 ml","sort_order":97},
-  {"area":"kitchen","name":"Tempat Saos 25 ml","sort_order":98},
-  {"area":"kitchen","name":"Sabun cuci piring","sort_order":99},
-  {"area":"kitchen","name":"Plastik 2 kg","sort_order":100},
-  {"area":"kitchen","name":"Plastik 1 kg","sort_order":101},
-  {"area":"kitchen","name":"Plastik 1/2 kg","sort_order":102},
-  {"area":"kitchen","name":"Plastik 1/4 kg","sort_order":103},
-  {"area":"kitchen","name":"Spoons","sort_order":104},
-  {"area":"kitchen","name":"Steel Wool","sort_order":105},
-  {"area":"kitchen","name":"Serai","sort_order":106},
-  {"area":"kitchen","name":"Daun Jeruk","sort_order":107},
-  {"area":"barista","name":"CONDENSEND ( SKM )","sort_order":0},
-  {"area":"barista","name":"EVAPORATED","sort_order":1},
-  {"area":"barista","name":"FRESH MILK","sort_order":2},
-  {"area":"barista","name":"UHT","sort_order":3},
-  {"area":"barista","name":"ALMOND BISCOTI HOUSE BLEND","sort_order":4},
-  {"area":"barista","name":"MIDELLO HOUSE BLEND","sort_order":5},
-  {"area":"barista","name":"GAYO SINGLE ORIGIN","sort_order":6},
-  {"area":"barista","name":"TORAJA SINGLE ORIGIN","sort_order":7},
-  {"area":"barista","name":"BALI SINGLE ORIGIN","sort_order":8},
-  {"area":"barista","name":"WAMENA SINGLE ORIGIN","sort_order":9},
-  {"area":"barista","name":"BAJAWA SINGLE ORIGIN","sort_order":10},
-  {"area":"barista","name":"CHOCO CREAM POWDER","sort_order":11},
-  {"area":"barista","name":"MATCHA POWDER","sort_order":12},
-  {"area":"barista","name":"TARO POWDER","sort_order":13},
-  {"area":"barista","name":"REDVELVET POWDER","sort_order":14},
-  {"area":"barista","name":"GINGER SINGABERA","sort_order":15},
-  {"area":"barista","name":"BUTTERSCOTCH SYRUP","sort_order":16},
-  {"area":"barista","name":"TIRAMISSU SYRUP","sort_order":17},
-  {"area":"barista","name":"HAZELNUT SYRUP","sort_order":18},
-  {"area":"barista","name":"VANILLA SYRUP","sort_order":19},
-  {"area":"barista","name":"CARAMEL SYRUP","sort_order":20},
-  {"area":"barista","name":"MOJITO SYRUP","sort_order":21},
-  {"area":"barista","name":"STRAWBERRY SYRUP","sort_order":22},
-  {"area":"barista","name":"APPLE SYRUP","sort_order":23},
-  {"area":"barista","name":"KIWI SYRUP","sort_order":24},
-  {"area":"barista","name":"LYCHEE SYRUP","sort_order":25},
-  {"area":"barista","name":"PALM SUGAR SAUCE","sort_order":26},
-  {"area":"barista","name":"HYDRO COCO","sort_order":27},
-  {"area":"barista","name":"MORIN SAUCE","sort_order":28},
-  {"area":"barista","name":"KOTSAM LEMON","sort_order":29},
-  {"area":"barista","name":"SUNQUICK ORANGE","sort_order":30},
-  {"area":"barista","name":"MONALISA","sort_order":31},
-  {"area":"barista","name":"VANILLA ICE CREAM","sort_order":32},
-  {"area":"barista","name":"CHOCOLATE ICE CREAM","sort_order":33},
-  {"area":"barista","name":"REGAL BISCUIT","sort_order":34},
-  {"area":"barista","name":"OREO","sort_order":35},
-  {"area":"barista","name":"N20 / WHIP CREAM","sort_order":36},
-  {"area":"barista","name":"C02 / SODA","sort_order":37},
-  {"area":"barista","name":"YAKULT","sort_order":38},
-  {"area":"barista","name":"PAPER FILTER","sort_order":39},
-  {"area":"barista","name":"TEA","sort_order":40},
-  {"area":"barista","name":"TUSUK GARNISH","sort_order":41},
-  {"area":"barista","name":"LYCHEE CAN","sort_order":42},
-  {"area":"barista","name":"FRUIT COCKTAIL","sort_order":43},
-  {"area":"barista","name":"BUAH APEL","sort_order":44},
-  {"area":"barista","name":"BUAH KIWI","sort_order":45},
-  {"area":"barista","name":"LEMON IMPORT","sort_order":46},
-  {"area":"barista","name":"SUNKIST","sort_order":47},
-  {"area":"barista","name":"JERUK SIAM","sort_order":48},
-  {"area":"barista","name":"BUAH MELON","sort_order":49},
-  {"area":"barista","name":"BUAH SEMANGKA","sort_order":50},
-  {"area":"barista","name":"FRESH STRAWBERRY","sort_order":51},
-  {"area":"barista","name":"MANGGA","sort_order":52},
-  {"area":"barista","name":"ALPUKAT","sort_order":53},
-  {"area":"barista","name":"NANGKA","sort_order":54},
-  {"area":"barista","name":"NUTRIJEL KELAPA","sort_order":55},
-  {"area":"barista","name":"NUTRIJEL CINCAU","sort_order":56},
-  {"area":"barista","name":"JERUK NIPIS","sort_order":57},
-  {"area":"barista","name":"DAUN MINT","sort_order":58},
-  {"area":"barista","name":"AIR MINERAL","sort_order":59},
-  {"area":"barista","name":"AIR MINERAL 330 ML","sort_order":60},
-  {"area":"barista","name":"NATA DE COCO","sort_order":61},
-  {"area":"barista","name":"TOKEN LISTRIK","sort_order":62},
-  {"area":"barista","name":"BATERAI A3","sort_order":63},
-  {"area":"barista","name":"PISANG","sort_order":64},
-  {"area":"barista","name":"GULA PASIR","sort_order":65},
-  {"area":"barista","name":"THERMAL BESAR 57/47","sort_order":66},
-  {"area":"barista","name":"THERMAL KECIL 57/30","sort_order":67},
-  {"area":"barista","name":"STAPLES NO.10","sort_order":68},
-  {"area":"barista","name":"STAPLES NO.3","sort_order":69}
-]
-$inventory_catalog$::jsonb) as seed(area text, name text, sort_order integer)
-on conflict (area, name) do nothing;
-
 create table if not exists public.inventory_catalog_source_state (
   id text primary key check (id = 'inventory_catalog'),
   source_signature text not null,
@@ -5258,8 +5047,17 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       where is_active
         and not is_prep_recipe
         and recipe_area = product_row.recipe_area
-        and public.normalize_kasir_recipe_name(name)
-        = public.normalize_kasir_recipe_name(product_row.name);
+        and (
+          (
+            product_row.shared_recipe_id is not null
+            and id = product_row.shared_recipe_id
+          )
+          or (
+            product_row.shared_recipe_id is null
+            and public.normalize_kasir_recipe_name(name)
+              = public.normalize_kasir_recipe_name(product_row.name)
+          )
+        );
       if recipe_match_count <> 1 then
         recipe_is_usable := false;
         v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
@@ -5269,8 +5067,17 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         where is_active
           and not is_prep_recipe
           and recipe_area = product_row.recipe_area
-          and public.normalize_kasir_recipe_name(name)
-          = public.normalize_kasir_recipe_name(product_row.name)
+          and (
+            (
+              product_row.shared_recipe_id is not null
+              and id = product_row.shared_recipe_id
+            )
+            or (
+              product_row.shared_recipe_id is null
+              and public.normalize_kasir_recipe_name(name)
+                = public.normalize_kasir_recipe_name(product_row.name)
+            )
+          )
         limit 1;
         if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
           recipe_is_usable := false;

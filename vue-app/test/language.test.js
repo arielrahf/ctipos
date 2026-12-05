@@ -29,6 +29,7 @@ test("language selection supports Indonesian and English with Indonesian fallbac
   assert.equal(translate("Minggu (periode)"), "Week");
   assert.equal(translate("Selesai"), "Completed");
   assert.equal(translate("Selesai (kolom)"), "Ended");
+  assert.equal(translate("Kembali ke menu Kasir"), "Back to Cashier Menu");
   assert.equal(translate("Nama Barang"), "Item Name");
   assert.equal(translate("Nama kustom"), "Nama kustom");
   assert.equal(translate("Kopi Arabika"), "Kopi Arabika");

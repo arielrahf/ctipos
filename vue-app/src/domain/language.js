@@ -824,7 +824,7 @@ const translations = {
     "Kembali": "Back",
     "Konfirmasi": "Confirm",
     "Menyimpan pesanan...": "Saving order...",
-    "Selesai (aksi)": "Done",
+    "Kembali ke menu Kasir": "Back to Cashier Menu",
     "LAPORAN ADMIN": "ADMIN REPORT",
     "Rekap penjualan, refund, dan jumlah item berdasarkan tanggal transaksi.": "Sales, refund, and item-quantity summary by transaction date.",
     "Membuat Excel...": "Creating Excel file...",

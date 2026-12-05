@@ -166,7 +166,7 @@ const cashShortfall = computed(() =>
           >
             {{ printing ? translate("Mencetak nota...") : translate("Cetak nota") }}
           </button>
-          <button class="kasir-checkout" type="button" @click="emit('finish')">{{ translate("Selesai (aksi)") }}</button>
+          <button class="kasir-checkout" type="button" @click="emit('finish')">{{ translate("Kembali ke menu Kasir") }}</button>
         </div>
       </template>
       <template v-else>
