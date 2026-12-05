@@ -1,6 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
+import { formatRupiah } from "../domain/currency.js";
 import { getBookkeepingDateRange } from "../domain/bookkeeping.js";
 import { watchForToast } from "../domain/toast.js";
 import {
@@ -222,12 +224,13 @@ function weekLabel(monday) {
   const sunday = addDays(monday, 6);
   const start = new Date(`${monday}T00:00:00Z`);
   const end = new Date(`${sunday}T00:00:00Z`);
-  const startLabel = start.toLocaleDateString("id-ID", {
+  const locale = language.value === "en" ? "en-US" : "id-ID";
+  const startLabel = start.toLocaleDateString(locale, {
     day: "numeric",
     month: "short",
     timeZone: "UTC"
   });
-  const endLabel = end.toLocaleDateString("id-ID", {
+  const endLabel = end.toLocaleDateString(locale, {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -238,36 +241,31 @@ function weekLabel(monday) {
 
 function displayName(value) {
   const name = String(value || "").trim();
-  if (!name) return "Pengguna";
+  if (!name) return translate("Pengguna");
   if (!name.includes("@")) return name;
   const email = String(props.user?.email || "").trim();
   const ownName = props.user?.user_metadata?.full_name ||
     props.user?.user_metadata?.name ||
-    "Pengguna";
-  return email && name.toLowerCase() === email.toLowerCase() ? ownName : "Pengguna";
+    translate("Pengguna");
+  return email && name.toLowerCase() === email.toLowerCase() ? ownName : translate("Pengguna");
 }
 
 function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("id-ID");
-}
-
-function formatRupiah(value) {
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0
-  }).format(Number(value) || 0);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : date.toLocaleString(language.value === "en" ? "en-US" : "id-ID");
 }
 
 function reservationStatusTitle(status) {
-  return {
+  const labels = {
     booked: "Terjadwal",
     in_progress: "Berlangsung",
     completed: "Selesai",
     cancelled: "Dibatalkan"
-  }[status] || status || "—";
+  };
+  return labels[status] ? translate(labels[status]) : status || "—";
 }
 
 function valueForCell(item, column, shift) {
@@ -341,7 +339,7 @@ async function loadHistory() {
     if (props.isTester) {
       records.value = localTestingRecords();
     } else {
-      if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+      if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
       const [sessionResult, movementResult] = await Promise.all([
         supabase
           .from("inventory_sessions")
@@ -407,7 +405,7 @@ async function loadCashierOrders() {
   cashierOrdersPending.value = true;
   cashierOrdersError.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const dateRange = getCashierHistoryDateRange();
     const buildQuery = () => {
       let query = supabase
@@ -446,7 +444,7 @@ async function loadCashierShifts() {
   cashierShiftsPending.value = true;
   cashierShiftsError.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const dateRange = getCashierHistoryDateRange();
     const buildQuery = () => {
       let query = supabase
@@ -481,7 +479,7 @@ async function loadCashierRefunds() {
   cashierRefundsPending.value = true;
   cashierRefundsError.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const dateRange = getCashierHistoryDateRange();
     const buildQuery = () => {
       let query = supabase
@@ -515,7 +513,7 @@ async function loadCashierReservations() {
   cashierReservationsPending.value = true;
   cashierReservationsError.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const dateRange = getCashierHistoryDateRange();
     const buildQuery = () => {
       let query = supabase
@@ -622,7 +620,7 @@ function normalizeExportCatalog(items) {
 }
 
 async function loadExportCatalog() {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const { data, error } = await supabase
     .from("inventory_catalog_items")
     .select("name, unit, sort_order")
@@ -634,7 +632,7 @@ async function loadExportCatalog() {
 }
 
 async function loadInventoryColumnLayout() {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const { data, error } = await supabase
     .from("inventory_area_columns")
     .select("columns")
@@ -665,7 +663,7 @@ function getLocalExportRecords(from, to) {
 }
 
 async function getProductionExportRecords(from, to) {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const sessions = supabase
     .from("inventory_sessions")
     .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
@@ -1098,7 +1096,7 @@ async function confirmDeleteCashierOrder() {
   cashierOrderDeletePending.value = true;
 
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { error } = await supabase.rpc("delete_kasir_order", {
       p_order_id: order.id
     });
@@ -1135,7 +1133,7 @@ async function confirmDeleteCashierShift() {
   cashierShiftDeletePending.value = true;
 
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { data, error } = await supabase
       .from("kasir_shifts")
       .delete()
@@ -1175,7 +1173,7 @@ async function confirmDeleteCashierReservation() {
   cashierReservationDeletePending.value = true;
 
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { data, error } = await supabase.rpc("delete_kasir_reservation_history", {
       p_reservation_id: reservation.id
     });
@@ -1295,13 +1293,13 @@ onUnmounted(() => {
   <section class="history-page">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">RIWAYAT INVENTORY</p>
+        <p class="eyebrow">{{ translate("RIWAYAT INVENTORY") }}</p>
         <h1>History</h1>
-        <p class="intro">Riwayat submit beserta pengisi dan timestamp, dikelompokkan per minggu.</p>
+        <p class="intro">{{ translate("Riwayat submit beserta pengisi dan timestamp, dikelompokkan per minggu.") }}</p>
       </div>
       <div class="heading-actions">
         <label v-if="canSelectArea" class="area-picker">
-          <span>Area inventory</span>
+          <span>{{ translate("Area inventory") }}</span>
           <select :value="area" :disabled="exporting" @change="changeArea($event.target.value)">
             <option v-for="item in areas" :key="item" :value="item">
               {{ areaLabels[item] || item }}
@@ -1315,26 +1313,26 @@ onUnmounted(() => {
           :disabled="!currentWeek || exporting"
           @click="exportCurrentWeek"
         >
-          {{ exporting ? "Menyiapkan Excel…" : "Export halaman ini" }}
+          {{ exporting ? translate("Menyiapkan Excel…") : translate("Export halaman ini") }}
         </button>
       </div>
     </header>
 
     <p v-if="exportMessage" class="notice success" role="status">{{ exportMessage }}</p>
     <div v-if="loadError" class="history-error-actions">
-      <button type="button" class="secondary" @click="loadHistory">Coba lagi</button>
+      <button type="button" class="secondary" @click="loadHistory">{{ translate("Coba lagi") }}</button>
     </div>
 
     <div v-if="pending && !records.length" class="panel state-message" role="status">
-      Memuat History {{ areaLabel }}…
+      {{ translate("Memuat History") }} {{ areaLabel }}…
     </div>
     <div v-else-if="!pending && !loadError && !weeks.length" class="panel state-message">
-      Belum ada riwayat.
+      {{ translate("Belum ada riwayat.") }}
     </div>
 
     <div v-if="currentWeek" class="panel history-panel">
       <div class="week-toolbar">
-        <strong>Minggu {{ weekLabel(currentWeek.monday) }} · Senin–Minggu</strong>
+        <strong>{{ language === "en" ? translate("Minggu (periode)") : "Minggu" }} {{ weekLabel(currentWeek.monday) }} · {{ translate("Senin–Minggu") }}</strong>
         <div class="pagination">
           <button
             type="button"
@@ -1342,16 +1340,16 @@ onUnmounted(() => {
             :disabled="pageIndex === 0 || exporting"
             @click="changeWeek(-1)"
           >
-            Minggu lebih baru
+            {{ translate("Minggu lebih baru") }}
           </button>
-          <span>Halaman {{ pageIndex + 1 }} dari {{ weeks.length }}</span>
+          <span>{{ translate("Halaman") }} {{ pageIndex + 1 }} {{ translate("dari") }} {{ weeks.length }}</span>
           <button
             type="button"
             class="secondary"
             :disabled="pageIndex >= weeks.length - 1 || exporting"
             @click="changeWeek(1)"
           >
-            Minggu sebelumnya
+            {{ translate("Minggu sebelumnya") }}
           </button>
         </div>
       </div>
@@ -1360,27 +1358,27 @@ onUnmounted(() => {
         <table class="history-table">
           <thead>
             <tr>
-              <th>Tanggal</th>
-              <th>Opening</th>
-              <th>Waktu Opening</th>
-              <th>Closing</th>
-              <th>Waktu Closing</th>
+              <th>{{ translate("Tanggal") }}</th>
+              <th>{{ translate("Opening") }}</th>
+              <th>{{ translate("Waktu Opening") }}</th>
+              <th>{{ translate("Closing") }}</th>
+              <th>{{ translate("Waktu Closing") }}</th>
               <template v-if="showLegacyDaily">
-                <th>Daily (versi lama)</th>
-                <th>Waktu Daily</th>
+                <th>{{ translate("Daily (versi lama)") }}</th>
+                <th>{{ translate("Waktu Daily") }}</th>
               </template>
-              <th v-if="canExportDay">Export</th>
-              <th>Lihat</th>
-              <th v-if="canDelete">Aksi</th>
+              <th v-if="canExportDay">{{ translate("Export") }}</th>
+              <th>{{ translate("Lihat") }}</th>
+              <th v-if="canDelete">{{ translate("Aksi") }}</th>
             </tr>
           </thead>
           <tbody>
             <template v-for="day in days" :key="`${area}-${day.date}`">
               <tr>
                 <td>{{ day.date }}</td>
-                <td>{{ day.openingBy ? displayName(day.openingBy) : "Belum" }}</td>
+                <td>{{ day.openingBy ? displayName(day.openingBy) : translate("Belum") }}</td>
                 <td>{{ formatTimestamp(day.openingSubmittedAt) }}</td>
-                <td>{{ day.closingBy ? displayName(day.closingBy) : "Belum" }}</td>
+                <td>{{ day.closingBy ? displayName(day.closingBy) : translate("Belum") }}</td>
                 <td>{{ formatTimestamp(day.closingSubmittedAt) }}</td>
                 <template v-if="showLegacyDaily">
                   <td>{{ day.dailyBy ? displayName(day.dailyBy) : "—" }}</td>
@@ -1391,17 +1389,17 @@ onUnmounted(() => {
                     type="button"
                     class="export-button"
                     :disabled="exporting"
-                    :aria-label="`Export Excel inventory ${day.date}`"
+                    :aria-label="`${translate('Export Excel inventory')} ${day.date}`"
                     @click="exportHistoryDay(day)"
                   >
-                    {{ exportingDate === day.date ? "Menyiapkan…" : "Excel" }}
+                    {{ exportingDate === day.date ? translate("Menyiapkan…") : translate("Excel") }}
                   </button>
                 </td>
                 <td>
                   <button
                     type="button"
                     class="view-button"
-                    :aria-label="`Lihat detail inventory ${day.date}`"
+                    :aria-label="`${translate('Lihat detail inventory')} ${day.date}`"
                     :aria-expanded="selectedDetailDay?.date === day.date"
                     @click="toggleDetails(day, $event)"
                   >
@@ -1415,7 +1413,7 @@ onUnmounted(() => {
                     :disabled="pending"
                     @click="startDelete(day)"
                   >
-                    Hapus
+                    {{ translate("Hapus") }}
                   </button>
                 </td>
               </tr>
@@ -1443,13 +1441,13 @@ onUnmounted(() => {
           >
             <header class="history-detail-heading">
               <div>
-                <p class="eyebrow">DETAIL HISTORY INVENTORY</p>
-                <h2 id="history-detail-title">Tanggal {{ selectedDetailDay.date }}</h2>
+                <p class="eyebrow">{{ translate("DETAIL HISTORY INVENTORY") }}</p>
+                <h2 id="history-detail-title">{{ translate("Tanggal") }} {{ selectedDetailDay.date }}</h2>
               </div>
               <button
                 type="button"
                 class="history-detail-close"
-                aria-label="Tutup detail history"
+                :aria-label="translate('Tutup detail history')"
                 @click="closeDetails"
               >
                 ×
@@ -1462,16 +1460,16 @@ onUnmounted(() => {
                   :key="`${selectedDetailDay.date}-${snapshot.label}`"
                   class="shift-snapshot"
                 >
-                  <h2>{{ snapshot.label }}</h2>
+                  <h2>{{ translate(snapshot.label) }}</h2>
                   <p class="snapshot-meta">
-                    Pengisi: {{ displayName(snapshot.by) }} · {{ formatTimestamp(snapshot.submittedAt) }}
+                    {{ translate("Pengisi:") }} {{ displayName(snapshot.by) }} · {{ formatTimestamp(snapshot.submittedAt) }}
                   </p>
                   <div class="table-scroll">
                     <table class="items-table">
                       <thead>
                         <tr>
                           <th v-for="column in detailColumns" :key="column.key">
-                            {{ column.label }}
+                            {{ translate(column.label) }}
                           </th>
                         </tr>
                       </thead>
@@ -1483,7 +1481,7 @@ onUnmounted(() => {
                         </tr>
                         <tr v-if="!snapshot.items?.length">
                           <td :colspan="detailColumns.length" class="empty-detail">
-                            Tidak ada rincian item pada snapshot ini.
+                            {{ translate("Tidak ada rincian item pada snapshot ini.") }}
                           </td>
                         </tr>
                       </tbody>
@@ -1491,7 +1489,7 @@ onUnmounted(() => {
                   </div>
                 </section>
                 <p v-if="!shiftSnapshots(selectedDetailDay).length" class="empty-detail">
-                  Belum ada detail submit untuk tanggal ini.
+                  {{ translate("Belum ada detail submit untuk tanggal ini.") }}
                 </p>
               </div>
             </div>
@@ -1503,9 +1501,9 @@ onUnmounted(() => {
     <section v-if="canViewCashierHistory" class="cashier-history-section">
       <header class="cashier-history-heading">
         <div>
-          <p class="eyebrow">RIWAYAT POS</p>
-          <h2>History Kasir</h2>
-          <p class="intro">Riwayat transaksi, shift, refund, dan reservasi Kasir.</p>
+          <p class="eyebrow">{{ translate("RIWAYAT POS") }}</p>
+          <h2>{{ translate("History Kasir") }}</h2>
+          <p class="intro">{{ translate("Riwayat transaksi, shift, refund, dan reservasi Kasir.") }}</p>
         </div>
         <button
           type="button"
@@ -1513,18 +1511,18 @@ onUnmounted(() => {
           :disabled="cashierHistoryPending"
           @click="loadActiveCashierHistory"
         >
-          {{ cashierHistoryPending ? "Memuat..." : "Muat ulang" }}
+          {{ cashierHistoryPending ? translate("Memuat...") : translate("Muat ulang") }}
         </button>
       </header>
 
-      <div class="cashier-history-tabs" role="group" aria-label="Kategori History Kasir">
+      <div class="cashier-history-tabs" role="group" :aria-label="translate('Kategori History Kasir')">
         <button
           type="button"
           :class="{ active: cashierHistoryTab === 'orders' }"
           :aria-pressed="cashierHistoryTab === 'orders'"
           @click="cashierHistoryTab = 'orders'"
         >
-          Transaksi
+          {{ translate("Transaksi") }}
         </button>
         <button
           type="button"
@@ -1532,7 +1530,7 @@ onUnmounted(() => {
           :aria-pressed="cashierHistoryTab === 'shifts'"
           @click="cashierHistoryTab = 'shifts'"
         >
-          Shift
+          {{ translate("Shift") }}
         </button>
         <button
           type="button"
@@ -1540,7 +1538,7 @@ onUnmounted(() => {
           :aria-pressed="cashierHistoryTab === 'refunds'"
           @click="cashierHistoryTab = 'refunds'"
         >
-          Refund
+          {{ translate("Refund") }}
         </button>
         <button
           type="button"
@@ -1548,7 +1546,7 @@ onUnmounted(() => {
           :aria-pressed="cashierHistoryTab === 'reservations'"
           @click="cashierHistoryTab = 'reservations'"
         >
-          Reservasi
+          {{ translate("Reservasi") }}
         </button>
       </div>
 
@@ -1565,37 +1563,37 @@ onUnmounted(() => {
           :disabled="cashierHistoryPending || (!cashierFromDate && !cashierToDate)"
           @click="clearCashierDateFilter"
         >
-          Reset
+          {{ translate("Reset") }}
         </button>
         <p class="cashier-date-note">
-          Tanpa filter tanggal, ditampilkan maksimal 100 data terbaru.
+          {{ translate("Tanpa filter tanggal, ditampilkan maksimal 100 data terbaru.") }}
         </p>
       </div>
 
       <template v-if="cashierHistoryTab === 'orders'">
         <div v-if="cashierOrdersError" class="history-error-actions">
-          <button type="button" class="secondary" @click="loadCashierOrders">Coba lagi</button>
+          <button type="button" class="secondary" @click="loadCashierOrders">{{ translate("Coba lagi") }}</button>
         </div>
         <p v-if="cashierOrderMessage" class="notice success" role="status">
           {{ cashierOrderMessage }}
         </p>
         <div v-if="cashierOrdersPending && !cashierOrders.length" class="panel state-message" role="status">
-          Memuat History Kasir…
+          {{ translate("Memuat History Kasir") }}…
         </div>
         <div v-else-if="!cashierOrdersPending && !cashierOrdersError && !cashierOrders.length" class="panel state-message">
-          Belum ada transaksi Kasir.
+          {{ translate("Belum ada transaksi Kasir.") }}
         </div>
         <div v-else-if="cashierOrders.length" class="panel table-scroll">
           <table class="history-table cashier-orders-table">
             <thead>
               <tr>
-                <th>No. Pesanan</th>
-                <th>Pelanggan</th>
-                <th>Jenis</th>
-                <th>Total</th>
-                <th>Waktu</th>
-                <th>Nota</th>
-                <th>Aksi</th>
+                <th>{{ translate("No. Pesanan") }}</th>
+                <th>{{ translate("Pelanggan") }}</th>
+                <th>{{ translate("Jenis") }}</th>
+                <th>{{ translate("Total") }}</th>
+                <th>{{ translate("Waktu") }}</th>
+                <th>{{ translate("Nota") }}</th>
+                <th>{{ translate("Aksi") }}</th>
               </tr>
             </thead>
             <tbody>
@@ -1607,7 +1605,7 @@ onUnmounted(() => {
                 <td>{{ formatTimestamp(order.created_at) }}</td>
                 <td>
                   <button type="button" class="order-detail-button" @click="selectedCashierOrder = order">
-                    Detail Nota
+                    {{ translate("Detail Nota") }}
                   </button>
                 </td>
                 <td>
@@ -1617,7 +1615,7 @@ onUnmounted(() => {
                     :disabled="cashierOrderDeletePending"
                     @click="startDeleteCashierOrder(order)"
                   >
-                    Hapus
+                    {{ translate("Hapus") }}
                   </button>
                 </td>
               </tr>
@@ -1628,32 +1626,32 @@ onUnmounted(() => {
 
       <template v-else-if="cashierHistoryTab === 'shifts'">
         <div v-if="cashierShiftsError" class="history-error-actions">
-          <button type="button" class="secondary" @click="loadCashierShifts">Coba lagi</button>
+          <button type="button" class="secondary" @click="loadCashierShifts">{{ translate("Coba lagi") }}</button>
         </div>
         <p v-if="cashierShiftMessage" class="notice success" role="status">
           {{ cashierShiftMessage }}
         </p>
         <div v-if="cashierShiftsPending && !cashierShifts.length" class="panel state-message" role="status">
-          Memuat History Shift…
+          {{ translate("Memuat History Shift") }}…
         </div>
         <div v-else-if="!cashierShiftsPending && !cashierShiftsError && !cashierShifts.length" class="panel state-message">
-          Belum ada riwayat shift Kasir.
+          {{ translate("Belum ada riwayat shift Kasir.") }}
         </div>
         <div v-else-if="cashierShifts.length" class="panel table-scroll">
           <table class="history-table cashier-shifts-table">
             <thead>
               <tr>
-                <th>Kasir</th>
-                <th>Mulai</th>
-                <th>Selesai</th>
-                <th>Kas awal</th>
-                <th>Kas akhir</th>
-                <th>Aksi</th>
+                <th>{{ translate("Kasir") }}</th>
+                <th>{{ translate("Mulai") }}</th>
+                <th>{{ translate("Selesai (kolom)") }}</th>
+                <th>{{ translate("Kas awal") }}</th>
+                <th>{{ translate("Kas akhir") }}</th>
+                <th>{{ translate("Aksi") }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="shift in cashierHistoryPageRows" :key="shift.id">
-                <td>{{ shift.employee_name || "Kasir" }}</td>
+                <td>{{ shift.employee_name || translate("Kasir") }}</td>
                 <td>{{ formatTimestamp(shift.started_at) }}</td>
                 <td>{{ formatTimestamp(shift.ended_at) }}</td>
                 <td>{{ formatRupiah(shift.opening_cash) }}</td>
@@ -1663,10 +1661,10 @@ onUnmounted(() => {
                     type="button"
                     class="delete-button"
                     :disabled="cashierShiftDeletePending"
-                    :aria-label="`Hapus riwayat shift ${shift.employee_name || 'Kasir'} ${formatTimestamp(shift.ended_at)}`"
+                    :aria-label="`${translate('Hapus riwayat shift')} ${shift.employee_name || translate('Kasir')} ${formatTimestamp(shift.ended_at)}`"
                     @click="startDeleteCashierShift(shift)"
                   >
-                    Hapus
+                    {{ translate("Hapus") }}
                   </button>
                 </td>
               </tr>
@@ -1677,7 +1675,7 @@ onUnmounted(() => {
 
       <template v-else-if="cashierHistoryTab === 'reservations'">
         <div v-if="cashierReservationsError" class="history-error-actions">
-          <button type="button" class="secondary" @click="loadCashierReservations">Coba lagi</button>
+          <button type="button" class="secondary" @click="loadCashierReservations">{{ translate("Coba lagi") }}</button>
         </div>
         <p v-if="cashierReservationMessage" class="notice success" role="status">
           {{ cashierReservationMessage }}
@@ -1687,39 +1685,39 @@ onUnmounted(() => {
           class="panel state-message"
           role="status"
         >
-          Memuat History Reservasi…
+          {{ translate("Memuat History Reservasi") }}…
         </div>
         <div
           v-else-if="!cashierReservationsPending && !cashierReservationsError && !cashierReservations.length"
           class="panel state-message"
         >
-          Belum ada riwayat reservasi.
+          {{ translate("Belum ada riwayat reservasi.") }}
         </div>
         <div v-else-if="cashierReservations.length" class="panel table-scroll">
           <table class="history-table cashier-reservations-table">
             <thead>
               <tr>
-                <th>Nama Reservasi</th>
-                <th>Waktu Reservasi</th>
-                <th>Jumlah</th>
-                <th>Area</th>
-                <th>Minimal Order</th>
-                <th>DP Diterima</th>
-                <th>Status</th>
-                <th>Aksi</th>
+                <th>{{ translate("Nama Reservasi") }}</th>
+                <th>{{ translate("Waktu Reservasi") }}</th>
+                <th>{{ translate("Jumlah") }}</th>
+                <th>{{ translate("Area") }}</th>
+                <th>{{ translate("Minimal Order") }}</th>
+                <th>{{ translate("DP Diterima") }}</th>
+                <th>{{ translate("Status") }}</th>
+                <th>{{ translate("Aksi") }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="reservation in cashierHistoryPageRows" :key="reservation.id">
                 <td>{{ reservation.customer_name }}</td>
                 <td>{{ formatTimestamp(reservation.reserved_at) }}</td>
-                <td>{{ reservation.party_size }} orang</td>
+                <td>{{ reservation.party_size }} {{ translate("orang") }}</td>
                 <td>{{ reservation.room_name }}</td>
                 <td>{{ formatRupiah(reservation.minimum_order) }}</td>
                 <td>
                   {{ formatRupiah(reservation.deposit_received_total) }}
                   <small v-if="Number(reservation.deposit_balance) > 0">
-                    (sisa {{ formatRupiah(reservation.deposit_balance) }})
+                    ({{ translate("sisa") }} {{ formatRupiah(reservation.deposit_balance) }})
                   </small>
                 </td>
                 <td>{{ reservationStatusTitle(reservation.status) }}</td>
@@ -1728,10 +1726,10 @@ onUnmounted(() => {
                     type="button"
                     class="delete-button"
                     :disabled="cashierReservationDeletePending"
-                    :aria-label="`Hapus reservasi ${reservation.customer_name}`"
+                    :aria-label="`${translate('Hapus reservasi')} ${reservation.customer_name}`"
                     @click="startDeleteCashierReservation(reservation)"
                   >
-                    Hapus
+                    {{ translate("Hapus") }}
                   </button>
                 </td>
               </tr>
@@ -1742,25 +1740,25 @@ onUnmounted(() => {
 
       <template v-else>
         <div v-if="cashierRefundsError" class="history-error-actions">
-          <button type="button" class="secondary" @click="loadCashierRefunds">Coba lagi</button>
+          <button type="button" class="secondary" @click="loadCashierRefunds">{{ translate("Coba lagi") }}</button>
         </div>
         <div v-if="cashierRefundsPending && !cashierRefunds.length" class="panel state-message" role="status">
-          Memuat History Refund…
+          {{ translate("Memuat History Refund") }}…
         </div>
         <div v-else-if="!cashierRefundsPending && !cashierRefundsError && !cashierRefunds.length" class="panel state-message">
-          Belum ada riwayat refund Kasir.
+          {{ translate("Belum ada riwayat refund Kasir.") }}
         </div>
         <div v-else-if="cashierRefunds.length" class="panel table-scroll">
           <table class="history-table cashier-refunds-table">
             <thead>
               <tr>
-                <th>Waktu refund</th>
-                <th>No. Pesanan</th>
-                <th>Pelanggan</th>
-                <th>Item</th>
-                <th>Qty refund</th>
-                <th>Nominal refund</th>
-                <th>Alasan</th>
+                <th>{{ translate("Waktu refund") }}</th>
+                <th>{{ translate("No. Pesanan") }}</th>
+                <th>{{ translate("Pelanggan") }}</th>
+                <th>{{ translate("Item") }}</th>
+                <th>{{ translate("Qty refund") }}</th>
+                <th>{{ translate("Nominal refund") }}</th>
+                <th>{{ translate("Alasan") }}</th>
               </tr>
             </thead>
             <tbody>
@@ -1779,50 +1777,50 @@ onUnmounted(() => {
       </template>
       <div v-if="activeCashierHistoryRows.length" class="cashier-pagination">
         <p class="cashier-pagination-range" role="status">
-          Menampilkan {{ cashierHistoryRangeStart }}–{{ cashierHistoryRangeEnd }}
-          dari {{ activeCashierHistoryRows.length }} data
+          {{ translate("Menampilkan") }} {{ cashierHistoryRangeStart }}–{{ cashierHistoryRangeEnd }}
+          {{ translate("dari") }} {{ activeCashierHistoryRows.length }} {{ translate("data") }}
         </p>
         <label class="cashier-page-size">
-          Baris per halaman
+          {{ translate("Baris per halaman") }}
           <select
             v-model.number="cashierPageSize"
-            aria-label="Jumlah data History Kasir per halaman"
+            :aria-label="translate('Jumlah data History Kasir per halaman')"
             :disabled="cashierHistoryPending"
           >
             <option v-for="size in cashierPageSizes" :key="size" :value="size">{{ size }}</option>
           </select>
         </label>
-        <nav class="pagination cashier-pagination-controls" aria-label="Navigasi halaman History Kasir">
+        <nav class="pagination cashier-pagination-controls" :aria-label="translate('Navigasi halaman History Kasir')">
           <button
             type="button"
             :disabled="cashierHistoryPending || cashierPageIndex === 0"
-            aria-label="Halaman pertama"
+            :aria-label="translate('Halaman pertama')"
             @click="changeCashierPage(0)"
           >
-            Pertama
+            {{ translate("Pertama") }}
           </button>
           <button
             type="button"
             :disabled="cashierHistoryPending || cashierPageIndex === 0"
             @click="changeCashierPage(cashierPageIndex - 1)"
           >
-            Sebelumnya
+            {{ translate("Sebelumnya") }}
           </button>
-          <span>Halaman {{ cashierPageIndex + 1 }} dari {{ cashierHistoryPageCount }}</span>
+          <span>{{ translate("Halaman") }} {{ cashierPageIndex + 1 }} {{ translate("dari") }} {{ cashierHistoryPageCount }}</span>
           <button
             type="button"
             :disabled="cashierHistoryPending || cashierPageIndex >= cashierHistoryPageCount - 1"
             @click="changeCashierPage(cashierPageIndex + 1)"
           >
-            Berikutnya
+            {{ translate("Berikutnya") }}
           </button>
           <button
             type="button"
             :disabled="cashierHistoryPending || cashierPageIndex >= cashierHistoryPageCount - 1"
-            aria-label="Halaman terakhir"
+            :aria-label="translate('Halaman terakhir')"
             @click="changeCashierPage(cashierHistoryPageCount - 1)"
           >
-            Terakhir
+            {{ translate("Terakhir") }}
           </button>
         </nav>
       </div>
@@ -1838,25 +1836,23 @@ onUnmounted(() => {
           ? 'delete-description'
           : 'delete-description delete-dependency-warning'"
       >
-        <h2 id="delete-title">Hapus History?</h2>
+        <h2 id="delete-title">{{ translate("Hapus History?") }}</h2>
         <p id="delete-description">
-          Hapus semua History {{ areaLabel }} tanggal {{ deletingDate }},
-          termasuk Opening dan Closing? Data ini akan hilang dari Export Excel dan tidak dapat dipulihkan.
+          {{ translate("Hapus semua History") }} {{ areaLabel }} {{ translate("tanggal") }} {{ deletingDate }},
+          {{ translate("termasuk Opening dan Closing? Data ini akan hilang dari Export Excel dan tidak dapat dipulihkan.") }}
         </p>
         <p v-if="!isTester" id="delete-dependency-warning" class="dependency-warning" role="note">
-          Sebelum menghapus, selesaikan refund yang masih diperlukan atau hapus transaksi Kasir terkait
-          selagi pergerakan inventory tanggal ini masih tersedia. Jika masih ada pemakaian Kasir yang
-          belum direfund, sistem akan menolak penghapusan.
+          {{ translate("Sebelum menghapus, selesaikan refund yang masih diperlukan atau hapus transaksi Kasir terkait selagi pergerakan inventory tanggal ini masih tersedia. Jika masih ada pemakaian Kasir yang belum direfund, sistem akan menolak penghapusan.") }}
         </p>
         <p v-if="isTester" class="local-note">
-          Data Testing hanya dihapus dari penyimpanan lokal browser ini.
+          {{ translate("Data Testing hanya dihapus dari penyimpanan lokal browser ini.") }}
         </p>
         <div class="dialog-actions">
           <button type="button" class="secondary" :disabled="pending" @click="cancelDelete">
-            Batal
+            {{ translate("Batal") }}
           </button>
           <button type="button" class="delete-button" :disabled="pending" @click="confirmDelete">
-            {{ pending ? "Menghapus…" : "Hapus permanen" }}
+            {{ pending ? translate("Menghapus…") : translate("Hapus permanen") }}
           </button>
         </div>
       </section>
@@ -1870,17 +1866,16 @@ onUnmounted(() => {
         aria-labelledby="delete-cashier-order-title"
         aria-describedby="delete-cashier-order-description delete-cashier-order-warning"
       >
-        <h2 id="delete-cashier-order-title">Hapus Pesanan Kasir?</h2>
+        <h2 id="delete-cashier-order-title">{{ translate("Hapus Pesanan Kasir?") }}</h2>
         <p id="delete-cashier-order-description">
-          Pesanan #{{ deletingCashierOrder.displayOrderNumber ?? deletingCashierOrder.id }} akan dihapus permanen dan Out bahan resepnya dikembalikan.
+          {{ translate("Pesanan Kasir") }} #{{ deletingCashierOrder.displayOrderNumber ?? deletingCashierOrder.id }} {{ translate("akan dihapus permanen dan Out bahan resepnya dikembalikan.") }}
         </p>
         <p id="delete-cashier-order-warning" class="dependency-warning" role="note">
-          Pastikan History inventory pada tanggal transaksi masih tersedia. Jangan hapus History inventory
-          terlebih dahulu; jika pergerakannya sudah hilang, pulihkan dulu sebelum menghapus pesanan.
+          {{ translate("Pastikan History inventory pada tanggal transaksi masih tersedia. Jangan hapus History inventory terlebih dahulu; jika pergerakannya sudah hilang, pulihkan dulu sebelum menghapus pesanan.") }}
         </p>
         <div class="dialog-actions">
           <button type="button" class="secondary" :disabled="cashierOrderDeletePending" @click="cancelDeleteCashierOrder">
-            Batal
+            {{ translate("Batal") }}
           </button>
           <button
             type="button"
@@ -1888,7 +1883,7 @@ onUnmounted(() => {
             :disabled="cashierOrderDeletePending"
             @click="confirmDeleteCashierOrder"
           >
-            {{ cashierOrderDeletePending ? "Menghapus…" : "Hapus permanen" }}
+            {{ cashierOrderDeletePending ? translate("Menghapus…") : translate("Hapus permanen") }}
           </button>
         </div>
       </section>
@@ -1902,13 +1897,13 @@ onUnmounted(() => {
         aria-labelledby="delete-cashier-shift-title"
         aria-describedby="delete-cashier-shift-description delete-cashier-shift-warning"
       >
-        <h2 id="delete-cashier-shift-title">Hapus Riwayat Shift?</h2>
+        <h2 id="delete-cashier-shift-title">{{ translate("Hapus Riwayat Shift?") }}</h2>
         <p id="delete-cashier-shift-description">
-          Riwayat shift {{ deletingCashierShift.employee_name || "Kasir" }} yang selesai
-          {{ formatTimestamp(deletingCashierShift.ended_at) }} akan dihapus permanen.
+          {{ translate("Riwayat shift") }} {{ deletingCashierShift.employee_name || translate("Kasir") }} {{ translate("yang selesai") }}
+          {{ formatTimestamp(deletingCashierShift.ended_at) }} {{ translate("akan dihapus permanen.") }}
         </p>
         <p id="delete-cashier-shift-warning" class="dependency-warning" role="note">
-          Transaksi terkait tidak ikut dihapus, tetapi tautannya ke shift ini akan dilepas.
+          {{ translate("Transaksi terkait tidak ikut dihapus, tetapi tautannya ke shift ini akan dilepas.") }}
         </p>
         <div class="dialog-actions">
           <button
@@ -1917,7 +1912,7 @@ onUnmounted(() => {
             :disabled="cashierShiftDeletePending"
             @click="cancelDeleteCashierShift"
           >
-            Batal
+            {{ translate("Batal") }}
           </button>
           <button
             type="button"
@@ -1925,7 +1920,7 @@ onUnmounted(() => {
             :disabled="cashierShiftDeletePending"
             @click="confirmDeleteCashierShift"
           >
-            {{ cashierShiftDeletePending ? "Menghapus…" : "Hapus permanen" }}
+            {{ cashierShiftDeletePending ? translate("Menghapus…") : translate("Hapus permanen") }}
           </button>
         </div>
       </section>
@@ -1939,15 +1934,12 @@ onUnmounted(() => {
         aria-labelledby="delete-cashier-reservation-title"
         aria-describedby="delete-cashier-reservation-description delete-cashier-reservation-warning"
       >
-        <h2 id="delete-cashier-reservation-title">Hapus Reservasi Permanen?</h2>
+        <h2 id="delete-cashier-reservation-title">{{ translate("Hapus Reservasi Permanen?") }}</h2>
         <p id="delete-cashier-reservation-description">
-          Reservasi {{ deletingCashierReservation.customer_name }} beserta transaksi dan refund terkait,
-          serta seluruh catatan DP, akan dihapus permanen.
+          {{ translate("Reservasi ini") }} {{ deletingCashierReservation.customer_name }} {{ translate("beserta transaksi dan refund terkait, serta seluruh catatan DP, akan dihapus permanen.") }}
         </p>
         <p id="delete-cashier-reservation-warning" class="dependency-warning" role="note">
-          Nilai transaksi dan DP akan hilang dari laporan shift. Pemakaian Out bahan resep dan stok menu
-          yang direservasi akan dibalikkan. Jika sistem tidak dapat memverifikasi pemakaian inventory,
-          seluruh penghapusan akan dibatalkan.
+          {{ translate("Nilai transaksi dan DP akan hilang dari laporan shift. Pemakaian Out bahan resep dan stok menu yang direservasi akan dibalikkan. Jika sistem tidak dapat memverifikasi pemakaian inventory, seluruh penghapusan akan dibatalkan.") }}
         </p>
         <div class="dialog-actions">
           <button
@@ -1956,7 +1948,7 @@ onUnmounted(() => {
             :disabled="cashierReservationDeletePending"
             @click="cancelDeleteCashierReservation"
           >
-            Batal
+            {{ translate("Batal") }}
           </button>
           <button
             type="button"
@@ -1964,7 +1956,7 @@ onUnmounted(() => {
             :disabled="cashierReservationDeletePending"
             @click="confirmDeleteCashierReservation"
           >
-            {{ cashierReservationDeletePending ? "Menghapus…" : "Hapus permanen" }}
+            {{ cashierReservationDeletePending ? translate("Menghapus…") : translate("Hapus permanen") }}
           </button>
         </div>
       </section>

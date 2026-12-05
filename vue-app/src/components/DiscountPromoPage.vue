@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -122,7 +123,7 @@ function validateForm() {
 
 async function loadData() {
   if (!supabase) {
-    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
     return;
   }
   loading.value = true;
@@ -160,28 +161,29 @@ function productName(productId) {
 
 function productNames(productIds) {
   const ids = numberList(productIds);
-  return ids.length ? ids.map(productName).join(", ") : "Semua produk";
+  return ids.length ? ids.map(productName).join(", ") : translate("Semua produk");
 }
 
 function promotionTypeLabel(type) {
-  return promotionTypes.find(item => item.value === type)?.label || "Jenis tidak dikenal";
+  const label = promotionTypes.find(item => item.value === type)?.label;
+  return label ? translate(label) : translate("Jenis tidak dikenal");
 }
 
 function promotionDescription(promotion) {
   if (promotion.promotion_type === "discount_percentage") {
-    return `Diskon ${Number(promotion.discount_percentage)}% seluruh transaksi`;
+    return `${translate("Diskon")} ${Number(promotion.discount_percentage)}% ${translate("seluruh transaksi")}`;
   }
   if (promotion.promotion_type === "buy_x_get_y") {
-    return `Beli ${promotion.buy_quantity} (${productNames(promotion.qualifying_product_ids)}), dapat ${promotion.reward_quantity} gratis dari: ${productNames(promotion.reward_product_ids)}`;
+    return `${translate("Beli")} ${promotion.buy_quantity} (${productNames(promotion.qualifying_product_ids)}), ${translate("dapat")} ${promotion.reward_quantity} ${translate("gratis dari:")} ${productNames(promotion.reward_product_ids)}`;
   }
   const tiers = Array.isArray(promotion.spend_tiers) ? promotion.spend_tiers : [];
   const tierDescription = tiers
-    .map(tier => `≥ Rp${Number(tier.minimum_spend).toLocaleString("id-ID")}: ${tier.gift_quantity} hadiah`)
+    .map(tier => `≥ Rp${Number(tier.minimum_spend).toLocaleString(language.value === "en" ? "en-US" : "id-ID")}: ${tier.gift_quantity} ${translate("hadiah")}`)
     .join(" · ");
   const qualifying = numberList(promotion.qualifying_product_ids).length
     ? productNames(promotion.qualifying_product_ids)
-    : "subtotal seluruh produk";
-  return `${tierDescription} · Syarat: ${qualifying} · Hadiah: ${productNames(promotion.reward_product_ids)}`;
+    : translate("subtotal seluruh produk");
+  return `${tierDescription} · ${translate("Syarat:")} ${qualifying} · ${translate("Hadiah:")} ${productNames(promotion.reward_product_ids)}`;
 }
 
 function editPromotion(promotion) {
@@ -230,7 +232,7 @@ async function savePromotion() {
     return;
   }
   if (!supabase) {
-    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
     return;
   }
 
@@ -267,8 +269,8 @@ async function savePromotion() {
 
 async function deletePromotion(promotion) {
   if (!props.editable || saving.value) return;
-  const confirmed = await requestConfirmation(`Hapus kode ${promotion.code}?`, {
-    confirmLabel: "Hapus",
+  const confirmed = await requestConfirmation(`${translate("Hapus kode")} ${promotion.code}?`, {
+    confirmLabel: translate("Hapus"),
     tone: "danger"
   });
   if (!confirmed) return;
@@ -315,50 +317,50 @@ onBeforeUnmount(() => {
   <section class="page-section discount-promo-page" :class="{ 'discount-promo-readonly': !editable }">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">PENGATURAN KASIR</p>
-        <h1>Diskon/Promo</h1>
+        <p class="eyebrow">{{ translate("PENGATURAN KASIR") }}</p>
+        <h1>{{ translate("Diskon/Promo") }}</h1>
         <p class="muted">
-          Buat kode diskon dan promo. Promo hadiah dipilih kasir dari produk yang masuk daftar hadiah.
+          {{ translate("Buat kode diskon dan promo. Promo hadiah dipilih kasir dari produk yang masuk daftar hadiah.") }}
         </p>
       </div>
       <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadData">
-        {{ loading ? "Memuat..." : "Muat ulang" }}
+        {{ loading ? translate("Memuat...") : translate("Muat ulang") }}
       </button>
     </div>
 
     <p v-if="!editable" class="notice discount-promo-readonly-notice" role="status">
-      Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.
+      {{ translate("Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.") }}
     </p>
     <p v-if="errorMessage" class="notice error-notice" role="alert">{{ errorMessage }}</p>
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
 
     <section v-if="editable" class="card discount-promo-form-card">
       <div class="discount-promo-form-heading">
-        <h2>{{ editingId ? "Ubah Diskon/Promo" : "Tambah Diskon/Promo" }}</h2>
+        <h2>{{ translate(editingId ? "Ubah Diskon/Promo" : "Tambah Diskon/Promo") }}</h2>
         <button v-if="editingId" class="secondary-button" type="button" :disabled="saving" @click="resetForm">
-          Batal ubah
+          {{ translate("Batal ubah") }}
         </button>
       </div>
       <form class="discount-promo-form" @submit.prevent="savePromotion">
         <label>
-          Kode
-          <input v-model="form.code" maxlength="32" placeholder="Contoh: DISKON10%" :disabled="saving" required />
+          {{ translate("Kode") }}
+          <input v-model="form.code" maxlength="32" :placeholder="translate('Contoh: DISKON10%')" :disabled="saving" required />
         </label>
         <label>
-          Nama
-          <input v-model="form.title" maxlength="80" placeholder="Contoh: Diskon 10%" :disabled="saving" required />
+          {{ translate("Nama") }}
+          <input v-model="form.title" maxlength="80" :placeholder="translate('Contoh: Diskon 10%')" :disabled="saving" required />
         </label>
         <label>
-          Jenis
+          {{ translate("Jenis") }}
           <select v-model="form.promotion_type" :disabled="saving">
             <option v-for="type in promotionTypes" :key="type.value" :value="type.value">
-              {{ type.label }}
+              {{ translate(type.label) }}
             </option>
           </select>
         </label>
 
         <label v-if="form.promotion_type === 'discount_percentage'">
-          Persentase diskon (%)
+          {{ translate("Persentase diskon (%)") }}
           <input
             v-model="form.discount_percentage"
             type="number"
@@ -372,65 +374,65 @@ onBeforeUnmount(() => {
 
         <template v-else-if="form.promotion_type === 'buy_x_get_y'">
           <label>
-            Jumlah produk yang harus dibeli
+            {{ translate("Jumlah produk yang harus dibeli") }}
             <input v-model="form.buy_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
           </label>
           <label>
-            Jumlah produk gratis
+            {{ translate("Jumlah produk gratis") }}
             <input v-model="form.reward_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
           </label>
           <label class="discount-promo-wide">
-            Produk yang dihitung sebagai pembelian
+            {{ translate("Produk yang dihitung sebagai pembelian") }}
             <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
               <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
               </option>
             </select>
-            <small>Pilih semua produk yang boleh dihitung untuk syarat beli.</small>
+            <small>{{ translate("Pilih semua produk yang boleh dihitung untuk syarat beli.") }}</small>
           </label>
           <label class="discount-promo-wide">
-            Produk yang boleh menjadi hadiah
+            {{ translate("Produk yang boleh menjadi hadiah") }}
             <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
               <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
               </option>
             </select>
-            <small>Kasir memilih produk hadiah dari daftar ini saat promo diterapkan.</small>
+            <small>{{ translate("Kasir memilih produk hadiah dari daftar ini saat promo diterapkan.") }}</small>
           </label>
         </template>
 
         <template v-else>
           <label class="discount-promo-wide">
-            Produk yang dihitung dalam minimal belanja
+            {{ translate("Produk yang dihitung dalam minimal belanja") }}
             <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
               <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
               </option>
             </select>
-            <small>Kosongkan untuk menghitung subtotal semua produk dalam keranjang.</small>
+            <small>{{ translate("Kosongkan untuk menghitung subtotal semua produk dalam keranjang.") }}</small>
           </label>
           <label class="discount-promo-wide">
-            Produk yang boleh menjadi hadiah
+            {{ translate("Produk yang boleh menjadi hadiah") }}
             <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
               <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString("id-ID") }}
+                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
               </option>
             </select>
           </label>
           <div class="discount-promo-tiers discount-promo-wide">
             <div class="discount-promo-tiers-heading">
-              <h3>Tingkat minimal belanja</h3>
+              <h3>{{ translate("Tingkat minimal belanja") }}</h3>
               <button class="secondary-button" type="button" :disabled="saving" @click="addSpendTier">
-                Tambah tingkat
+                {{ translate("Tambah tingkat") }}
               </button>
             </div>
             <div v-for="(tier, index) in form.spend_tiers" :key="index" class="discount-promo-tier">
               <label>
-                Minimal belanja (Rp)
+                {{ translate("Minimal belanja (Rp)") }}
                 <input v-model="tier.minimum_spend" type="number" min="1" step="1" :disabled="saving" required />
               </label>
               <label>
-                Jumlah produk gratis
+                {{ translate("Jumlah produk gratis") }}
                 <input v-model="tier.gift_quantity" type="number" min="1" step="1" :disabled="saving" required />
               </label>
               <button
@@ -439,7 +441,7 @@ onBeforeUnmount(() => {
                 :disabled="saving || form.spend_tiers.length === 1"
                 @click="removeSpendTier(index)"
               >
-                Hapus tingkat
+                {{ translate("Hapus tingkat") }}
               </button>
             </div>
           </div>
@@ -447,11 +449,11 @@ onBeforeUnmount(() => {
 
         <label class="discount-promo-active">
           <input v-model="form.is_active" type="checkbox" :disabled="saving" />
-          Kode aktif di Kasir
+          {{ translate("Kode aktif di Kasir") }}
         </label>
         <div class="discount-promo-form-actions discount-promo-wide">
           <button class="primary-button" type="submit" :disabled="saving || loading">
-            {{ saving ? "Menyimpan..." : editingId ? "Simpan perubahan" : "Tambah kode" }}
+            {{ saving ? translate("Menyimpan...") : editingId ? translate("Simpan perubahan") : translate("Tambah kode") }}
           </button>
         </div>
       </form>
@@ -459,18 +461,18 @@ onBeforeUnmount(() => {
 
     <section class="card discount-promo-list-card">
       <div class="discount-promo-list-heading">
-        <h2>Daftar Diskon/Promo</h2>
-        <span>{{ promotions.length }} kode</span>
+        <h2>{{ translate("Daftar Diskon/Promo") }}</h2>
+        <span>{{ promotions.length }} {{ translate("kode") }}</span>
       </div>
-      <p v-if="loading && !promotions.length" class="muted">Memuat daftar Diskon/Promo...</p>
-      <p v-else-if="!promotions.length" class="muted">Belum ada kode Diskon/Promo.</p>
+      <p v-if="loading && !promotions.length" class="muted">{{ translate("Memuat daftar Diskon/Promo...") }}</p>
+      <p v-else-if="!promotions.length" class="muted">{{ translate("Belum ada kode Diskon/Promo.") }}</p>
       <div v-else class="discount-promo-list">
         <article v-for="promotion in promotions" :key="promotion.id" class="discount-promo-entry">
           <div class="discount-promo-entry-content">
             <div class="discount-promo-code-line">
               <strong>{{ promotion.code }}</strong>
               <span :class="{ inactive: !promotion.is_active }">
-                {{ promotion.is_active ? "Aktif" : "Nonaktif" }}
+                {{ translate(promotion.is_active ? "Aktif" : "Nonaktif") }}
               </span>
             </div>
             <h3>{{ promotion.title }}</h3>
@@ -479,10 +481,10 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="editable" class="discount-promo-entry-actions">
             <button class="secondary-button" type="button" :disabled="saving" @click="editPromotion(promotion)">
-              Ubah
+              {{ translate("Ubah") }}
             </button>
             <button class="discount-promo-delete" type="button" :disabled="saving" @click="deletePromotion(promotion)">
-              Hapus
+              {{ translate("Hapus") }}
             </button>
           </div>
         </article>

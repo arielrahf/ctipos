@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import { showToast, watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
@@ -44,8 +45,8 @@ const sundayReadOnly = computed(() =>
   isSunday.value && !["admin", "superadmin"].includes(props.role) && !props.isTester
 );
 const description = computed(() => sundayReadOnly.value
-  ? "Hari Minggu OFF. Request Order hanya dapat dilihat."
-  : `Pilih jumlah item yang perlu dipesan · ${areaLabel.value}`
+  ? translate("Hari Minggu OFF. Request Order hanya dapat dilihat.")
+  : `${translate("Pilih jumlah item yang perlu dipesan")} · ${areaLabel.value}`
 );
 
 function normalizeCatalogItems(items) {
@@ -64,7 +65,7 @@ async function loadCatalog() {
   loading.value = true;
   loadError.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
 
     const { data, error } = await supabase
       .from("inventory_catalog_items")
@@ -133,8 +134,9 @@ function submitRequest() {
   }
 
   const [year, month, day] = jakartaDate().split("-");
+  const requestDateLabel = language.value === "en" ? "REQUEST ORDER DATE" : "REQUEST ORDER TANGGAL";
   const message =
-    `REQUEST ORDER TANGGAL ${day}/${month}/${year} (${areaLabel.value}) :\n` +
+    `${requestDateLabel} ${day}/${month}/${year} (${areaLabel.value}) :\n` +
     requests.join("\n");
   const url = `https://wa.me/?text=${encodeURIComponent(message)}`;
   window.open(url, "_blank", "noopener,noreferrer");
@@ -180,15 +182,15 @@ onUnmounted(() => {
   <section class="request-order-page">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">PERMINTAAN BARANG</p>
+        <p class="eyebrow">{{ translate("PERMINTAAN BARANG") }}</p>
         <h1>Request Order</h1>
         <p class="muted">{{ description }}</p>
       </div>
     </header>
 
-    <section class="request-card" aria-label="Form Request Order">
+    <section class="request-card" :aria-label="translate('Form Request Order')">
       <div v-if="canSelectArea" class="controls">
-        <label for="request-order-area">Area inventory</label>
+        <label for="request-order-area">{{ translate("Area inventory") }}</label>
         <select
           id="request-order-area"
           :value="area"
@@ -201,20 +203,20 @@ onUnmounted(() => {
       </div>
 
       <div v-if="loadError" class="message error">
-        <button type="button" class="secondary" :disabled="loading" @click="loadCatalog">Coba lagi</button>
+        <button type="button" class="secondary" :disabled="loading" @click="loadCatalog">{{ translate("Coba lagi") }}</button>
       </div>
       <p v-else-if="sundayReadOnly" class="message warning" role="status">
-        Hari Minggu OFF. Request Order dalam mode read-only.
+        {{ translate("Hari Minggu OFF. Request Order dalam mode read-only.") }}
       </p>
-      <p v-else-if="loading" class="message muted" role="status">Memuat katalog barang...</p>
+      <p v-else-if="loading" class="message muted" role="status">{{ translate("Memuat katalog barang...") }}</p>
 
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
-              <th scope="col">Nama Barang</th>
-              <th scope="col">Satuan</th>
-              <th scope="col">Jumlah Item</th>
+              <th scope="col">{{ translate("Nama Barang") }}</th>
+              <th scope="col">{{ translate("Satuan") }}</th>
+              <th scope="col">{{ translate("Jumlah Item") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -228,14 +230,14 @@ onUnmounted(() => {
                   inputmode="decimal"
                   min="0"
                   step="any"
-                  :aria-label="`Jumlah item ${item.name}`"
+                  :aria-label="`${translate('Jumlah item')} ${item.name}`"
                   :data-request-index="index"
                   :disabled="sundayReadOnly || loading"
                 />
               </td>
             </tr>
             <tr v-if="!loading && !loadError && catalog.length === 0">
-              <td colspan="3" class="empty-row">Belum ada barang di katalog area ini.</td>
+              <td colspan="3" class="empty-row">{{ translate("Belum ada barang di katalog area ini.") }}</td>
             </tr>
           </tbody>
         </table>
@@ -249,7 +251,7 @@ onUnmounted(() => {
           role="status"
           aria-live="polite"
         >
-          {{ statusMessage }}
+          {{ translate(statusMessage) }}
         </p>
         <button
           type="button"
@@ -257,7 +259,7 @@ onUnmounted(() => {
           :disabled="sundayReadOnly || loading || catalog.length === 0"
           @click="submitRequest"
         >
-          Submit Request
+          {{ translate("Submit Request") }}
         </button>
       </footer>
     </section>

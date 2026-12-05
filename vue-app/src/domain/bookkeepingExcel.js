@@ -231,7 +231,7 @@ function addReportSheets(workbook, report) {
   categorySectionTitle.getCell(1).font = { bold: true, size: 13 };
   const categoryHeaderRow = summary.addRow([
     "Kelompok Menu",
-    "Penjualan Kotor + Pajak",
+    "Penjualan Kotor",
     ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
     "Nominal Refund Bersih",
     "Penjualan Bersih (tanpa pajak)"
@@ -404,7 +404,7 @@ function addReportSheets(workbook, report) {
   nominal.addRow([]);
   nominal.addRow([
     "Item Name", "Category", "Qty Terjual", "Qty Refund", "Qty Bersih",
-    "Penjualan Item Kotor + Pajak",
+    "Penjualan Item Kotor",
     ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
     "Nominal Refund Bersih",
     ...(hasItemRefunds

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -41,7 +42,7 @@ async function errorMessageFromFunction(error) {
       }
     }
   }
-  return error?.message || "Permintaan backend gagal.";
+  return error?.message || "Permintaan gagal.";
 }
 
 async function loadUsers() {
@@ -74,8 +75,8 @@ async function saveRole(account) {
     return;
   }
   if (nextRole === account.role) return;
-  const confirmed = await requestConfirmation(`Ubah role ${account.email} menjadi ${nextRole}?`, {
-    confirmLabel: "Ubah role"
+  const confirmed = await requestConfirmation(`${translate("Ubah role")} ${account.email} ${translate("menjadi")} ${nextRole}?`, {
+    confirmLabel: translate("Ubah role")
   });
   if (!confirmed) return;
 
@@ -118,32 +119,32 @@ onMounted(loadUsers);
   <section class="page-section">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">AKSES TIM</p>
-        <h1>Kelola akun</h1>
-        <p class="muted">Ubah role akun Supabase yang sudah dibuat.</p>
+        <p class="eyebrow">{{ translate("AKSES TIM") }}</p>
+        <h1>{{ translate("Kelola akun") }}</h1>
+        <p class="muted">{{ translate("Ubah role akun yang sudah terdaftar.") }}</p>
       </div>
       <button class="secondary-button" type="button" :disabled="pending" @click="loadUsers">
-        Muat ulang
+        {{ translate("Muat ulang") }}
       </button>
     </div>
 
     <p v-if="statusMessage" class="notice">{{ statusMessage }}</p>
     <section class="card">
-      <p v-if="pending" class="muted">Memuat daftar akun...</p>
+      <p v-if="pending" class="muted">{{ translate("Memuat daftar akun...") }}</p>
       <div v-else-if="users.length" class="table-scroll">
         <table class="users-table">
           <thead>
-            <tr><th>Email</th><th>Display Name</th><th>Dibuat</th><th>Role</th><th>Aksi</th></tr>
+            <tr><th>Email</th><th>Display Name</th><th>{{ translate("Dibuat") }}</th><th>Role</th><th>{{ translate("Aksi") }}</th></tr>
           </thead>
           <tbody>
             <tr v-for="account in users" :key="account.id">
               <td>{{ account.email }}</td>
-              <td>{{ account.display_name || "Belum diatur" }}</td>
-              <td>{{ account.created_at ? new Date(account.created_at).toLocaleDateString("id-ID") : "—" }}</td>
+              <td>{{ account.display_name || translate("Belum diatur") }}</td>
+              <td>{{ account.created_at ? new Date(account.created_at).toLocaleDateString(language === "en" ? "en-US" : "id-ID") : "—" }}</td>
               <td>
                 <select
                   v-model="selectedRoles[account.id]"
-                  :aria-label="`Role ${account.email}`"
+                  :aria-label="`${translate('Role')} ${account.email}`"
                   :disabled="savingUserId === account.id || (account.role === 'superadmin' && !canManageSuperadmin)"
                 >
                   <option
@@ -165,14 +166,14 @@ onMounted(loadUsers);
                   :disabled="savingUserId === account.id || (account.role === 'superadmin' && !canManageSuperadmin) || selectedRoles[account.id] === account.role"
                   @click="saveRole(account)"
                 >
-                  {{ savingUserId === account.id ? "Menyimpan..." : "Simpan" }}
+                  {{ savingUserId === account.id ? translate("Menyimpan...") : translate("Simpan") }}
                 </button>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-else-if="!errorMessage" class="muted">Belum ada akun.</p>
+      <p v-else-if="!errorMessage" class="muted">{{ translate("Belum ada akun.") }}</p>
     </section>
   </section>
 </template>

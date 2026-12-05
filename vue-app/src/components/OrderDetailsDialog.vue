@@ -9,6 +9,7 @@ import {
   formatReceiptDate,
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
+import { translate } from "../domain/language.js";
 
 const props = defineProps({
   order: { type: Object, default: null },
@@ -213,12 +214,12 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
           <template v-if="showRefundPrintSelection">
             <header class="receipt-header">
               <div>
-                <p class="receipt-eyebrow">CETAK REFUND</p>
-                <h2 :id="`receipt-title-${copy}`">Pilih item refund</h2>
+                <p class="receipt-eyebrow">{{ translate("CETAK REFUND") }}</p>
+                <h2 :id="`receipt-title-${copy}`">{{ translate("Pilih item refund") }}</h2>
               </div>
-              <button type="button" class="receipt-print" @click="showRefundPrintSelection = false">Batal</button>
+              <button type="button" class="receipt-print" @click="showRefundPrintSelection = false">{{ translate("Batal") }}</button>
             </header>
-            <p class="receipt-refund-note">Pilih satu atau beberapa item yang sudah direfund untuk dicetak.</p>
+            <p class="receipt-refund-note">{{ translate("Pilih satu atau beberapa item yang sudah direfund untuk dicetak.") }}</p>
             <div class="receipt-items">
               <label
                 v-for="item in refundableItems"
@@ -232,26 +233,26 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                 />
                 <span>
                   <strong>{{ item.product_name }}</strong>
-                  <small>Refund {{ refundedQuantity(item) }} · {{ formatRupiah(refundedItemAmount(item)) }}</small>
+                  <small>{{ translate("refund") }} {{ refundedQuantity(item) }} · {{ formatRupiah(refundedItemAmount(item)) }}</small>
                 </span>
               </label>
             </div>
             <div class="receipt-refund-actions">
-              <button type="button" @click="showRefundPrintSelection = false">Batal</button>
+              <button type="button" @click="showRefundPrintSelection = false">{{ translate("Batal") }}</button>
               <button
                 type="button"
                 :disabled="!selectedRefundPrintItems.length"
                 @click="submitRefundPrint"
               >
-                Cetak item terpilih
+                {{ translate("Cetak item terpilih") }}
               </button>
             </div>
           </template>
           <template v-else-if="isRefundPrinting">
             <header class="receipt-header">
               <div>
-                <p class="receipt-eyebrow">CETAK REFUND</p>
-                <h2 :id="`receipt-title-${copy}`">Refund Pesanan #{{ order.displayOrderNumber ?? order.id }}</h2>
+                <p class="receipt-eyebrow">{{ translate("CETAK REFUND") }}</p>
+                <h2 :id="`receipt-title-${copy}`">{{ translate("Refund Pesanan") }} #{{ order.displayOrderNumber ?? order.id }}</h2>
               </div>
             </header>
 
@@ -259,16 +260,16 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
               <strong>KoPinisi Coffee &amp; Eatery</strong>
               <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-              <span class="receipt-refund-print-title">REFUND</span>
-              <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
+              <span class="receipt-refund-print-title">{{ translate("REFUND") }}</span>
+              <span>{{ translate("Nomor Pesanan:") }} #{{ order.displayOrderNumber ?? order.id }}</span>
             </div>
 
             <dl class="receipt-meta">
-              <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(refundReceiptCreatedAt) }}</dd></div>
-              <div><dt>Waktu</dt><dd>{{ formatReceiptTime(refundReceiptCreatedAt) }}</dd></div>
-              <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
-              <div><dt>Jenis pesanan</dt><dd>{{ order.order_type || "—" }}</dd></div>
-              <div v-if="refundReceiptReason"><dt>Alasan</dt><dd>{{ refundReceiptReason }}</dd></div>
+              <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(refundReceiptCreatedAt) }}</dd></div>
+              <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(refundReceiptCreatedAt) }}</dd></div>
+              <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ order.customer_name || "—" }}</dd></div>
+              <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ order.order_type || "—" }}</dd></div>
+              <div v-if="refundReceiptReason"><dt>{{ translate("Alasan") }}</dt><dd>{{ refundReceiptReason }}</dd></div>
             </dl>
 
             <div class="receipt-items">
@@ -282,7 +283,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 
             <div class="receipt-totals">
               <div class="receipt-grand-total">
-                <span>Total Refund</span>
+                <span>{{ translate("Total Refund") }}</span>
                 <strong>{{ formatRupiah(refundReceiptTotal) }}</strong>
               </div>
             </div>
@@ -290,11 +291,11 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
           <template v-else>
             <header class="receipt-header">
               <div>
-                <p class="receipt-eyebrow">DETAIL NOTA</p>
-                <h2 :id="`receipt-title-${copy}`">Pesanan #{{ order.displayOrderNumber ?? order.id }}</h2>
+                <p class="receipt-eyebrow">{{ translate("DETAIL NOTA") }}</p>
+                <h2 :id="`receipt-title-${copy}`">{{ translate("Order") }} #{{ order.displayOrderNumber ?? order.id }}</h2>
               </div>
               <div class="receipt-header-actions">
-                <button type="button" class="receipt-print" @click="printOrder">Cetak ulang</button>
+                <button type="button" class="receipt-print" @click="printOrder">{{ translate("Cetak ulang") }}</button>
                 <button
                   v-if="hasRefunds"
                   type="button"
@@ -302,9 +303,9 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                   :disabled="refunding"
                   @click="beginRefundPrintSelection"
                 >
-                  Cetak Refund
+                  {{ translate("Cetak Refund") }}
                 </button>
-                <button type="button" class="receipt-close" aria-label="Tutup detail nota" @click="emit('close')">×</button>
+                <button type="button" class="receipt-close" :aria-label="translate('Tutup detail nota')" @click="emit('close')">×</button>
               </div>
             </header>
 
@@ -312,17 +313,17 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
               <strong>KoPinisi Coffee &amp; Eatery</strong>
               <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-              <span>NOTA PEMBAYARAN</span>
-              <span>Nomor Pesanan: #{{ order.displayOrderNumber ?? order.id }}</span>
+              <span>{{ translate("NOTA PEMBAYARAN") }}</span>
+              <span>{{ translate("Nomor Pesanan:") }} #{{ order.displayOrderNumber ?? order.id }}</span>
             </div>
 
             <dl class="receipt-meta">
-              <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(order.created_at) }}</dd></div>
-              <div><dt>Waktu</dt><dd>{{ formatReceiptTime(order.created_at) }}</dd></div>
-              <div><dt>Pelanggan</dt><dd>{{ order.customer_name || "—" }}</dd></div>
-              <div><dt>Jenis pesanan</dt><dd>{{ order.order_type || "—" }}</dd></div>
-              <div v-if="orderRefundReason"><dt>Alasan refund</dt><dd>{{ orderRefundReason }}</dd></div>
-              <div><dt>Metode pembayaran</dt><dd>{{ order.payment_method_title || "—" }}</dd></div>
+              <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(order.created_at) }}</dd></div>
+              <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(order.created_at) }}</dd></div>
+              <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ order.customer_name || "—" }}</dd></div>
+              <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ order.order_type || "—" }}</dd></div>
+              <div v-if="orderRefundReason"><dt>{{ translate("Alasan refund") }}</dt><dd>{{ orderRefundReason }}</dd></div>
+              <div><dt>{{ translate("Metode pembayaran") }}</dt><dd>{{ order.payment_method_title || "—" }}</dd></div>
             </dl>
 
             <div class="receipt-items">
@@ -332,10 +333,10 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                     <strong>{{ item.product_name }}</strong>
                     <p>{{ item.quantity }} × {{ formatRupiah(item.price) }}</p>
                     <p v-if="item.promo_free_quantity">
-                      {{ item.promo_free_quantity }} item gratis
+                      {{ item.promo_free_quantity }} {{ translate("item gratis") }}
                     </p>
                     <p v-if="refundedQuantity(item)" class="receipt-refunded">
-                      Sudah refund {{ refundedQuantity(item) }} · sisa {{ Math.max(0, item.quantity - refundedQuantity(item)) }}
+                      {{ translate("Sudah refund") }} {{ refundedQuantity(item) }} · {{ translate("sisa") }} {{ Math.max(0, item.quantity - refundedQuantity(item)) }}
                     </p>
                   </div>
                   <strong>{{ formatRupiah(item.subtotal) }}</strong>
@@ -348,7 +349,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                   class="receipt-refund-controls"
                 >
                   <label>
-                    Jumlah refund
+                    {{ translate("Jumlah refund") }}
                     <input
                       type="number"
                       min="0"
@@ -359,18 +360,18 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                     />
                   </label>
                   <button type="button" @click="setRefundQuantity(item, item.quantity - refundedQuantity(item))">
-                    Pilih sisa
+                    {{ translate("Pilih sisa") }}
                   </button>
                 </div>
               </article>
-              <p v-if="!items.length" class="receipt-empty">Rincian item tidak tersedia.</p>
+              <p v-if="!items.length" class="receipt-empty">{{ translate("Rincian item tidak tersedia.") }}</p>
             </div>
 
             <div class="receipt-totals">
-              <div><span>Subtotal</span><strong>{{ formatRupiah(subtotal) }}</strong></div>
+              <div><span>{{ translate("Subtotal") }}</span><strong>{{ formatRupiah(subtotal) }}</strong></div>
               <div v-if="Number(order.discount_amount) > 0">
                 <span>
-                  Diskon/Promo
+                  {{ translate("Diskon/Promo") }}
                   <small v-if="order.order_promotions?.[0]?.code">
                     {{ order.order_promotions[0].code }}
                   </small>
@@ -384,45 +385,43 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                 </div>
               </template>
               <template v-else>
-                <div v-if="Number(order.tax)"><span>Tax</span><strong>{{ formatRupiah(order.tax) }}</strong></div>
+                <div v-if="Number(order.tax)"><span>{{ translate("Pajak") }}</span><strong>{{ formatRupiah(order.tax) }}</strong></div>
                 <div v-if="Number(order.additional_fee)">
-                  <span>Additional Fee</span><strong>{{ formatRupiah(order.additional_fee) }}</strong>
+                  <span>{{ translate("Biaya tambahan") }}</span><strong>{{ formatRupiah(order.additional_fee) }}</strong>
                 </div>
               </template>
               <div class="receipt-grand-total">
-                <span>Total</span>
+                <span>{{ translate("Total") }}</span>
                 <strong>{{ formatRupiah(order.total) }}</strong>
               </div>
               <div v-if="totalRefunded">
-                <span>Sudah direfund</span>
+                <span>{{ translate("Sudah direfund") }}</span>
                 <strong>{{ formatRupiah(totalRefunded) }}</strong>
               </div>
               <div v-if="totalRefunded">
-                <span>Sisa setelah refund</span>
+                <span>{{ translate("Sisa setelah refund") }}</span>
                 <strong>{{ formatRupiah(Math.max(0, Number(order.total) - totalRefunded)) }}</strong>
               </div>
               <div v-if="isCashOrder">
-                <span>Uang diterima</span>
+                <span>{{ translate("Uang diterima") }}</span>
                 <strong>{{ formatRupiah(order.cash_received) }}</strong>
               </div>
               <div v-if="isCashOrder">
-                <span>Kembalian</span>
+                <span>{{ translate("Kembalian") }}</span>
                 <strong>{{ formatRupiah(order.change_due) }}</strong>
               </div>
             </div>
             <div v-if="canRefund" class="receipt-refund-actions">
               <p class="receipt-refund-note dependency-warning" role="note">
-                Refund membutuhkan pergerakan inventory pada tanggal transaksi. Jangan hapus History inventory
-                sebelum semua refund selesai. Jika History sudah terhapus, hentikan dan minta admin memulihkan
-                pergerakannya terlebih dahulu.
+                {{ translate("Refund membutuhkan pergerakan inventory pada tanggal transaksi. Jangan hapus History inventory sebelum semua refund selesai. Jika History sudah terhapus, hentikan dan minta admin memulihkan pergerakannya terlebih dahulu.") }}
               </p>
               <label class="receipt-refund-reason">
-                Alasan refund
+                {{ translate("Alasan refund") }}
                 <textarea
                   v-model.trim="refundReason"
                   rows="2"
                   maxlength="500"
-                  placeholder="Tulis alasan refund"
+                  :placeholder="translate('Tulis alasan refund')"
                 ></textarea>
               </label>
               <button
@@ -430,9 +429,9 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                 :disabled="refunding || !selectedRefundItems.length || !refundReason.trim()"
                 @click="submitRefund"
               >
-                {{ refunding ? "Mencatat refund..." : "Refund pilihan" }}
+                {{ translate(refunding ? "Mencatat refund..." : "Refund pilihan") }}
               </button>
-              <button type="button" @click="selectAllRefundableItems">Pilih semua sisa</button>
+              <button type="button" @click="selectAllRefundableItems">{{ translate("Pilih semua sisa") }}</button>
             </div>
           </template>
         </section>

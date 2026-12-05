@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
 import {
@@ -98,9 +99,11 @@ let cashierShiftHistorySyncRequest = 0;
 
 const props = defineProps({
   employeeName: { type: String, default: "Kasir" },
-  employeeId: { type: String, default: "" }
+  employeeId: { type: String, default: "" },
+  language: { type: String, default: "id" },
+  languageSaving: { type: Boolean, default: false }
 });
-const emit = defineEmits(["logout"]);
+const emit = defineEmits(["logout", "language-change"]);
 
 const activeView = ref("menu");
 const activeReservation = ref(null);
@@ -445,11 +448,11 @@ const filteredProducts = computed(() => visibleMenuProducts.value.filter(product
   return matchesMenuGroup && matchesSubcategory && matchesSearch;
 }));
 const menuTitle = computed(() => {
-  if (selectedMenuGroup.value === "Semua") return "Menu";
+  if (selectedMenuGroup.value === "Semua") return translate("Menu");
   if (selectedMenuGroup.value === "Best Seller") {
     return selectedSubcategory.value === "Semua"
-      ? "Best Seller"
-      : `Best Seller · ${selectedSubcategory.value}`;
+      ? translate("Best Seller")
+      : `${translate("Best Seller")} · ${translate(selectedSubcategory.value)}`;
   }
   return selectedSubcategory.value === "Semua"
     ? selectedMenuGroup.value
@@ -852,7 +855,7 @@ function chargeAmount(charge) {
 async function loadKasirPromotions() {
   if (!supabase) {
     promotionsLoaded.value = false;
-    promotionsError.value = "Konfigurasi Supabase belum tersedia.";
+    promotionsError.value = "Layanan aplikasi belum tersedia.";
     return false;
   }
   promotionsLoading.value = true;
@@ -970,7 +973,7 @@ function formatChargePercentage(value) {
 
 function applyRemoteCashierShift(remoteShift, previousShift = currentShift.value) {
   if (!remoteShift || typeof remoteShift.id !== "string") {
-    throw new Error("Respons shift Kasir dari Supabase tidak valid.");
+    throw new Error("Data shift Kasir tidak valid.");
   }
   const isClosed = Boolean(remoteShift.ended_at);
   const matchingLocalShift = shiftSessions.value.find(shift => shift.id === remoteShift.id);
@@ -1239,7 +1242,7 @@ function saveDeviceData(key, value, label) {
 
 async function loadBluetoothPrinters() {
   if (!nativeBluetoothPrinting) {
-    errorMessage.value = "Pilih printer Bluetooth dari aplikasi Android KoPinisi Hub.";
+    errorMessage.value = translate("Pilih printer Bluetooth yang tersedia pada perangkat ini.");
     return;
   }
   bluetoothPrintersLoading.value = true;
@@ -1254,7 +1257,7 @@ async function loadBluetoothPrinters() {
     }));
     statusMessage.value = bluetoothPrinters.value.length
       ? `${bluetoothPrinters.value.length} perangkat Bluetooth dipasangkan.`
-      : "Belum ada printer dipasangkan. Pasangkan printer melalui pengaturan Bluetooth Android.";
+      : translate("Belum ada printer dipasangkan. Periksa pengaturan Bluetooth perangkat.");
   } catch (error) {
     console.error("Gagal memuat printer Bluetooth:", error);
     errorMessage.value = `Printer Bluetooth gagal dimuat: ${error.message}`;
@@ -1265,7 +1268,7 @@ async function loadBluetoothPrinters() {
 
 async function searchNearbyBluetoothPrinters() {
   if (!nativeBluetoothPrinting) {
-    errorMessage.value = "Pencarian printer Bluetooth tersedia di aplikasi Android KoPinisi Hub.";
+    errorMessage.value = translate("Pencarian printer Bluetooth tidak tersedia pada perangkat ini.");
     return;
   }
   bluetoothScanning.value = true;
@@ -1311,7 +1314,7 @@ async function pairNearbyBluetoothPrinter(printer) {
       statusMessage.value = `${result.name || printer.name} sudah dipasangkan.`;
       await loadBluetoothPrinters();
     } else {
-      statusMessage.value = `Dialog pairing ${result?.name || printer.name} dibuka. Konfirmasi dialog Android, lalu muat ulang perangkat dipasangkan.`;
+      statusMessage.value = `${translate("Dialog konfirmasi printer")}: ${result?.name || printer.name}. ${translate("Selesaikan konfirmasi pada perangkat, lalu muat ulang daftar printer.")}`;
     }
   } catch (error) {
     console.error("Pairing printer Bluetooth gagal:", error);
@@ -1949,7 +1952,7 @@ async function endShift() {
       p_closing_cash: closingCash
     });
     if (error) throw error;
-    if (!data || !data.ended_at) throw new Error("Supabase tidak mengonfirmasi penutupan shift.");
+    if (!data || !data.ended_at) throw new Error("Penutupan shift belum dapat dikonfirmasi.");
     const closedShift = applyRemoteCashierShift(data, {
       ...shift,
       endedAt: data.ended_at || endedAt,
@@ -1958,7 +1961,7 @@ async function endShift() {
       status: "closed"
     });
     if (!closedShift) {
-      throw new Error(errorMessage.value || "Shift berakhir di server tetapi gagal disimpan di perangkat.");
+      throw new Error(errorMessage.value || "Shift berakhir tetapi gagal disimpan di perangkat.");
     }
     selectedShiftId.value = shift.id;
     closingCashInput.value = "";
@@ -2132,7 +2135,7 @@ async function saveReservationCart() {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const items = cart.value.map(item => ({
       cart_item_id: item.cartItemId,
       product_id: item.id,
@@ -2165,7 +2168,7 @@ async function saveReservationCart() {
     });
     if (error) throw error;
     if (!data?.id || !Array.isArray(data.items)) {
-      throw new Error("Respons penyimpanan Open Bill Supabase tidak valid.");
+      throw new Error("Data Open Bill tidak valid.");
     }
     activeReservation.value = {
       ...activeReservation.value,
@@ -2300,7 +2303,7 @@ async function loadBestSellerStats() {
   bestSellerLoading.value = true;
   bestSellerError.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const range = getBestSellerPeriodRange(bestSellerPeriod.value);
     const { data, error } = await supabase.rpc("get_kasir_best_sellers", {
       p_period_start: range.start,
@@ -2331,7 +2334,7 @@ async function loadProducts() {
   loadingProducts.value = true;
   errorMessage.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const [productsResult, categoriesResult] = await Promise.all([
       supabase
         .from("products")
@@ -2422,7 +2425,7 @@ async function loadProducts() {
 async function loadKasirCharges() {
   if (!supabase) {
     chargesLoaded.value = false;
-    chargesError.value = "Konfigurasi Supabase belum tersedia.";
+    chargesError.value = "Layanan aplikasi belum tersedia.";
     return false;
   }
 
@@ -2446,7 +2449,7 @@ async function loadKasirCharges() {
         percentage < 0 ||
         percentage > 100
       ) {
-        throw new Error("Data Tax atau Additional Fee dari Supabase tidak valid.");
+        throw new Error("Data Tax atau Additional Fee tidak valid.");
       }
       return { ...charge, percentage };
     });
@@ -2464,7 +2467,7 @@ async function loadKasirCharges() {
 
 async function loadPaymentMethods() {
   if (!supabase) {
-    paymentMethodsError.value = "Konfigurasi Supabase belum tersedia.";
+    paymentMethodsError.value = "Layanan aplikasi belum tersedia.";
     paymentMethods.value = [];
     paymentMethodsLoaded.value = false;
     selectedPaymentMethodId.value = null;
@@ -2486,7 +2489,7 @@ async function loadPaymentMethods() {
       const id = Number(method.id);
       const title = String(method.title || "").trim();
       if (!Number.isSafeInteger(id) || id <= 0 || !title) {
-        throw new Error("Data metode pembayaran dari Supabase tidak valid.");
+        throw new Error("Data metode pembayaran tidak valid.");
       }
       return { ...method, id, title };
     });
@@ -3003,7 +3006,7 @@ async function confirmPayment() {
   errorMessage.value = "";
   receiptWarning.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     if (!checkoutRequestId.value) checkoutRequestId.value = crypto.randomUUID();
     const checkoutArguments = {
       p_checkout_id: checkoutRequestId.value,
@@ -3043,7 +3046,7 @@ async function confirmPayment() {
       })
       : await supabase.rpc("checkout_kasir_order", checkoutArguments);
     if (error) throw error;
-    if (!result?.order_id) throw new Error("Respons checkout Supabase tidak valid.");
+    if (!result?.order_id) throw new Error("Data checkout tidak valid.");
 
     const assignedNumber = Number(result.display_order_number);
     let displayOrderNumber = Number.isSafeInteger(assignedNumber) && assignedNumber > 0
@@ -3056,7 +3059,7 @@ async function confirmPayment() {
       }
     } else if (role.value === "Kasir") {
       receiptWarning.value =
-        "Pembayaran tersimpan, tetapi nomor urut shift dari server tidak tersedia. Muat ulang data sebelum transaksi berikutnya.";
+        "Pembayaran tersimpan, tetapi nomor urut shift belum tersedia. Muat ulang data sebelum transaksi berikutnya.";
     }
 
     const preview = paymentPreview.value;
@@ -3133,7 +3136,7 @@ async function loadOrders() {
   loadingOrders.value = true;
   errorMessage.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     let request = supabase
       .from("orders")
       .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
@@ -3191,7 +3194,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
   }
 
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     if (!paymentMethodsLoaded.value && !(await loadPaymentMethods())) {
       throw new Error(paymentMethodsError.value || "Metode pembayaran belum tersedia.");
     }
@@ -3346,7 +3349,7 @@ async function refundSelectedItems(payload) {
       p_items: items.map(item => ({ ...item, reason }))
     });
     if (error) throw error;
-    if (!data || !Array.isArray(data.items)) throw new Error("Respons refund Supabase tidak valid.");
+    if (!data || !Array.isArray(data.items)) throw new Error("Data refund tidak valid.");
     statusMessage.value = data.deposit_credit_restored > 0
       ? `Refund tercatat sebesar ${formatRupiah(data.total_amount)}. DP ${formatRupiah(data.deposit_credit_restored)} kembali ke saldo reservasi.`
       : `Refund tercatat sebesar ${formatRupiah(data.total_amount)}.`;
@@ -3637,19 +3640,19 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <img :src="logoUrl" alt="KoPinisi Hub" />
         <div>
           <p>KOPINISI · POINT OF SALE</p>
-          <h1>Kasir</h1>
+          <h1>{{ translate("Kasir") }}</h1>
         </div>
       </div>
-      <button class="kasir-logout" type="button" @click="emit('logout')">Keluar</button>
+      <button class="kasir-logout" type="button" @click="emit('logout')">{{ translate("Keluar") }}</button>
     </header>
 
     <section class="kasir-startup-card">
       <form v-if="cashierStartupPhase === 'openingCash'" @submit.prevent="startShift">
-        <h2>Kas Awal</h2>
-        <p>Hitung dan masukkan total uang fisik di mesin kasir sebelum memulai shift.</p>
-        <p v-if="errorMessage" class="kasir-notice error">{{ errorMessage }}</p>
+        <h2>{{ translate("Kas Awal") }}</h2>
+        <p>{{ translate("Hitung dan masukkan total uang fisik di mesin kasir sebelum memulai shift.") }}</p>
+        <p v-if="errorMessage" class="kasir-notice error">{{ translate(errorMessage) }}</p>
         <label>
-          Total Kas Awal
+        {{ translate("Total Kas Awal") }}
           <div class="kasir-currency-field">
             <span>Rp</span>
             <input
@@ -3665,21 +3668,21 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </div>
         </label>
         <button class="kasir-checkout" type="submit" :disabled="cashierStartupSyncing">
-          Mulai shift dan sinkronkan
+          {{ translate("Mulai shift dan sinkronkan") }}
         </button>
       </form>
 
       <div v-else-if="cashierStartupPhase === 'syncing'" class="kasir-startup-progress">
         <div class="kasir-startup-spinner" aria-hidden="true"></div>
-        <h2>Menyiapkan Kasir</h2>
-        <p>{{ cashierStartupStep }}</p>
+        <h2>{{ translate("Menyiapkan Kasir") }}</h2>
+        <p>{{ translate(cashierStartupStep) }}</p>
         <div
           class="kasir-progress-track"
           role="progressbar"
           :aria-valuenow="cashierStartupProgress"
           aria-valuemin="0"
           aria-valuemax="100"
-          aria-label="Sinkronisasi data Kasir"
+          :aria-label="translate('Sinkronisasi data Kasir')"
         >
           <span :style="{ width: `${cashierStartupProgress}%` }"></span>
         </div>
@@ -3687,17 +3690,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       </div>
 
       <div v-else-if="cashierStartupPhase === 'error'" class="kasir-startup-error">
-        <h2>Kasir belum siap</h2>
-        <p>{{ cashierStartupError }}</p>
+        <h2>{{ translate("Kasir belum siap") }}</h2>
+        <p>{{ translate(cashierStartupError) }}</p>
         <button class="kasir-checkout" type="button" @click="retryCashierStartup">
-          {{ cashierStartupErrorType === "device" ? "Coba lagi" : "Coba sinkron lagi" }}
+          {{ translate(cashierStartupErrorType === "device" ? "Coba lagi" : "Coba sinkron lagi") }}
         </button>
       </div>
 
       <div v-else class="kasir-startup-progress">
         <div class="kasir-startup-spinner" aria-hidden="true"></div>
-        <h2>Menyiapkan shift</h2>
-        <p>Memeriksa data shift di perangkat...</p>
+        <h2>{{ translate("Menyiapkan shift") }}</h2>
+        <p>{{ translate("Memeriksa data shift di perangkat...") }}</p>
       </div>
     </section>
   </main>
@@ -3717,10 +3720,21 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <div class="kasir-brand-title">
             <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
           </div>
-          <h1>Kasir</h1>
+          <h1>{{ translate("Kasir") }}</h1>
         </div>
       </div>
       <div class="kasir-heading-actions">
+        <label class="kasir-language-control">
+          <select
+            :value="language"
+            :aria-label="translate('Pemilih bahasa')"
+            :disabled="languageSaving"
+            @change="emit('language-change', $event.target.value)"
+          >
+            <option value="id">ID</option>
+            <option value="en">EN</option>
+          </select>
+        </label>
         <button
           v-if="activeView === 'payment'"
           class="kasir-payment-header-back"
@@ -3728,12 +3742,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :disabled="checkingOut || Boolean(completedOrder)"
           @click="returnToCart"
         >
-          ← Kembali ke keranjang
+          ← {{ translate("Kembali ke keranjang") }}
         </button>
         <button
           class="kasir-menu-toggle"
           type="button"
-          aria-label="Buka menu kasir"
+          :aria-label="translate('Buka menu kasir')"
           :aria-expanded="menuDrawerOpen"
           :disabled="activeView === 'payment'"
           @click="menuDrawerOpen = !menuDrawerOpen"
@@ -3752,20 +3766,20 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           class="kasir-drawer-backdrop"
           @click.self="menuDrawerOpen = false"
         >
-          <nav class="kasir-drawer" aria-label="Navigasi Kasir">
-            <p class="kasir-drawer-title">Menu Kasir</p>
-            <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">☕ Menu</button>
-            <button type="button" :class="{ active: activeView === 'reservations' }" @click="activeView = 'reservations'">▣ Reservasi</button>
-            <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">▤ Transaksi</button>
-            <button type="button" :class="{ active: activeView === 'shift' }" @click="activeView = 'shift'">◷ Shift karyawan</button>
-            <button type="button" :class="{ active: activeView === 'settings' }" @click="activeView = 'settings'">⚙ Pengaturan</button>
+          <nav class="kasir-drawer" :aria-label="translate('Navigasi Kasir')">
+            <p class="kasir-drawer-title">{{ translate("Menu Kasir") }}</p>
+            <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">☕ {{ translate("Menu") }}</button>
+            <button type="button" :class="{ active: activeView === 'reservations' }" @click="activeView = 'reservations'">▣ {{ translate("Reservasi") }}</button>
+            <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">▤ {{ translate("Transaksi") }}</button>
+            <button type="button" :class="{ active: activeView === 'shift' }" @click="activeView = 'shift'">◷ {{ translate("Shift karyawan") }}</button>
+            <button type="button" :class="{ active: activeView === 'settings' }" @click="activeView = 'settings'">⚙ {{ translate("Pengaturan") }}</button>
             <button
               class="kasir-drawer-end-shift"
               type="button"
               :disabled="!currentShift"
               @click="activeView = 'endShift'"
             >
-              Akhiri Shift
+              {{ translate("Akhiri Shift") }}
             </button>
           </nav>
         </div>
@@ -3807,10 +3821,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     <div v-else-if="activeView === 'menu'" class="kasir-layout">
       <main class="kasir-menu">
         <div class="kasir-search">
-          <label class="sr-only" for="kasir-search">Cari menu</label>
-          <input id="kasir-search" v-model="searchQuery" type="search" placeholder="Cari menu..." />
+          <label class="sr-only" for="kasir-search">{{ translate("Cari menu") }}</label>
+          <input id="kasir-search" v-model="searchQuery" type="search" :placeholder="translate('Cari menu...')" />
         </div>
-        <div class="kasir-categories" aria-label="Kelompok menu">
+        <div class="kasir-categories" :aria-label="translate('Kelompok menu')">
           <button
             v-for="group in menuGroups"
             :key="group"
@@ -3818,20 +3832,20 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :class="{ active: selectedMenuGroup === group }"
             @click="selectMenuGroup(group)"
           >
-            {{ group }}
+            {{ translate(group) }}
           </button>
         </div>
         <div
           v-if="selectedMenuGroup !== 'Semua'"
           class="kasir-categories kasir-subcategories"
-          :aria-label="`Subkategori ${selectedMenuGroup}`"
+          :aria-label="`${translate('Subkategori')} ${selectedMenuGroup}`"
         >
           <button
             type="button"
             :class="{ active: selectedSubcategory === 'Semua' }"
             @click="selectedSubcategory = 'Semua'"
           >
-            Semua {{ selectedMenuGroup }}
+            {{ translate("Semua") }} {{ translate(selectedMenuGroup) }}
           </button>
           <button
             v-for="subcategory in subcategories"
@@ -3846,43 +3860,43 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <div
           v-if="selectedMenuGroup === 'Best Seller'"
           class="kasir-categories kasir-best-seller-period"
-          aria-label="Periode Best Seller"
+          :aria-label="translate('Periode Best Seller')"
         >
           <button
             type="button"
             :class="{ active: bestSellerPeriod === 'month' }"
             @click="bestSellerPeriod = 'month'"
           >
-            Bulan ini
+            {{ translate("Bulan ini") }}
           </button>
           <button
             type="button"
             :class="{ active: bestSellerPeriod === 'all' }"
             @click="bestSellerPeriod = 'all'"
           >
-            Sepanjang waktu
+            {{ translate("Sepanjang waktu") }}
           </button>
         </div>
         <div class="kasir-menu-title">
           <h2>{{ menuTitle }}</h2>
           <button class="kasir-refresh" type="button" :disabled="loadingProducts || bestSellerLoading" @click="refreshMenu">
-            {{ loadingProducts || bestSellerLoading ? "Memuat..." : "Muat ulang" }}
+            {{ loadingProducts || bestSellerLoading ? translate("Memuat...") : translate("Muat ulang") }}
           </button>
         </div>
-        <p v-if="loadingProducts && !products.length" class="kasir-empty">Memuat menu...</p>
+        <p v-if="loadingProducts && !products.length" class="kasir-empty">{{ translate("Memuat menu...") }}</p>
         <p v-else-if="selectedMenuGroup === 'Best Seller' && bestSellerLoading" class="kasir-empty">
-          Memuat peringkat Best Seller...
+          {{ translate("Memuat peringkat Best Seller...") }}
         </p>
         <p v-else-if="selectedMenuGroup === 'Best Seller' && bestSellerError" class="kasir-empty">
-          {{ bestSellerError }}
+          {{ translate(bestSellerError) }}
         </p>
         <p v-else-if="!products.length" class="kasir-empty">
-          Menu belum tersinkron ke Supabase. Minta Admin membuka halaman Resep, lalu muat ulang.
+          {{ translate("Menu belum tersedia. Minta Admin membuka halaman Resep, lalu muat ulang.") }}
         </p>
         <p v-else-if="selectedMenuGroup === 'Best Seller' && !bestSellerProducts.length" class="kasir-empty">
-          Belum ada data penjualan untuk periode ini.
+          {{ translate("Belum ada data penjualan untuk periode ini.") }}
         </p>
-        <p v-else-if="!filteredProducts.length" class="kasir-empty">Menu tidak ditemukan.</p>
+        <p v-else-if="!filteredProducts.length" class="kasir-empty">{{ translate("Menu tidak ditemukan.") }}</p>
         <div v-else class="kasir-products">
           <button
             v-for="product in filteredProducts"
@@ -3890,7 +3904,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             class="kasir-product"
             type="button"
             :disabled="Number(product.price) <= 0 || product.is_sold_out || (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0)"
-            :aria-label="`Tambah ${product.name} ke keranjang`"
+            :aria-label="`${translate('Tambah')} ${product.name} ${translate('ke keranjang')}`"
             @click="addToCart(product)"
           >
             <img
@@ -3901,24 +3915,26 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               loading="lazy"
               decoding="async"
             />
-            <div v-else class="kasir-product-image kasir-product-placeholder">☕</div>
+            <div v-else class="kasir-product-image kasir-product-placeholder">
+              {{ product.menu_group === "Makanan" ? "🍽️" : "☕" }}
+            </div>
             <div class="kasir-product-info">
               <h3>{{ product.name }}</h3>
               <p>{{ product.description || product.category_name || "-" }}</p>
-              <strong>{{ Number(product.price) > 0 ? formatRupiah(product.price) : "Harga belum diatur" }}</strong>
+              <strong>{{ Number(product.price) > 0 ? formatRupiah(product.price) : translate("Harga belum diatur") }}</strong>
               <small v-if="selectedMenuGroup === 'Best Seller'">
-                Terjual bersih: {{ product.bestSellerQuantity }}
+                {{ translate("Terjual bersih:") }} {{ product.bestSellerQuantity }}
               </small>
-              <small v-if="product.is_sold_out">Sold Out</small>
-              <small v-else-if="product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0">Stok habis</small>
-              <small v-else-if="Number(product.price) <= 0">Harga belum diatur</small>
-              <small v-else-if="product.menu_stock_limit > 0">Stok: {{ product.menu_stock_remaining }} · klik untuk tambah</small>
+              <small v-if="product.is_sold_out">{{ translate("Sold Out") }}</small>
+              <small v-else-if="product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0">{{ translate("Stok habis") }}</small>
+              <small v-else-if="Number(product.price) <= 0">{{ translate("Harga belum diatur") }}</small>
+              <small v-else-if="product.menu_stock_limit > 0">{{ translate("Stok:") }} {{ product.menu_stock_remaining }} · {{ translate("klik untuk tambah") }}</small>
             </div>
           </button>
         </div>
       </main>
 
-      <aside class="kasir-cart" aria-label="Keranjang">
+      <aside class="kasir-cart" :aria-label="translate('Keranjang')">
         <div class="kasir-cart-actions">
           <button
             v-if="activeReservation"
@@ -3937,7 +3953,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             v-else
             class="kasir-customer-trigger"
             type="button"
-            :aria-label="customerName ? `Ubah pelanggan ${customerName}` : 'Tambah pelanggan'"
+            :aria-label="customerName ? `${translate('Ubah pelanggan')} ${customerName}` : translate('Tambah pelanggan')"
             @click="openCustomerDialog"
           >
             {{ customerName ? `${customerName} · ${orderType}` : "+ Pelanggan" }}
@@ -3949,7 +3965,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :disabled="Boolean(cart.length || activeDraftOrderId)"
             @click="clearReservation"
           >
-            Lepas
+            {{ translate("Lepas") }}
           </button>
           <button
             v-else
@@ -3969,60 +3985,60 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               : 'Buka Diskon/Promo'"
             @click="showPromotionDialog = true"
           >
-            Diskon/Promo
+            {{ translate("Diskon/Promo") }}
           </button>
         </div>
         <div v-if="activeReservation" class="kasir-reservation-context">
-          <strong>{{ activeReservation.room_name }} · {{ activeReservation.party_size }} orang</strong>
+          <strong>{{ activeReservation.room_name }} · {{ activeReservation.party_size }} {{ translate("orang") }}</strong>
           <span>
-            Minimal {{ formatRupiah(activeReservationProgress.minimumOrder) }} ·
-            {{ formatRupiah(activeReservationProgress.orderValue) }} terpakai ·
-            kurang {{ formatRupiah(activeReservationProgress.remaining) }}
+            {{ translate("Minimal") }} {{ formatRupiah(activeReservationProgress.minimumOrder) }} ·
+            {{ formatRupiah(activeReservationProgress.orderValue) }} {{ translate("terpakai") }} ·
+            {{ translate("kurang") }} {{ formatRupiah(activeReservationProgress.remaining) }}
           </span>
           <span v-if="Number(activeReservation.deposit_balance) > 0">
-            Saldo DP {{ formatRupiah(activeReservation.deposit_balance) }} akan dipakai untuk mengurangi tagihan checkout.
+            {{ translate("Saldo DP") }} {{ formatRupiah(activeReservation.deposit_balance) }} {{ translate("akan dipakai untuk mengurangi tagihan checkout.") }}
           </span>
           <div
             v-if="activeReservation.bill_mode === 'open_bill' && activeReservation.pending_orders?.length"
             class="kasir-open-bill"
           >
             <strong>
-              {{ activeReservation.pending_orders.length }} keranjang tersimpan ·
+              {{ activeReservation.pending_orders.length }} {{ translate("keranjang tersimpan") }} ·
               {{ formatRupiah(activeReservationPendingTotal) }}
             </strong>
-            <span>Keranjang aktif akan digabung dan dibayar sekali saat checkout.</span>
+            <span>{{ translate("Keranjang aktif akan digabung dan dibayar sekali saat checkout.") }}</span>
             <button
               type="button"
               :disabled="checkingOut || hasLoadedOpenBill"
               @click="checkoutSavedReservationBill"
             >
-              {{ hasLoadedOpenBill ? "Bill sudah dimuat" : "Bayar bill tersimpan" }}
+              {{ translate(hasLoadedOpenBill ? "Bill sudah dimuat" : "Bayar bill tersimpan") }}
             </button>
           </div>
         </div>
         <div class="kasir-cart-items">
-          <p v-if="!cart.length" class="kasir-empty">Belum ada menu dipilih.</p>
+          <p v-if="!cart.length" class="kasir-empty">{{ translate("Belum ada menu dipilih.") }}</p>
           <article v-for="item in cart" :key="item.cartItemId" class="kasir-cart-item">
             <button
               class="kasir-cart-item-customize"
               type="button"
               :disabled="Boolean(item.pendingOrderId)"
-              :aria-label="`Catatan untuk ${item.name}`"
+              :aria-label="`${translate('Catatan untuk')} ${item.name}`"
               @click="openCartItemCustomization(item)"
             >
               <strong>{{ item.name }}</strong>
               <small>{{ formatRupiah(item.price) }}</small>
-              <span>{{ cartItemNotes(item) || "Tambah catatan atau pilihan" }}</span>
-              <span v-if="item.pendingOrderId" class="kasir-pending-item-label">Tersimpan di Open Bill</span>
+              <span>{{ cartItemNotes(item) || translate("Tambah catatan atau pilihan") }}</span>
+              <span v-if="item.pendingOrderId" class="kasir-pending-item-label">{{ translate("Tersimpan di Open Bill") }}</span>
               <span v-if="item.promoFreeQuantity" class="kasir-promo-gift-label">
-                {{ item.promoFreeQuantity }} gratis
+                {{ item.promoFreeQuantity }} {{ translate("gratis") }}
               </span>
             </button>
             <div class="kasir-quantity">
-              <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`Kurangi ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
+              <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`${translate('Kurangi')} ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
               <span>{{ item.quantity }}</span>
-              <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`Tambah ${item.name}`" @click="changeQuantity(item.cartItemId, 1)">+</button>
-              <button class="remove" type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`Hapus ${item.name}`" @click="removeFromCart(item.cartItemId)">×</button>
+              <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`${translate('Tambah')} ${item.name}`" @click="changeQuantity(item.cartItemId, 1)">+</button>
+              <button class="remove" type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`${translate('Hapus')} ${item.name}`" @click="removeFromCart(item.cartItemId)">×</button>
             </div>
           </article>
         </div>
@@ -4036,7 +4052,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :disabled="!cart.length || checkingOut"
             @click="saveOrCancelCurrentOrder"
           >
-            {{ activeDraftOrderId ? "Batalkan order" : "Simpan order" }}
+            {{ translate(activeDraftOrderId ? "Batalkan order" : "Simpan order") }}
           </button>
           <button
             v-if="activeReservation?.bill_mode === 'open_bill'"
@@ -4044,10 +4060,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :disabled="!cart.length || checkingOut || hasLoadedOpenBill"
             @click="saveReservationCart"
           >
-            Simpan Reservasi
+            {{ translate("Simpan Reservasi") }}
           </button>
           <button type="button" :disabled="!cart.length || checkingOut || printerActionPending === 'crew'" @click="printCrewOrder">
-            {{ printerActionPending === "crew" ? "Mencetak order..." : "Cetak order" }}
+            {{ translate(printerActionPending === "crew" ? "Mencetak order..." : "Cetak order") }}
           </button>
         </div>
         <div class="kasir-summary">
@@ -4069,10 +4085,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </div>
           <div v-if="chargesError" class="kasir-charge-error">
             <button class="kasir-charge-retry" type="button" :disabled="chargesLoading" @click="loadKasirCharges">
-              Coba lagi
+              {{ translate("Coba lagi") }}
             </button>
           </div>
-          <p v-else-if="chargesLoading" class="kasir-charge-loading">Memuat tarif...</p>
+          <p v-else-if="chargesLoading" class="kasir-charge-loading">{{ translate("Memuat tarif...") }}</p>
           <div class="kasir-summary-row total">
             <strong>Total</strong>
             <strong>{{ formatRupiah(grandTotal) }}</strong>
@@ -4092,8 +4108,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     <section v-else-if="activeView === 'history' || activeView === 'shift'" class="kasir-orders">
       <div class="kasir-subheading">
         <div>
-          <h2>{{ activeView === "history" ? "Transaksi" : "Shift karyawan" }}</h2>
-          <p>{{ activeView === "history" ? "Pilih tanggal untuk melihat transaksi." : "Ringkasan transaksi dan kas per shift di perangkat ini." }}</p>
+          <h2>{{ translate(activeView === "history" ? "Transaksi" : "Shift karyawan") }}</h2>
+          <p>{{ translate(activeView === "history" ? "Pilih tanggal untuk melihat transaksi." : "Ringkasan transaksi dan kas per shift di perangkat ini.") }}</p>
         </div>
         <button
           class="kasir-refresh"
@@ -4101,41 +4117,41 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :disabled="loadingOrders || (activeView === 'shift' && endShiftReportLoading)"
           @click="refreshOrders"
         >
-          {{ loadingOrders || endShiftReportLoading ? "Memuat..." : "Muat ulang" }}
+          {{ loadingOrders || endShiftReportLoading ? translate("Memuat...") : translate("Muat ulang") }}
         </button>
       </div>
       <label v-if="activeView === 'history'" class="kasir-date-filter">
-        Tanggal transaksi
+        {{ translate("Tanggal transaksi") }}
         <input v-model="historyDate" type="date" />
       </label>
       <div v-if="activeView === 'shift'" class="kasir-shift-management">
         <form v-if="!currentShift" class="kasir-shift-start" @submit.prevent="startShift">
-          <label>Kas awal
+          <label>{{ translate("Kas awal") }}
             <div class="kasir-currency-field">
               <span>Rp</span>
               <input :value="openingCashInput" type="text" inputmode="numeric" autocomplete="off" placeholder="0" @input="updateCashInput($event, 'opening')" />
             </div>
           </label>
-          <button class="kasir-checkout" type="submit">Mulai shift</button>
+          <button class="kasir-checkout" type="submit">{{ translate("Mulai shift") }}</button>
         </form>
         <div v-else class="kasir-shift-started">
-          <strong>Shift {{ currentShift.employeeName || "Kasir" }} sedang berjalan · dimulai {{ formatTimestamp(currentShift.startedAt) }}</strong>
-          <p>Gunakan tombol Akhiri Shift di menu navigasi untuk mencatat kas akhir dan melihat rekap.</p>
+          <strong>{{ translate("Shift") }} {{ currentShift.employeeName || translate("Kasir") }} {{ translate("sedang berjalan · dimulai") }} {{ formatTimestamp(currentShift.startedAt) }}</strong>
+          <p>{{ translate("Gunakan tombol Akhiri Shift di menu navigasi untuk mencatat kas akhir dan melihat rekap.") }}</p>
         </div>
         <section class="kasir-shift-history">
           <div class="kasir-shift-history-heading">
-            <h3>Riwayat shift</h3>
+            <h3>{{ translate("Riwayat shift") }}</h3>
             <label>
-              Periode
+              {{ translate("Periode") }}
               <select v-model="shiftHistoryFilter">
-                <option value="today">Hari ini</option>
-                <option value="yesterday">Kemarin</option>
-                <option value="last7days">7 hari terakhir</option>
-                <option value="date">Pilih tanggal</option>
+                <option value="today">{{ translate("Hari ini") }}</option>
+                <option value="yesterday">{{ translate("Kemarin") }}</option>
+                <option value="last7days">{{ translate("7 hari terakhir") }}</option>
+                <option value="date">{{ translate("Pilih tanggal") }}</option>
               </select>
             </label>
             <label v-if="shiftHistoryFilter === 'date'">
-              Tanggal riwayat
+              {{ translate("Tanggal riwayat") }}
               <input v-model="shiftHistoryDate" type="date" />
             </label>
           </div>
@@ -4151,18 +4167,18 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   <input :checked="selectedShiftId === shift.id" type="radio" />
                   <span>
                     <strong>{{ shift.employeeName || "Kasir" }} · {{ formatTimestamp(shift.startedAt) }}</strong>
-                    <small>Selesai {{ formatTimestamp(shift.endedAt) }} · Kas awal {{ formatRupiah(shift.openingCash) }}</small>
+                    <small>{{ translate("Shift berakhir") }} {{ formatTimestamp(shift.endedAt) }} · {{ translate("Kas awal") }} {{ formatRupiah(shift.openingCash) }}</small>
                   </span>
                 </label>
                 <button
                   v-if="shift.status === 'closed'"
                   class="kasir-shift-reprint"
                   type="button"
-                  :aria-label="`Cetak ulang rekap End Shift ${shift.employeeName || 'Kasir'} ${formatTimestamp(shift.endedAt)}`"
+                  :aria-label="`${translate('Cetak ulang rekap End Shift')} ${shift.employeeName || translate('Kasir')} ${formatTimestamp(shift.endedAt)}`"
                   :disabled="Boolean(printerActionPending)"
                   @click.stop="printShiftReceipt(shift)"
                 >
-                  {{ printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap End Shift" }}
+                  {{ translate(printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap End Shift") }}
                 </button>
               </div>
               <div
@@ -4170,66 +4186,66 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 class="kasir-shift-option-details"
               >
                 <div class="kasir-shift-cash">
-                  <span>Status: <strong>{{ selectedShift.status === "open" ? "Berjalan" : "Selesai" }}</strong></span>
-                  <span>Karyawan: <strong>{{ selectedShift.employeeName || "Kasir" }}</strong></span>
-                  <span>Kas awal: <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
-                  <span v-if="selectedShift.closingCash !== null">Kas akhir: <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
-                  <span>Waktu: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : "Sekarang" }}</strong></span>
+                  <span>{{ translate("Status:") }} <strong>{{ translate(selectedShift.status === "open" ? "Berjalan" : "Selesai") }}</strong></span>
+                  <span>{{ translate("Karyawan:") }} <strong>{{ selectedShift.employeeName || translate("Kasir") }}</strong></span>
+                  <span>{{ translate("Kas awal:") }} <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
+                  <span v-if="selectedShift.closingCash !== null">{{ translate("Kas akhir:") }} <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
+                  <span>{{ translate("Waktu") }}: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : translate("Sekarang") }}</strong></span>
                 </div>
-                <div v-if="!loadingOrders" class="kasir-shift-stats" aria-label="Jumlah penjualan pada shift">
+                <div v-if="!loadingOrders" class="kasir-shift-stats" :aria-label="translate('Jumlah penjualan pada shift')">
                   <div>
-                    <span>Jumlah pesanan</span>
+                    <span>{{ translate("Jumlah pesanan") }}</span>
                     <strong>{{ selectedShiftSales.orderCount }}</strong>
                   </div>
                   <div>
-                    <span>Total semua item terjual</span>
+                    <span>{{ translate("Total semua item terjual") }}</span>
                     <strong>{{ selectedShiftSales.itemCount }}</strong>
                   </div>
                   <div>
-                    <span>Nominal penjualan kotor</span>
-                    <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
+                    <span>{{ translate("Nominal penjualan kotor") }}</span>
+                    <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? translate("Memuat...") : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
                   </div>
                   <div>
-                    <span>Nominal penjualan bersih</span>
-                    <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
+                    <span>{{ translate("Nominal penjualan bersih") }}</span>
+                    <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? translate("Memuat...") : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
                   </div>
                 </div>
                 <p v-if="!loadingOrders" class="kasir-shift-stats-note">
-                  Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.
+                  {{ translate("Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.") }}
                 </p>
                 <div v-if="selectedShift.endShiftReport" class="kasir-saved-shift-report">
                   <section>
-                    <h3>Rekap pembayaran</h3>
+                    <h3>{{ translate("Rekap pembayaran") }}</h3>
                     <div v-for="payment in selectedShift.endShiftReport.paymentTotals" :key="payment.title" class="kasir-summary-row">
-                      <span>{{ payment.title }} <small v-if="payment.refundAmount">Refund {{ formatRupiah(payment.refundAmount) }}</small></span>
+                      <span>{{ payment.title }} <small v-if="payment.refundAmount">{{ translate("refund") }} {{ formatRupiah(payment.refundAmount) }}</small></span>
                       <strong>{{ formatRupiah(payment.amount) }}</strong>
                     </div>
                     <div v-if="selectedShift.endShiftReport.refundTotal" class="kasir-summary-row">
-                      <span>Total refund tercatat</span><strong>{{ formatRupiah(selectedShift.endShiftReport.refundTotal) }}</strong>
+                      <span>{{ translate("Total refund tercatat") }}</span><strong>{{ formatRupiah(selectedShift.endShiftReport.refundTotal) }}</strong>
                     </div>
                     <div class="kasir-summary-row total">
-                      <strong>Kas akhir seharusnya</strong>
+                      <strong>{{ translate("Kas akhir seharusnya") }}</strong>
                       <strong>{{ formatRupiah(selectedShift.endShiftReport.expectedClosingCash) }}</strong>
                     </div>
-                    <p>Selisih kas: {{ selectedShift.endShiftReport.cashVariance > 0 ? "+" : "" }}{{ formatRupiah(selectedShift.endShiftReport.cashVariance) }}</p>
+                    <p>{{ translate("Selisih kas:") }} {{ selectedShift.endShiftReport.cashVariance > 0 ? "+" : "" }}{{ formatRupiah(selectedShift.endShiftReport.cashVariance) }}</p>
                   </section>
                   <section>
-                    <h3>Data penjualan per item</h3>
+                    <h3>{{ translate("Data penjualan per item") }}</h3>
                     <ul>
                       <li v-for="item in selectedShift.endShiftReport.itemSales" :key="item.name">
                         {{ item.name }}: {{ item.quantity }}
-                        <small v-if="item.refundedQuantity">· refund {{ item.refundedQuantity }}, bersih {{ item.netQuantity }}</small>
+                        <small v-if="item.refundedQuantity">· {{ translate("refund") }} {{ item.refundedQuantity }}, {{ translate("bersih") }} {{ item.netQuantity }}</small>
                       </li>
-                      <li v-if="!selectedShift.endShiftReport.itemSales.length">Tidak ada item terjual.</li>
+                      <li v-if="!selectedShift.endShiftReport.itemSales.length">{{ translate("Tidak ada item terjual.") }}</li>
                     </ul>
                   </section>
                 </div>
                 <section class="kasir-shift-orders">
-                  <h3>Riwayat transaksi shift</h3>
-                  <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
+                  <h3>{{ translate("Riwayat transaksi shift") }}</h3>
+                  <p v-if="loadingOrders" class="kasir-empty">{{ translate("Memuat transaksi...") }}</p>
                   <div v-else class="kasir-table-wrap">
                     <table class="kasir-table">
-                      <thead><tr><th>No. Pesanan</th><th>Pelanggan</th><th>Jenis</th><th>Total</th><th>Refund</th><th>Waktu</th><th>Aksi</th></tr></thead>
+                      <thead><tr><th>{{ translate("No. Pesanan") }}</th><th>{{ translate("Pelanggan") }}</th><th>{{ translate("Jenis") }}</th><th>{{ translate("Total") }}</th><th>{{ translate("Refund") }}</th><th>{{ translate("Waktu") }}</th><th>{{ translate("Aksi") }}</th></tr></thead>
                       <tbody>
                         <tr v-for="order in filteredOrders" :key="order.id">
                           <td>#{{ getOrderDisplayNumber(order) }}</td>
@@ -4244,12 +4260,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                               type="button"
                               @click="openOrderDetails(order)"
                             >
-                              Detail Nota
+                              {{ translate("Detail Nota") }}
                             </button>
                           </td>
                         </tr>
                         <tr v-if="!filteredOrders.length && !loadingOrders">
-                          <td colspan="7" class="kasir-empty">Belum ada transaksi pada pilihan ini.</td>
+                          <td colspan="7" class="kasir-empty">{{ translate("Belum ada transaksi pada pilihan ini.") }}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -4257,72 +4273,72 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 </section>
               </div>
             </div>
-            <p v-if="!visibleShiftHistory.length" class="kasir-empty">Tidak ada shift selesai pada periode ini.</p>
+            <p v-if="!visibleShiftHistory.length" class="kasir-empty">{{ translate("Tidak ada shift selesai pada periode ini.") }}</p>
           </div>
         </section>
         <template v-if="selectedShift?.status === 'open'">
         <div class="kasir-shift-cash">
-          <span>Status: <strong>{{ selectedShift.status === "open" ? "Berjalan" : "Selesai" }}</strong></span>
-          <span>Karyawan: <strong>{{ selectedShift.employeeName || "Kasir" }}</strong></span>
-          <span>Kas awal: <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
-          <span v-if="selectedShift.closingCash !== null">Kas akhir: <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
-          <span>Waktu: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : "Sekarang" }}</strong></span>
+          <span>{{ translate("Status:") }} <strong>{{ translate(selectedShift.status === "open" ? "Berjalan" : "Selesai") }}</strong></span>
+          <span>{{ translate("Karyawan:") }} <strong>{{ selectedShift.employeeName || translate("Kasir") }}</strong></span>
+          <span>{{ translate("Kas awal:") }} <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
+          <span v-if="selectedShift.closingCash !== null">{{ translate("Kas akhir:") }} <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
+          <span>{{ translate("Waktu") }}: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : translate("Sekarang") }}</strong></span>
         </div>
-        <div v-if="!loadingOrders" class="kasir-shift-stats" aria-label="Jumlah penjualan pada shift">
+        <div v-if="!loadingOrders" class="kasir-shift-stats" :aria-label="translate('Jumlah penjualan pada shift')">
           <div>
-            <span>Jumlah pesanan</span>
+            <span>{{ translate("Jumlah pesanan") }}</span>
             <strong>{{ selectedShiftSales.orderCount }}</strong>
           </div>
           <div>
-            <span>Total semua item terjual</span>
+            <span>{{ translate("Total semua item terjual") }}</span>
             <strong>{{ selectedShiftSales.itemCount }}</strong>
           </div>
           <div>
-            <span>Nominal penjualan kotor</span>
-            <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
+            <span>{{ translate("Nominal penjualan kotor") }}</span>
+            <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? translate("Memuat...") : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
           </div>
           <div>
-            <span>Nominal penjualan bersih</span>
-            <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? "Memuat..." : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
+            <span>{{ translate("Nominal penjualan bersih") }}</span>
+            <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? translate("Memuat...") : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
           </div>
         </div>
         <p v-if="!loadingOrders" class="kasir-shift-stats-note">
-          Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.
+          {{ translate("Penjualan kotor sudah termasuk pajak; penjualan bersih sebelum pajak. Keduanya dihitung setelah refund.") }}
         </p>
         <div v-if="selectedShift.endShiftReport" class="kasir-saved-shift-report">
           <section>
-            <h3>Rekap pembayaran</h3>
+            <h3>{{ translate("Rekap pembayaran") }}</h3>
             <div v-for="payment in selectedShift.endShiftReport.paymentTotals" :key="payment.title" class="kasir-summary-row">
-              <span>{{ payment.title }} <small v-if="payment.refundAmount">Refund {{ formatRupiah(payment.refundAmount) }}</small></span>
+              <span>{{ payment.title }} <small v-if="payment.refundAmount">{{ translate("refund") }} {{ formatRupiah(payment.refundAmount) }}</small></span>
               <strong>{{ formatRupiah(payment.amount) }}</strong>
             </div>
             <div v-if="selectedShift.endShiftReport.refundTotal" class="kasir-summary-row">
-              <span>Total refund tercatat</span><strong>{{ formatRupiah(selectedShift.endShiftReport.refundTotal) }}</strong>
+              <span>{{ translate("Total refund tercatat") }}</span><strong>{{ formatRupiah(selectedShift.endShiftReport.refundTotal) }}</strong>
             </div>
             <div class="kasir-summary-row total">
-              <strong>Kas akhir seharusnya</strong>
+              <strong>{{ translate("Kas akhir seharusnya") }}</strong>
               <strong>{{ formatRupiah(selectedShift.endShiftReport.expectedClosingCash) }}</strong>
             </div>
-            <p>Selisih kas: {{ selectedShift.endShiftReport.cashVariance > 0 ? "+" : "" }}{{ formatRupiah(selectedShift.endShiftReport.cashVariance) }}</p>
+            <p>{{ translate("Selisih kas:") }} {{ selectedShift.endShiftReport.cashVariance > 0 ? "+" : "" }}{{ formatRupiah(selectedShift.endShiftReport.cashVariance) }}</p>
           </section>
           <section>
-            <h3>Data penjualan per item</h3>
+            <h3>{{ translate("Data penjualan per item") }}</h3>
             <ul>
               <li v-for="item in selectedShift.endShiftReport.itemSales" :key="item.name">
                 {{ item.name }}: {{ item.quantity }}
-                <small v-if="item.refundedQuantity">· refund {{ item.refundedQuantity }}, bersih {{ item.netQuantity }}</small>
+                <small v-if="item.refundedQuantity">· {{ translate("refund") }} {{ item.refundedQuantity }}, {{ translate("bersih") }} {{ item.netQuantity }}</small>
               </li>
-              <li v-if="!selectedShift.endShiftReport.itemSales.length">Tidak ada item terjual.</li>
+              <li v-if="!selectedShift.endShiftReport.itemSales.length">{{ translate("Tidak ada item terjual.") }}</li>
             </ul>
           </section>
         </div>
         </template>
       </div>
       <template v-if="selectedShift?.status === 'open'">
-      <p v-if="loadingOrders" class="kasir-empty">Memuat transaksi...</p>
+      <p v-if="loadingOrders" class="kasir-empty">{{ translate("Memuat transaksi...") }}</p>
       <div v-else class="kasir-table-wrap">
         <table class="kasir-table">
-          <thead><tr><th>No. Pesanan</th><th>Pelanggan</th><th>Jenis</th><th>Total</th><th>Refund</th><th>Waktu</th><th>Aksi</th></tr></thead>
+          <thead><tr><th>{{ translate("No. Pesanan") }}</th><th>{{ translate("Pelanggan") }}</th><th>{{ translate("Jenis") }}</th><th>{{ translate("Total") }}</th><th>{{ translate("Refund") }}</th><th>{{ translate("Waktu") }}</th><th>{{ translate("Aksi") }}</th></tr></thead>
           <tbody>
             <tr v-for="order in filteredOrders" :key="order.id">
               <td>#{{ getOrderDisplayNumber(order) }}</td>
@@ -4337,12 +4353,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   type="button"
                   @click="openOrderDetails(order)"
                 >
-                  Detail Nota
+                  {{ translate("Detail Nota") }}
                 </button>
               </td>
             </tr>
             <tr v-if="!filteredOrders.length && !loadingOrders">
-              <td colspan="7" class="kasir-empty">Belum ada transaksi pada pilihan ini.</td>
+              <td colspan="7" class="kasir-empty">{{ translate("Belum ada transaksi pada pilihan ini.") }}</td>
             </tr>
           </tbody>
         </table>
@@ -4353,10 +4369,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     <section v-else-if="activeView === 'endShift'" class="kasir-orders kasir-end-shift">
       <div class="kasir-subheading">
         <div>
-          <h2>End Shift</h2>
-          <p v-if="currentShift">Rekap sejak shift dimulai {{ formatTimestamp(currentShift.startedAt) }}.</p>
-          <p v-else-if="selectedShift?.status === 'closed'">Shift ditutup {{ formatTimestamp(selectedShift.endedAt) }}.</p>
-          <p v-else>Tidak ada shift yang sedang berjalan.</p>
+          <h2>{{ translate("Akhiri Shift") }}</h2>
+          <p v-if="currentShift">{{ translate("Rekap sejak shift dimulai") }} {{ formatTimestamp(currentShift.startedAt) }}.</p>
+          <p v-else-if="selectedShift?.status === 'closed'">{{ translate("Shift ditutup") }} {{ formatTimestamp(selectedShift.endedAt) }}.</p>
+          <p v-else>{{ translate("Tidak ada shift yang sedang berjalan.") }}</p>
         </div>
         <button
           v-if="currentShift"
@@ -4365,7 +4381,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :disabled="endShiftReportLoading || endingShift"
           @click="loadEndShiftReport"
         >
-          {{ endShiftReportLoading ? "Memuat..." : "Muat ulang rekap" }}
+          {{ translate(endShiftReportLoading ? "Memuat..." : "Muat ulang rekap") }}
         </button>
         <button
           v-else-if="shiftPrintEnabled && selectedShift?.status === 'closed' && selectedShift.endShiftReport"
@@ -4374,28 +4390,28 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :disabled="endingShift || printerActionPending === 'shift'"
           @click="printShiftReceipt(selectedShift)"
         >
-          {{ printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap" }}
+          {{ translate(printerActionPending === "shift" ? "Mencetak..." : "Cetak ulang rekap") }}
         </button>
       </div>
-      <p v-if="endShiftReportError" class="kasir-notice error">{{ endShiftReportError }}</p>
+      <p v-if="endShiftReportError" class="kasir-notice error">{{ translate(endShiftReportError) }}</p>
       <form v-if="currentShift" class="kasir-end-shift-form" @submit.prevent="endShift">
         <section class="kasir-end-shift-card">
-          <h3>Rekap kas</h3>
+          <h3>{{ translate("Rekap kas") }}</h3>
           <div class="kasir-summary-row">
-            <span>Kas Awal</span><strong>{{ formatRupiah(currentShift.openingCash) }}</strong>
+            <span>{{ translate("Kas Awal") }}</span><strong>{{ formatRupiah(currentShift.openingCash) }}</strong>
           </div>
           <div v-for="payment in endShiftSummary.paymentTotals" :key="payment.title" class="kasir-summary-row">
-            <span>{{ payment.title }} <small v-if="payment.refundAmount">Refund {{ formatRupiah(payment.refundAmount) }}</small></span>
+            <span>{{ payment.title }} <small v-if="payment.refundAmount">{{ translate("refund") }} {{ formatRupiah(payment.refundAmount) }}</small></span>
             <strong>{{ formatRupiah(payment.amount) }}</strong>
           </div>
           <div v-if="endShiftSummary.refundTotal" class="kasir-summary-row">
-            <span>Total refund tercatat</span><strong>{{ formatRupiah(endShiftSummary.refundTotal) }}</strong>
+            <span>{{ translate("Total refund tercatat") }}</span><strong>{{ formatRupiah(endShiftSummary.refundTotal) }}</strong>
           </div>
           <div class="kasir-summary-row total">
-            <strong>Kas Akhir seharusnya (Kas Awal + Tunai)</strong>
+            <strong>{{ translate("Kas Akhir seharusnya (Kas Awal + Tunai)") }}</strong>
             <strong>{{ formatRupiah(expectedClosingCash) }}</strong>
           </div>
-          <label>Kas Akhir aktual
+          <label>{{ translate("Kas Akhir aktual") }}
             <div class="kasir-currency-field">
               <span>Rp</span>
               <input
@@ -4413,52 +4429,52 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             class="kasir-cash-variance"
             :class="{ positive: closingCashVariance > 0, negative: closingCashVariance < 0 }"
           >
-            Selisih: {{ closingCashVarianceLabel }}
+            {{ translate("Selisih:") }} {{ closingCashVarianceLabel }}
           </p>
         </section>
         <section class="kasir-end-shift-card">
-          <h3>Data Penjualan Per Item</h3>
-          <p v-if="endShiftReportLoading" class="kasir-empty">Memuat transaksi sejak shift dimulai...</p>
+          <h3>{{ translate("Data Penjualan Per Item") }}</h3>
+          <p v-if="endShiftReportLoading" class="kasir-empty">{{ translate("Memuat transaksi sejak shift dimulai...") }}</p>
           <ul v-else-if="endShiftSummary.itemSales.length" class="kasir-item-sales">
             <li v-for="item in endShiftSummary.itemSales" :key="item.name">
               <span>
                 {{ item.name }}
-                <small v-if="item.refundedQuantity">Refund {{ item.refundedQuantity }} · bersih {{ item.netQuantity }}</small>
+                <small v-if="item.refundedQuantity">{{ translate("refund") }} {{ item.refundedQuantity }} · {{ translate("bersih") }} {{ item.netQuantity }}</small>
               </span>
               <strong>{{ item.quantity }}</strong>
             </li>
           </ul>
-          <p v-else class="kasir-empty">Belum ada item terjual pada shift ini.</p>
+          <p v-else class="kasir-empty">{{ translate("Belum ada item terjual pada shift ini.") }}</p>
         </section>
-        <p class="kasir-end-shift-refund-note">Nominal per metode adalah bersih setelah refund; total refund ditampilkan terpisah. Jumlah item menunjukkan total terjual, beserta kuantitas refund dan penjualan bersihnya.</p>
+        <p class="kasir-end-shift-refund-note">{{ translate("Nominal per metode adalah bersih setelah refund; total refund ditampilkan terpisah. Jumlah item menunjukkan total terjual, beserta kuantitas refund dan penjualan bersihnya.") }}</p>
         <button
           class="kasir-checkout kasir-end-shift-submit"
           type="submit"
           :disabled="!endShiftReportLoaded || endShiftReportLoading || endingShift || printerActionPending || closingCashValue === null"
         >
-          {{ endingShift ? "Memproses End Shift..." : "Akhiri Shift" }}
+          {{ translate(endingShift ? "Memproses End Shift..." : "Akhiri Shift") }}
         </button>
       </form>
       <section
         v-else-if="selectedShift?.status === 'closed' && selectedShift.endShiftReport"
         class="kasir-end-shift-card"
       >
-        <h3>Rekap shift tersimpan</h3>
-        <p v-if="shiftPrintEnabled">Gunakan tombol Cetak ulang rekap jika ingin mencetaknya lagi.</p>
-        <p v-else>Print End Shift dinonaktifkan untuk semua printer di perangkat ini.</p>
+        <h3>{{ translate("Rekap shift tersimpan") }}</h3>
+        <p v-if="shiftPrintEnabled">{{ translate("Gunakan tombol Cetak ulang rekap jika ingin mencetaknya lagi.") }}</p>
+        <p v-else>{{ translate("Print End Shift dinonaktifkan untuk semua printer di perangkat ini.") }}</p>
       </section>
     </section>
 
     <section v-else class="kasir-orders kasir-settings">
       <div class="kasir-subheading">
         <div>
-          <h2>Pengaturan</h2>
-          <p>Pengaturan printer dan sinkronisasi data kasir.</p>
+          <h2>{{ translate("Pengaturan") }}</h2>
+          <p>{{ translate("Pengaturan printer dan sinkronisasi data kasir.") }}</p>
         </div>
       </div>
       <section class="kasir-setting-card">
-        <h3>Printer nota</h3>
-        <h4>PRINTER YANG TER CONNECT</h4>
+        <h3>{{ translate("Printer nota") }}</h3>
+        <h4>{{ translate("PRINTER YANG TER CONNECT") }}</h4>
         <div v-if="bluetoothPrinters.length" class="kasir-printer-connected">
           <article v-for="printer in bluetoothPrinters" :key="printer.address">
             <span>
@@ -4467,28 +4483,28 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </span>
             <button
               type="button"
-              :aria-label="`Pengaturan ${printerDisplayName(printer)}`"
+              :aria-label="`${translate('Pengaturan')} ${printerDisplayName(printer)}`"
               @click="openPrinterSettings(printer)"
             >
               ⚙
             </button>
           </article>
         </div>
-        <p v-else-if="bluetoothPrintersLoaded">Belum ada printer yang dipasangkan ke tablet.</p>
-        <p v-else-if="!nativeBluetoothPrinting">Daftar printer Bluetooth tersedia di aplikasi Android.</p>
+        <p v-else-if="bluetoothPrintersLoaded">{{ translate("Belum ada printer yang dipasangkan ke tablet.") }}</p>
+        <p v-else-if="!nativeBluetoothPrinting">{{ translate("Daftar printer Bluetooth tidak tersedia pada perangkat ini.") }}</p>
         <div class="kasir-printer-refresh">
           <button
             type="button"
             :disabled="!nativeBluetoothPrinting || printerRefreshing || bluetoothScanning || bluetoothPrintersLoading || Boolean(pairingPrinterAddress)"
             @click="refreshBluetoothPrinters"
           >
-            {{ printerRefreshing ? "Mencari printer..." : "↻ Refresh" }}
+            {{ printerRefreshing ? translate("Mencari printer...") : `↻ ${translate("Muat ulang")}` }}
           </button>
-          <small v-if="!nativeBluetoothPrinting">Pencarian printer tersedia di aplikasi Android.</small>
+          <small v-if="!nativeBluetoothPrinting">{{ translate("Pencarian printer tidak tersedia pada perangkat ini.") }}</small>
         </div>
-        <h4>PRINTER YANG TERSEDIA</h4>
+        <h4>{{ translate("PRINTER YANG TERSEDIA") }}</h4>
         <template v-if="nativeBluetoothPrinting">
-          <p v-if="bluetoothScanning" role="status">Memindai perangkat Bluetooth sekitar, tunggu hingga 20 detik...</p>
+          <p v-if="bluetoothScanning" role="status">{{ translate("Memindai perangkat Bluetooth sekitar, tunggu hingga 20 detik...") }}</p>
           <div v-if="unpairedBluetoothPrinters.length" class="kasir-printer-discovery-list">
             <article v-for="printer in unpairedBluetoothPrinters" :key="printer.address">
               <span>
@@ -4500,22 +4516,22 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 :disabled="Boolean(pairingPrinterAddress)"
                 @click="pairNearbyBluetoothPrinter(printer)"
               >
-                {{ pairingPrinterAddress === printer.address ? "Memasangkan..." : "Sambungkan" }}
+                {{ translate(pairingPrinterAddress === printer.address ? "Memasangkan..." : "Sambungkan") }}
               </button>
             </article>
           </div>
           <p v-else-if="bluetoothPrintersLoaded && !bluetoothScanning">
-            {{ nearbyBluetoothPrinters.length ? "Semua printer yang ditemukan sudah terhubung." : "Belum ada printer lain yang tersedia." }}
+            {{ translate(nearbyBluetoothPrinters.length ? "Semua printer yang ditemukan sudah terhubung." : "Belum ada printer lain yang tersedia.") }}
           </p>
         </template>
       </section>
       <section class="kasir-setting-card">
-        <h3>Sinkronisasi</h3>
-        <p>Status jaringan: <strong>{{ isOnline ? "Online" : "Offline" }}</strong></p>
-        <p v-if="lastSyncAt">Sinkron terakhir: {{ formatTimestamp(lastSyncAt) }}</p>
-        <p v-else>Belum ada sinkronisasi manual pada sesi ini.</p>
+        <h3>{{ translate("Sinkronisasi") }}</h3>
+        <p>{{ translate("Status jaringan:") }} <strong>{{ isOnline ? "Online" : "Offline" }}</strong></p>
+        <p v-if="lastSyncAt">{{ translate("Sinkron terakhir:") }} {{ formatTimestamp(lastSyncAt) }}</p>
+        <p v-else>{{ translate("Belum ada sinkronisasi manual pada sesi ini.") }}</p>
         <button class="kasir-checkout" type="button" :disabled="syncing" @click="syncKasirData">
-          {{ syncing ? "Menyinkronkan..." : "Sinkronkan sekarang" }}
+          {{ translate(syncing ? "Menyinkronkan..." : "Sinkronkan sekarang") }}
         </button>
       </section>
     </section>
@@ -4546,46 +4562,46 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           >
             <header class="kasir-printer-settings-heading">
               <div>
-                <h2 id="kasir-printer-settings-title">Pengaturan Printer</h2>
+                <h2 id="kasir-printer-settings-title">{{ translate("Pengaturan Printer") }}</h2>
                 <p>{{ printerDisplayName(selectedPrinter) }}</p>
               </div>
-              <button type="button" aria-label="Tutup pengaturan printer" @click="printerSettingsOpen = false">×</button>
+              <button type="button" :aria-label="translate('Tutup pengaturan printer')" @click="printerSettingsOpen = false">×</button>
             </header>
             <section class="kasir-printer-output-section" aria-labelledby="kasir-printer-output-title">
               <header class="kasir-printer-section-heading">
-                <h3 id="kasir-printer-output-title">Cetak Struk</h3>
-                <p>Atur tujuan, format, salinan, dan jenis struk yang dicetak.</p>
+                <h3 id="kasir-printer-output-title">{{ translate("Cetak Struk") }}</h3>
+                <p>{{ translate("Atur tujuan, format, salinan, dan jenis struk yang dicetak.") }}</p>
               </header>
               <div class="kasir-printer-settings-content">
                 <div class="kasir-printer-settings-fields">
-                  <label>Nama printer
+                  <label>{{ translate("Nama printer") }}
                     <input type="text" :value="selectedPrinter.name" disabled />
                   </label>
-                  <label>Alias
+                  <label>{{ translate("Alias") }}
                     <input
                       v-model="printerConfigDraft.alias"
                       type="text"
                       maxlength="40"
-                      placeholder="Nama tampilan printer"
+                      :placeholder="translate('Nama tampilan printer')"
                     />
                   </label>
-                  <label>Ukuran kertas
+                  <label>{{ translate("Ukuran kertas") }}
                     <select v-model.number="printerConfigDraft.paperWidth">
                       <option :value="58">58 mm</option>
                       <option :value="75">75 mm</option>
                       <option :value="80">80 mm</option>
                     </select>
                   </label>
-                  <label>Salinan cetakan
+                  <label>{{ translate("Salinan cetakan") }}
                     <select v-model.number="printerConfigDraft.copies">
-                      <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                      <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} {{ translate("kali") }}</option>
                     </select>
                   </label>
-                  <label>Print ke
+                  <label>{{ translate("Print ke") }}
                     <select v-model="printerConfigDraft.printTo">
-                      <option disabled value="">Pilih tujuan cetak</option>
-                      <option value="crew">Karyawan</option>
-                      <option value="customer">Customer</option>
+                      <option disabled value="">{{ translate("Pilih tujuan cetak") }}</option>
+                      <option value="crew">{{ translate("Karyawan") }}</option>
+                      <option value="customer">{{ translate("Customer") }}</option>
                     </select>
                   </label>
                   <section
@@ -4593,24 +4609,24 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     class="kasir-printer-copy-formats"
                   >
                     <div>
-                      <h3>Format struk per salinan</h3>
-                      <p>Atur apakah tiap salinan Customer menyertakan QR kritik & saran.</p>
+                      <h3>{{ translate("Format struk per salinan") }}</h3>
+                      <p>{{ translate("Atur apakah tiap salinan Customer menyertakan QR kritik & saran.") }}</p>
                     </div>
                     <label v-for="copyIndex in printerConfigDraft.copies" :key="copyIndex">
-                      Salinan {{ copyIndex }}
+                      {{ translate("Salinan") }} {{ copyIndex }}
                       <select v-model="printerConfigDraft.customerCopyFormats[copyIndex - 1]">
                         <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK">
-                          Lengkap + QR kritik &amp; saran
+                          {{ translate("Lengkap + QR kritik & saran") }}
                         </option>
                         <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.SIMPLE">
-                          Ringkas tanpa QR
+                          {{ translate("Ringkas tanpa QR") }}
                         </option>
                       </select>
                     </label>
                   </section>
                 </div>
                 <div class="kasir-printer-settings-preview">
-                  <h3>Preview {{ printerPreviewType === "crew" ? "Karyawan" : "Customer" }}</h3>
+                  <h3>{{ translate("Preview") }} {{ translate(printerPreviewType === "crew" ? "Karyawan" : "Customer") }}</h3>
                   <article
                     class="kasir-printer-preview-paper"
                     :style="{ width: `${printerPreviewWidth}px` }"
@@ -4620,17 +4636,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       <strong>KoPinisi Coffee &amp; Eatery</strong>
                       <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
                       <span>+62 815-1842-000</span>
-                      <span>NOTA PEMBAYARAN</span>
-                      <b>Nomor Pesanan: #{{ printerPreviewOrder.displayOrderNumber }}</b>
+                      <span>{{ translate("NOTA PEMBAYARAN") }}</span>
+                      <b>{{ translate("Nomor Pesanan:") }} #{{ printerPreviewOrder.displayOrderNumber }}</b>
                     </header>
                     <dl class="kasir-printer-preview-meta">
                       <div v-if="printerPreviewType === 'crew'">
-                        <dt>Nomor Pesanan</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
+                        <dt>{{ translate("Nomor Pesanan:") }}</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
                       </div>
-                      <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
-                      <div><dt>Waktu</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
-                      <div><dt>Pelanggan</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
-                      <div><dt>Jenis pesanan</dt><dd>{{ printerPreviewOrder.orderType }}</dd></div>
+                      <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
+                      <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
+                      <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
+                      <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ translate(printerPreviewOrder.orderType) }}</dd></div>
                     </dl>
                     <div class="kasir-printer-preview-items">
                       <article v-for="item in printerPreviewOrder.items" :key="item.name">
@@ -4652,28 +4668,28 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       </article>
                     </div>
                     <p v-if="printerPreviewType === 'crew'" class="kasir-printer-preview-crew-footer">
-                      **INI BUKAN STRUK**
+                      **{{ translate("INI BUKAN STRUK") }}**
                     </p>
                     <template v-if="printerPreviewType === 'customer'">
                       <div class="kasir-printer-preview-totals">
-                        <div><span>Subtotal</span><strong>{{ formatRupiah(printerPreviewOrder.subtotal) }}</strong></div>
+                        <div><span>{{ translate("Subtotal") }}</span><strong>{{ formatRupiah(printerPreviewOrder.subtotal) }}</strong></div>
                         <div v-for="charge in printerPreviewOrder.charges" :key="charge.title">
                           <span>{{ charge.title }}</span><strong>{{ formatRupiah(charge.amount) }}</strong>
                         </div>
                         <div class="kasir-printer-preview-total">
-                          <span>Total</span><strong>{{ formatRupiah(printerPreviewOrder.total) }}</strong>
+                          <span>{{ translate("Total") }}</span><strong>{{ formatRupiah(printerPreviewOrder.total) }}</strong>
                         </div>
-                        <div><span>Metode</span><strong>{{ printerPreviewOrder.paymentMethodTitle }}</strong></div>
-                        <div><span>Uang diterima</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
-                        <div><span>Kembalian</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
+                        <div><span>{{ translate("Metode") }}</span><strong>{{ printerPreviewOrder.paymentMethodTitle }}</strong></div>
+                        <div><span>{{ translate("Uang diterima") }}</span><strong>{{ formatRupiah(printerPreviewOrder.cashReceived) }}</strong></div>
+                        <div><span>{{ translate("Kembalian") }}</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
                       </div>
                       <footer class="kasir-printer-preview-footer kasir-customer-qr-preview-footer">
-                        <span>Wifi Password: bugis510</span>
+                        <span>{{ translate("Kata sandi Wi-Fi:") }} bugis510</span>
                         <span>Instagram: kopinisijogja</span>
                         <img :src="qrScanImage" alt="QR code Saran & Kritik KoPinisi" />
-                        <strong>Saran &amp; Kritik</strong>
-                        <p>Pendapat anda sangat berarti bagi kami ^_^</p>
-                        <b>**SUCCESS**</b>
+                        <strong>{{ translate("Saran & Kritik") }}</strong>
+                        <p>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</p>
+                        <b>**{{ translate("BERHASIL") }}**</b>
                       </footer>
                     </template>
                   </article>
@@ -4682,8 +4698,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <section class="kasir-printer-shift-section">
               <div class="kasir-shift-print-heading">
                 <div>
-                  <h4>Print End Shift</h4>
-                  <p>Aktifkan pada printer ini untuk mencetak rekap shift.</p>
+                  <h4>{{ translate("Cetak Rekap Shift") }}</h4>
+                  <p>{{ translate("Aktifkan pada printer ini untuk mencetak rekap shift.") }}</p>
                 </div>
                 <div class="kasir-shift-print-toggles">
                   <button
@@ -4693,7 +4709,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     :disabled="printerConfigDraft.shiftPrintEnabled || !nativeBluetoothPrinting || (!printerConfigDraft.shiftPrintEnabled && anotherPrinterHasShiftPrintEnabled(selectedPrinter.address))"
                     @click="saveShiftPrintSettings({ shiftPrintEnabled: true })"
                   >
-                    Enable
+                    {{ translate("Aktifkan") }}
                   </button>
                   <button
                     type="button"
@@ -4702,31 +4718,31 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     :disabled="!printerConfigDraft.shiftPrintEnabled"
                     @click="saveShiftPrintSettings({ shiftPrintEnabled: false })"
                   >
-                    Disable
+                    {{ translate("Nonaktifkan") }}
                   </button>
                 </div>
               </div>
               <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
-                Cetak End Shift hanya tersedia di aplikasi Android KoPinisi Hub.
+                {{ translate("Cetak End Shift hanya tersedia pada perangkat ini.") }}
               </p>
               <p
                 v-else-if="!printerConfigDraft.shiftPrintEnabled && anotherPrinterHasShiftPrintEnabled(selectedPrinter.address)"
                 class="kasir-shift-preview-error"
               >
-                Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.
+                {{ translate("Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.") }}
               </p>
               <div v-if="printerConfigDraft.shiftPrintEnabled" class="kasir-shift-preview-section">
                 <div class="kasir-shift-print-content">
                   <div class="kasir-shift-print-fields">
-                    <label>Salinan cetakan
+                    <label>{{ translate("Salinan cetakan") }}
                       <select
                         v-model.number="printerConfigDraft.shiftPrintCopies"
                         @change="saveShiftPrintSettings({ shiftPrintCopies: Number($event.target.value) })"
                       >
-                        <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                        <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} {{ translate("kali") }}</option>
                       </select>
                     </label>
-                    <label>Ukuran kertas
+                    <label>{{ translate("Ukuran kertas") }}
                       <select
                         v-model.number="printerConfigDraft.shiftPrintPaperWidth"
                         @change="saveShiftPrintSettings({ shiftPrintPaperWidth: Number($event.target.value) })"
@@ -4739,8 +4755,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   </div>
                   <div class="kasir-shift-preview-heading">
                     <div>
-                      <h4>Preview Nota Rekap Shift</h4>
-                      <p>{{ shiftReceiptPreview.isSample ? "Contoh lengkap dengan data simulasi, bukan transaksi sebenarnya." : "Contoh menggunakan data shift yang dipilih." }}</p>
+                      <h4>{{ translate("Preview Nota Rekap Shift") }}</h4>
+                      <p>{{ translate(shiftReceiptPreview.isSample ? "Contoh lengkap dengan data simulasi, bukan transaksi sebenarnya." : "Contoh menggunakan data shift yang dipilih.") }}</p>
                     </div>
                   </div>
                   <ShiftReceiptPreview
@@ -4756,8 +4772,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <section class="kasir-printer-shift-section">
               <div class="kasir-shift-print-heading">
                 <div>
-                  <h4>Cetak Refund</h4>
-                  <p>Pilih satu printer untuk mencetak nota refund.</p>
+                  <h4>{{ translate("Cetak Refund") }}</h4>
+                  <p>{{ translate("Pilih satu printer untuk mencetak nota refund.") }}</p>
                 </div>
                 <div class="kasir-shift-print-toggles">
                   <button
@@ -4767,7 +4783,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     :disabled="printerConfigDraft.refundPrintEnabled || !nativeBluetoothPrinting || (!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address))"
                     @click="saveRefundPrintSettings({ refundPrintEnabled: true })"
                   >
-                    Enable
+                    {{ translate("Aktifkan") }}
                   </button>
                   <button
                     type="button"
@@ -4776,22 +4792,22 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     :disabled="!printerConfigDraft.refundPrintEnabled"
                     @click="saveRefundPrintSettings({ refundPrintEnabled: false })"
                   >
-                    Disable
+                    {{ translate("Nonaktifkan") }}
                   </button>
                 </div>
               </div>
               <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
-                Cetak Refund hanya tersedia di aplikasi Android KoPinisi Hub.
+                {{ translate("Cetak Refund hanya tersedia pada perangkat ini.") }}
               </p>
               <p
                 v-else-if="!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address)"
                 class="kasir-shift-preview-error"
               >
-                Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.
+                {{ translate("Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.") }}
               </p>
               <div v-if="printerConfigDraft.refundPrintEnabled" class="kasir-shift-preview-section">
                 <div class="kasir-shift-print-fields">
-                  <label>Salinan cetakan
+                  <label>{{ translate("Salinan cetakan") }}
                     <select
                       v-model.number="printerConfigDraft.refundPrintCopies"
                       @change="saveRefundPrintSettings({ refundPrintCopies: Number($event.target.value) })"
@@ -4799,7 +4815,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
                     </select>
                   </label>
-                  <label>Ukuran kertas
+                  <label>{{ translate("Ukuran kertas") }}
                     <select
                       v-model.number="printerConfigDraft.refundPrintPaperWidth"
                       @change="saveRefundPrintSettings({ refundPrintPaperWidth: Number($event.target.value) })"
@@ -4814,8 +4830,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <div class="kasir-shift-preview-section">
                 <div class="kasir-shift-preview-heading">
                   <div>
-                    <h4>Preview Nota Refund</h4>
-                    <p>Contoh nota refund dengan format dan ukuran kertas printer ini.</p>
+                    <h4>{{ translate("Preview Nota Refund") }}</h4>
+                    <p>{{ translate("Contoh nota refund dengan format dan ukuran kertas printer ini.") }}</p>
                   </div>
                 </div>
                 <RefundReceiptPreview
@@ -4829,8 +4845,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </section>
             <section class="kasir-printer-delay-section" aria-labelledby="kasir-printer-delay-title">
               <div class="kasir-printer-section-heading">
-                <h3 id="kasir-printer-delay-title">Delay Cetak</h3>
-                <p>Atur jeda secara terpisah untuk setiap jenis struk.</p>
+                <h3 id="kasir-printer-delay-title">{{ translate("Delay Cetak") }}</h3>
+                <p>{{ translate("Atur jeda secara terpisah untuk setiap jenis struk.") }}</p>
               </div>
               <div
                 v-for="delayType in PRINTER_COPY_DELAY_TYPES"
@@ -4839,8 +4855,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               >
                 <div class="kasir-shift-print-heading">
                   <div>
-                    <h4>{{ delayType.label }}</h4>
-                    <p>Jeda hanya berlaku di antara salinan struk ini.</p>
+                    <h4>{{ translate(delayType.label) }}</h4>
+                    <p>{{ translate("Jeda hanya berlaku di antara salinan struk ini.") }}</p>
                   </div>
                   <div class="kasir-shift-print-toggles">
                     <button
@@ -4850,7 +4866,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       :disabled="printerConfigDraft.copyDelays[delayType.key].enabled"
                       @click="savePrinterCopyDelaySettings(delayType.key, { enabled: true })"
                     >
-                      Enable
+                      {{ translate("Aktifkan") }}
                     </button>
                     <button
                       type="button"
@@ -4859,7 +4875,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       :disabled="!printerConfigDraft.copyDelays[delayType.key].enabled"
                       @click="savePrinterCopyDelaySettings(delayType.key, { enabled: false })"
                     >
-                      Disable
+                      {{ translate("Nonaktifkan") }}
                     </button>
                   </div>
                 </div>
@@ -4868,7 +4884,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   class="kasir-shift-preview-section"
                 >
                   <div class="kasir-shift-print-fields">
-                    <label>Jeda antar cetakan (detik)
+                    <label>{{ translate("Jeda antar cetakan (detik)") }}
                       <input
                         :value="printerConfigDraft.copyDelays[delayType.key].seconds"
                         type="number"
@@ -4880,14 +4896,14 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     </label>
                   </div>
                   <p class="kasir-printer-delay-note">
-                    Jeda diterapkan hanya di antara salinan (maksimal {{ MAX_PRINTER_COPY_DELAY_SECONDS }} detik).
+                    {{ translate("Jeda diterapkan hanya di antara salinan (maksimal") }} {{ MAX_PRINTER_COPY_DELAY_SECONDS }} {{ translate("detik).") }}
                   </p>
                 </div>
               </div>
             </section>
             <div class="kasir-printer-settings-actions">
-              <button type="button" @click="printerSettingsOpen = false">Batal</button>
-              <button class="kasir-checkout" type="button" @click="savePrinterConfiguration">Simpan</button>
+              <button type="button" @click="printerSettingsOpen = false">{{ translate("Batal") }}</button>
+              <button class="kasir-checkout" type="button" @click="savePrinterConfiguration">{{ translate("Simpan") }}</button>
             </div>
           </section>
         </div>
@@ -4900,24 +4916,24 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <section class="kasir-customization-dialog kasir-open-orders-dialog" role="dialog" aria-modal="true" aria-labelledby="kasir-open-orders-title">
             <header class="kasir-open-orders-heading">
               <div>
-                <h2 id="kasir-open-orders-title">Order berjalan</h2>
-                <p>Simpan pesanan sementara atau lanjutkan bill yang sudah ada.</p>
+                <h2 id="kasir-open-orders-title">{{ translate("Order berjalan") }}</h2>
+                <p>{{ translate("Simpan pesanan sementara atau lanjutkan bill yang sudah ada.") }}</p>
               </div>
-              <button type="button" aria-label="Tutup daftar order" @click="showOpenOrders = false">×</button>
+              <button type="button" :aria-label="translate('Tutup daftar order')" @click="showOpenOrders = false">×</button>
             </header>
             <button type="button" class="kasir-checkout" :disabled="!cart.length" @click="parkCurrentOrder">
-              Simpan keranjang sebagai order berjalan
+              {{ translate("Simpan keranjang sebagai order berjalan") }}
             </button>
-            <p v-if="!openOrders.length" class="kasir-empty">Belum ada order berjalan di perangkat ini.</p>
+            <p v-if="!openOrders.length" class="kasir-empty">{{ translate("Belum ada order berjalan di perangkat ini.") }}</p>
             <article v-for="order in openOrders" :key="order.id" class="kasir-open-order">
               <div>
                 <strong>{{ order.customerName || "-" }}</strong>
-                <small>{{ order.items.length }} baris · {{ formatTimestamp(order.createdAt) }} · {{ formatRupiah(order.items.reduce((sum, item) => sum + item.price * item.quantity, 0)) }}</small>
+                <small>{{ order.items.length }} {{ translate("baris") }} · {{ formatTimestamp(order.createdAt) }} · {{ formatRupiah(order.items.reduce((sum, item) => sum + item.price * item.quantity, 0)) }}</small>
               </div>
               <div class="kasir-open-order-actions">
-                <button type="button" @click="resumeOpenOrder(order)">Lanjutkan</button>
-                <button type="button" @click="resumeOpenOrder(order, true)">Open bill</button>
-                <button type="button" class="cancel" @click="removeOpenOrder(order.id)">Hapus</button>
+                <button type="button" @click="resumeOpenOrder(order)">{{ translate("Lanjutkan") }}</button>
+                <button type="button" @click="resumeOpenOrder(order, true)">{{ translate("Open bill") }}</button>
+                <button type="button" class="cancel" @click="removeOpenOrder(order.id)">{{ translate("Hapus") }}</button>
               </div>
             </article>
           </section>
@@ -4929,13 +4945,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       <article class="kasir-crew-print-copy">
         <dl class="kasir-crew-print-meta">
           <div>
-            <dt>Nomor Pesanan</dt>
+            <dt>{{ translate("Nomor Pesanan:") }}</dt>
             <dd>#{{ crewOrderForPrint.displayOrderNumber ?? crewOrderForPrint.orderId ?? "—" }}</dd>
           </div>
-          <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div>
-          <div><dt>Waktu</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div>
-          <div><dt>Pelanggan</dt><dd>{{ formatReceiptCustomerName(crewOrderForPrint) || "Pelanggan" }}</dd></div>
-          <div><dt>Jenis pesanan</dt><dd>{{ crewOrderForPrint.orderType || "Jenis belum dipilih" }}</dd></div>
+          <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div>
+          <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div>
+          <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(crewOrderForPrint) || translate("Pelanggan") }}</dd></div>
+          <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewOrderForPrint.orderType || translate("Jenis belum dipilih") }}</dd></div>
         </dl>
         <hr />
         <div v-for="(item, index) in crewOrderForPrint.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
@@ -4945,7 +4961,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </div>
           <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
         </div>
-        <p class="kasir-crew-print-footer">**INI BUKAN STRUK**</p>
+        <p class="kasir-crew-print-footer">**{{ translate("INI BUKAN STRUK") }}**</p>
       </article>
     </div>
 
@@ -4963,17 +4979,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             aria-labelledby="kasir-promo-dialog-title"
           >
             <header class="kasir-promo-dialog-heading">
-              <h2 id="kasir-promo-dialog-title">Diskon/Promo</h2>
+              <h2 id="kasir-promo-dialog-title">{{ translate("Diskon/Promo") }}</h2>
               <button
                 type="button"
-                aria-label="Tutup Diskon/Promo"
+                :aria-label="translate('Tutup Diskon/Promo')"
                 @click="showPromotionDialog = false"
               >
                 ×
               </button>
             </header>
-            <section class="kasir-promo-entry" aria-label="Masukkan kode Diskon/Promo">
-              <label for="kasir-promo-code">Kode Diskon/Promo</label>
+            <section class="kasir-promo-entry" :aria-label="translate('Masukkan kode Diskon/Promo')">
+              <label for="kasir-promo-code">{{ translate("Kode Diskon/Promo") }}</label>
               <form class="kasir-promo-code-form" @submit.prevent="applyPromotionCode">
                 <input
                   id="kasir-promo-code"
@@ -4983,10 +4999,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   :disabled="promotionsLoading || checkingOut || Boolean(appliedPromotion)"
                 />
                 <button type="submit" :disabled="promotionsLoading || checkingOut">
-                  Terapkan
+                  {{ translate("Terapkan") }}
                 </button>
               </form>
-              <p v-if="promotionsLoading" class="kasir-promo-message">Memuat kode promo...</p>
+              <p v-if="promotionsLoading" class="kasir-promo-message">{{ translate("Memuat kode promo...") }}</p>
               <p v-if="promotionsError" class="kasir-promo-message error" role="alert">
                 {{ promotionsError }}
                 <button type="button" :disabled="promotionsLoading" @click="loadKasirPromotions">
@@ -5000,11 +5016,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 <div class="kasir-promo-applied-heading">
                   <strong>{{ appliedPromotion.title }} · {{ appliedPromotion.code }}</strong>
                   <button type="button" :disabled="checkingOut" @click="clearAppliedPromotion">
-                    Hapus
+                    {{ translate("Hapus") }}
                   </button>
                 </div>
                 <p v-if="promotionCalculation.valid" class="kasir-promo-message">
-                  Promo diterapkan · potongan {{ formatRupiah(promotionDiscountAmount) }}
+                  {{ translate("Promo diterapkan · potongan") }} {{ formatRupiah(promotionDiscountAmount) }}
                 </p>
                 <p v-else class="kasir-promo-message error" role="status">
                   {{ promotionCalculation.reason }}
@@ -5014,10 +5030,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   class="kasir-promo-gifts"
                 >
                   <p v-if="!eligiblePromoGiftItems.length">
-                    Tambahkan produk hadiah yang memenuhi syarat ke keranjang.
+                    {{ translate("Tambahkan produk hadiah yang memenuhi syarat ke keranjang.") }}
                   </p>
                   <label v-for="item in eligiblePromoGiftItems" :key="item.cartItemId">
-                    {{ item.name }} · jumlah gratis
+                    {{ item.name }} · {{ translate("jumlah gratis") }}
                     <input
                       :value="Number(item.promoFreeQuantity) || 0"
                       type="number"
@@ -5050,34 +5066,34 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :aria-labelledby="customerDialogStep === 'name' ? 'kasir-customer-name-title' : 'kasir-order-type-title'"
           >
             <template v-if="customerDialogStep === 'name'">
-              <h2 id="kasir-customer-name-title">{{ activeReservation ? "Nama Pelanggan" : "Tambah Pelanggan" }}</h2>
+              <h2 id="kasir-customer-name-title">{{ translate(activeReservation ? "Nama Pelanggan" : "Tambah Pelanggan") }}</h2>
               <p v-if="activeReservation">
-                Reservasi {{ activeReservation.customer_name }}. Masukkan nama pelanggan yang dicetak di struk.
+                {{ translate("Reservasi") }} {{ activeReservation.customer_name }}. {{ translate("Masukkan nama pelanggan yang dicetak di struk.") }}
               </p>
-              <p v-else>Tulis nama pelanggan untuk transaksi ini.</p>
+              <p v-else>{{ translate("Tulis nama pelanggan untuk transaksi ini.") }}</p>
               <label class="kasir-customization-note">
-                Nama pelanggan
+                {{ translate("Nama pelanggan") }}
                 <input
                   v-model="customerNameDraft"
                   type="text"
                   maxlength="100"
                   autocomplete="off"
-                  placeholder="Nama pelanggan"
+                  :placeholder="translate('Nama pelanggan')"
                   @keydown.enter.prevent="continueToOrderType"
                 />
               </label>
             </template>
             <template v-else>
-              <h2 id="kasir-order-type-title">Jenis Pesanan</h2>
-              <p>Pesanan atas nama {{ customerNameDraft }}.</p>
-              <div class="kasir-customer-order-types" role="group" aria-label="Pilih jenis pesanan">
+              <h2 id="kasir-order-type-title">{{ translate("Jenis Pesanan") }}</h2>
+              <p>{{ translate("Pesanan atas nama") }} {{ customerNameDraft }}.</p>
+              <div class="kasir-customer-order-types" role="group" :aria-label="translate('Pilih jenis pesanan')">
                 <button
                   type="button"
                   :class="{ active: draftOrderType === 'Dine In' }"
                   :aria-pressed="draftOrderType === 'Dine In'"
                   @click="draftOrderType = 'Dine In'; customerDialogError = ''"
                 >
-                  Dine In
+                  {{ translate("Dine In") }}
                 </button>
                 <button
                   type="button"
@@ -5085,26 +5101,26 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   :aria-pressed="draftOrderType === 'Take Away'"
                   @click="draftOrderType = 'Take Away'; customerDialogError = ''"
                 >
-                  Take Away
+                  {{ translate("Take Away") }}
                 </button>
               </div>
             </template>
             <div class="kasir-customization-actions">
               <template v-if="customerDialogStep === 'name'">
-                <button type="button" @click="customerDialogStep = ''">Batal</button>
+                <button type="button" @click="customerDialogStep = ''">{{ translate("Batal") }}</button>
                 <button class="kasir-checkout" type="button" @click="continueToOrderType">
-                  {{ activeReservation ? "Simpan nama" : "Lanjut" }}
+                  {{ translate(activeReservation ? "Simpan nama" : "Lanjut") }}
                 </button>
               </template>
               <template v-else>
-                <button type="button" @click="customerDialogStep = 'name'">Kembali</button>
+                <button type="button" @click="customerDialogStep = 'name'">{{ translate("Kembali") }}</button>
                 <button
                   class="kasir-checkout"
                   type="button"
                   :disabled="!draftOrderType"
                   @click="saveCustomerDetails"
                 >
-                  Lanjut transaksi
+                  {{ translate("Lanjut transaksi") }}
                 </button>
               </template>
             </div>
@@ -5126,8 +5142,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             aria-modal="true"
             aria-labelledby="kasir-customization-title"
           >
-            <h2 id="kasir-customization-title">{{ isAddingCartItem ? "Pilih menu" : "Atur menu" }} {{ editingCartItem.name }}</h2>
-            <p>Pilih opsi menu dan penyesuaian yang diperlukan.</p>
+            <h2 id="kasir-customization-title">{{ translate(isAddingCartItem ? "Pilih menu" : "Atur menu") }} {{ editingCartItem.name }}</h2>
+            <p>{{ translate("Pilih opsi menu dan penyesuaian yang diperlukan.") }}</p>
             <fieldset
               v-for="choice in editingCartProduct?.recipe_choices || []"
               :key="choice.id"
@@ -5154,7 +5170,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               v-if="recipeModifierGroups.length"
               class="kasir-customization-modifier-section"
             >
-              <legend>Opsi Kasir</legend>
+              <legend>{{ translate("Opsi Kasir") }}</legend>
               <div
                 v-for="group in recipeModifierGroups"
                 :key="group.key"
@@ -5180,18 +5196,18 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               {{ recipeChoiceError }}
             </p>
             <label class="kasir-customization-note">
-              Catatan tambahan
+              {{ translate("Catatan tambahan") }}
               <textarea
                 v-model="draftCustomizationNote"
                 maxlength="300"
                 rows="3"
-                placeholder="Contoh: es dipisah"
+                :placeholder="translate('Contoh: es dipisah')"
               ></textarea>
             </label>
             <div class="kasir-customization-actions">
-              <button type="button" @click="closeCartItemCustomization">Batal</button>
+              <button type="button" @click="closeCartItemCustomization">{{ translate("Batal") }}</button>
               <button class="kasir-checkout" type="button" @click="saveCartItemCustomization">
-                {{ isAddingCartItem ? "Tambah ke keranjang" : "Simpan" }}
+                {{ translate(isAddingCartItem ? "Tambah ke keranjang" : "Simpan") }}
               </button>
             </div>
           </section>
@@ -5268,6 +5284,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-heading h1 { margin: 3px 0 0; font-size: 25px; }
 .kasir-eyebrow { margin: 0; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
 .kasir-heading-actions { display: flex; align-items: center; gap: 10px; }
+.kasir-language-control { position: relative; display: inline-flex; align-items: center; color: #33464d; }
+.kasir-language-control::after { position: absolute; right: 3px; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; pointer-events: none; transform: translateY(-2px) rotate(45deg); }
+.kasir-language-control select { min-height: 34px; padding: 4px 17px 4px 2px; appearance: none; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 700; transition: color 150ms ease; }
+.kasir-language-control:hover { color: var(--kasir-primary); }
+.kasir-language-control select:focus-visible { outline: 0; text-decoration: underline; text-underline-offset: 4px; }
+.kasir-language-control select:disabled { cursor: wait; opacity: .6; }
 .kasir-brand-title { display: flex; align-items: center; gap: 12px; }
 .kasir-payment-header-back { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; }
 .kasir-payment-header-back:disabled { cursor: not-allowed; opacity: .55; }

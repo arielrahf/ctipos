@@ -132,7 +132,7 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.equal(workbook.getWorksheet("Rekap Harian").getCell("I4").value, 10000);
   assert.equal(workbook.getWorksheet("Rekap Item").getCell("A2").value, "Kopi Susu");
   const nominal = workbook.getWorksheet("Rekap Nominal");
-  assert.equal(nominal.getCell("F3").value, "Penjualan Item Kotor + Pajak");
+  assert.equal(nominal.getCell("F3").value, "Penjualan Item Kotor");
   assert.equal(nominal.getCell("F4").value, 22000);
   assert.equal(nominal.getCell("G3").value, "Nominal Bersih Sebelum Refund");
   assert.equal(nominal.getCell("G4").value, 20000);
@@ -177,7 +177,7 @@ test("bookkeeping Excel omits the payment sales-minus-refund column when no refu
   const categoryHeaderRow = findRowWithLabel(summary, "Kelompok Menu");
   assert.deepEqual(summary.getRow(categoryHeaderRow).values.slice(1, 5), [
     "Kelompok Menu",
-    "Penjualan Kotor + Pajak",
+    "Penjualan Kotor",
     "Nominal Refund Bersih",
     "Penjualan Bersih (tanpa pajak)"
   ]);

@@ -1,5 +1,7 @@
 <script setup>
 import { computed } from "vue";
+import { translate } from "../domain/language.js";
+import { formatRupiah } from "../domain/currency.js";
 import receiptLogoUrl from "../../../logo nota.webp";
 import qrScanImage from "../../../qrscan.jpeg";
 import {
@@ -49,14 +51,6 @@ const cashShortfall = computed(() =>
   Math.max(0, props.amountDue - cashReceivedAmount.value)
 );
 
-function formatRupiah(value) {
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0
-  }).format(Number(value) || 0);
-}
-
 </script>
 
 <template>
@@ -68,17 +62,17 @@ function formatRupiah(value) {
           <strong>KoPinisi Coffee &amp; Eatery</strong>
           <span class="kasir-payment-receipt-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
           <span>+62 815-1842-000</span>
-          <span>NOTA PEMBAYARAN</span>
+          <span>{{ translate("NOTA PEMBAYARAN") }}</span>
           <b v-if="receipt.displayOrderNumber != null || receipt.orderId">
-            Nomor Pesanan: #{{ receipt.displayOrderNumber ?? receipt.orderId }}
+            {{ translate("Nomor Pesanan:") }} #{{ receipt.displayOrderNumber ?? receipt.orderId }}
           </b>
         </header>
 
         <dl class="kasir-payment-customer">
-          <div><dt>Tanggal</dt><dd>{{ formatReceiptDate(receipt.createdAt) }}</dd></div>
-          <div><dt>Waktu</dt><dd>{{ formatReceiptTime(receipt.createdAt) }}</dd></div>
-          <div><dt>Pelanggan</dt><dd>{{ formatReceiptCustomerName(receipt) || "—" }}</dd></div>
-          <div><dt>Jenis pesanan</dt><dd>{{ receipt.orderType || "—" }}</dd></div>
+          <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(receipt.createdAt) }}</dd></div>
+          <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(receipt.createdAt) }}</dd></div>
+          <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(receipt) || "—" }}</dd></div>
+          <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ receipt.orderType || "—" }}</dd></div>
         </dl>
 
         <div class="kasir-payment-receipt-items">
@@ -89,7 +83,7 @@ function formatRupiah(value) {
             </div>
             <small>{{ formatRupiah(item.price) }} / item</small>
             <small v-if="item.promoFreeQuantity" class="kasir-payment-item-promo">
-              {{ item.promoFreeQuantity }} item gratis
+              {{ item.promoFreeQuantity }} {{ translate("item gratis") }}
             </small>
             <small v-if="formatOrderItemNote(item.notes)" class="kasir-payment-item-notes">
               {{ formatOrderItemNote(item.notes) }}
@@ -98,10 +92,10 @@ function formatRupiah(value) {
         </div>
 
         <div class="kasir-payment-receipt-totals">
-          <div><span>Subtotal</span><strong>{{ formatRupiah(receipt.subtotal) }}</strong></div>
+          <div><span>{{ translate("Subtotal") }}</span><strong>{{ formatRupiah(receipt.subtotal) }}</strong></div>
           <div v-if="receipt.discountAmount > 0">
             <span>
-              Diskon/Promo
+              {{ translate("Diskon/Promo") }}
               <small v-if="receipt.promoCode">{{ receipt.promoCode }}</small>
             </span>
             <strong>−{{ formatRupiah(receipt.discountAmount) }}</strong>
@@ -115,23 +109,23 @@ function formatRupiah(value) {
             <strong>{{ formatRupiah(receipt.total) }}</strong>
           </div>
           <div v-if="receipt.depositApplied > 0">
-            <span>DP reservasi dipakai</span>
+            <span>{{ translate("DP reservasi dipakai") }}</span>
             <strong>−{{ formatRupiah(receipt.depositApplied) }}</strong>
           </div>
           <div v-if="receipt.depositApplied > 0">
-            <span>Perlu dibayar</span>
+            <span>{{ translate("Perlu dibayar") }}</span>
             <strong>{{ formatRupiah(receipt.amountDue) }}</strong>
           </div>
           <div class="kasir-payment-selected-method">
-            <span>Metode</span>
-            <strong>{{ receipt.paymentMethodTitle || "Pilih metode" }}</strong>
+            <span>{{ translate("Metode") }}</span>
+            <strong>{{ receipt.paymentMethodTitle || translate("Pilih metode") }}</strong>
           </div>
           <div v-if="isCashMethod">
-            <span>Uang diterima</span>
+            <span>{{ translate("Uang diterima") }}</span>
             <strong>{{ formatRupiah(cashReceivedAmount) }}</strong>
           </div>
           <div v-if="isCashMethod && (completed || (cashReceivedAmount > 0 && cashShortfall === 0))">
-            <span>Kembalian</span>
+            <span>{{ translate("Kembalian") }}</span>
             <strong>{{ formatRupiah(cashChangeDue) }}</strong>
           </div>
         </div>
@@ -141,11 +135,11 @@ function formatRupiah(value) {
           <img
             class="kasir-payment-receipt-qr"
             :src="qrScanImage"
-            alt="QR code Saran & Kritik KoPinisi"
+            :alt="translate('QR code Saran & Kritik KoPinisi')"
           />
-          <strong class="kasir-payment-receipt-feedback-title">Saran &amp; Kritik</strong>
+          <strong class="kasir-payment-receipt-feedback-title">{{ translate("Saran & Kritik") }}</strong>
           <p class="kasir-payment-receipt-feedback-copy">
-            Pendapat anda sangat berarti bagi kami ^_^
+            {{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}
           </p>
           <strong>**SUCCESS**</strong>
         </footer>
@@ -156,11 +150,11 @@ function formatRupiah(value) {
       <template v-if="completed">
         <div class="kasir-payment-complete">
           <span class="kasir-payment-check" aria-hidden="true">✓</span>
-          <p class="kasir-payment-eyebrow">TRANSAKSI TERSIMPAN</p>
-          <h1 id="kasir-payment-title">Pembayaran berhasil</h1>
-          <p>Pesanan #{{ receipt.displayOrderNumber ?? receipt.orderId }} dicatat dengan metode {{ receipt.paymentMethodTitle }}.</p>
+          <p class="kasir-payment-eyebrow">{{ translate("TRANSAKSI TERSIMPAN") }}</p>
+          <h1 id="kasir-payment-title">{{ translate("Pembayaran berhasil") }}</h1>
+          <p>{{ translate("Pesanan") }} #{{ receipt.displayOrderNumber ?? receipt.orderId }} {{ translate("dicatat dengan metode") }} {{ receipt.paymentMethodTitle }}.</p>
           <p v-if="receipt.depositApplied > 0">
-            Total {{ formatRupiah(receipt.total) }} · DP dipakai {{ formatRupiah(receipt.depositApplied) }}
+            {{ translate("Total") }} {{ formatRupiah(receipt.total) }} · {{ translate("DP dipakai") }} {{ formatRupiah(receipt.depositApplied) }}
           </p>
           <strong class="kasir-payment-due">{{ formatRupiah(receipt.amountDue) }}</strong>
           <button
@@ -170,35 +164,35 @@ function formatRupiah(value) {
             :disabled="printing"
             @click="emit('print')"
           >
-            {{ printing ? "Mencetak nota..." : "Cetak nota" }}
+            {{ printing ? translate("Mencetak nota...") : translate("Cetak nota") }}
           </button>
-          <button class="kasir-checkout" type="button" @click="emit('finish')">Selesai</button>
+          <button class="kasir-checkout" type="button" @click="emit('finish')">{{ translate("Selesai (aksi)") }}</button>
         </div>
       </template>
       <template v-else>
         <div>
-          <p class="kasir-payment-eyebrow">LANGKAH PEMBAYARAN</p>
-          <h1 id="kasir-payment-title">Pilih metode pembayaran</h1>
+          <p class="kasir-payment-eyebrow">{{ translate("LANGKAH PEMBAYARAN") }}</p>
+          <h1 id="kasir-payment-title">{{ translate("Pilih metode pembayaran") }}</h1>
           <p class="kasir-payment-hint">
             {{ depositApplied > 0
-              ? `DP reservasi ${formatRupiah(depositApplied)} otomatis dipakai. Pilih metode untuk sisa pembayaran.`
-              : "Pilih metode yang digunakan pelanggan, lalu konfirmasi pembayaran." }}
+              ? `${translate("DP reservasi")} ${formatRupiah(depositApplied)} ${translate("otomatis dipakai. Pilih metode untuk sisa pembayaran.")}`
+              : translate("Pilih metode yang digunakan pelanggan, lalu konfirmasi pembayaran.") }}
           </p>
         </div>
 
-        <p v-if="methodsLoading" class="kasir-payment-state" role="status">Memuat metode pembayaran...</p>
+        <p v-if="methodsLoading" class="kasir-payment-state" role="status">{{ translate("Memuat metode pembayaran...") }}</p>
         <div v-else-if="methodsError" class="kasir-payment-error">
-          <button type="button" :disabled="processing" @click="emit('retry')">Coba lagi</button>
+          <button type="button" :disabled="processing" @click="emit('retry')">{{ translate("Coba lagi") }}</button>
         </div>
         <div v-else-if="amountDue <= 0" class="kasir-payment-state">
           {{ depositApplied > 0
-            ? "Saldo DP reservasi menutup seluruh pembayaran. Konfirmasi untuk menyimpan pesanan."
-            : "Diskon/Promo menutup seluruh transaksi. Konfirmasi untuk menyimpan pesanan." }}
+            ? translate("Saldo DP reservasi menutup seluruh pembayaran. Konfirmasi untuk menyimpan pesanan.")
+            : translate("Diskon/Promo menutup seluruh transaksi. Konfirmasi untuk menyimpan pesanan.") }}
         </div>
         <div v-else-if="!paymentMethods.length" class="kasir-payment-state">
-          Belum ada metode pembayaran aktif. Minta Admin menambahkan metode pembayaran.
+          {{ translate("Belum ada metode pembayaran aktif. Minta Admin menambahkan metode pembayaran.") }}
         </div>
-        <div v-else class="kasir-payment-methods" role="group" aria-label="Metode pembayaran">
+        <div v-else class="kasir-payment-methods" role="group" :aria-label="translate('Metode pembayaran')">
           <button
             v-for="method in paymentMethods"
             :key="method.id"
@@ -216,12 +210,12 @@ function formatRupiah(value) {
           </button>
         </div>
 
-        <section v-if="isCashMethod" class="kasir-cash-entry" aria-label="Masukkan nominal tunai">
+        <section v-if="isCashMethod" class="kasir-cash-entry" :aria-label="translate('Masukkan nominal tunai')">
           <div class="kasir-cash-display">
-            <span>Nominal untuk sisa pembayaran</span>
+            <span>{{ translate("Nominal untuk sisa pembayaran") }}</span>
             <output>{{ formatRupiah(cashReceivedAmount) }}</output>
           </div>
-          <div class="kasir-cash-keypad" role="group" aria-label="Numpad tunai">
+          <div class="kasir-cash-keypad" role="group" :aria-label="translate('Numpad tunai')">
             <button
               v-for="digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9']"
               :key="digit"
@@ -238,7 +232,7 @@ function formatRupiah(value) {
             <button
               class="kasir-cash-backspace"
               type="button"
-              aria-label="Hapus digit terakhir"
+              :aria-label="translate('Hapus digit terakhir')"
               :disabled="processing"
               @click="emit('cash-backspace')"
             >
@@ -251,14 +245,14 @@ function formatRupiah(value) {
             role="status"
           >
             {{ cashShortfall > 0
-              ? `Uang kurang ${formatRupiah(cashShortfall)}`
-              : `Kembalian ${formatRupiah(cashChangeDue)}` }}
+              ? `${translate("Uang kurang")} ${formatRupiah(cashShortfall)}`
+              : `${translate("Kembalian")} ${formatRupiah(cashChangeDue)}` }}
           </p>
         </section>
 
         <div class="kasir-payment-actions">
           <button class="kasir-payment-back" type="button" :disabled="processing" @click="emit('back')">
-            Kembali
+            {{ translate("Kembali") }}
           </button>
           <button
             class="kasir-checkout"
@@ -266,7 +260,7 @@ function formatRupiah(value) {
             :disabled="(amountDue > 0 && (!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError))) || processing || (isCashMethod && cashShortfall > 0)"
             @click="emit('confirm')"
           >
-            {{ processing ? "Menyimpan pesanan..." : `Konfirmasi · ${formatRupiah(amountDue)}` }}
+            {{ processing ? translate("Menyimpan pesanan...") : `${translate("Konfirmasi")} · ${formatRupiah(amountDue)}` }}
           </button>
         </div>
       </template>

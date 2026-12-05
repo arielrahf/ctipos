@@ -5,11 +5,22 @@ import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import { getAttendanceCompletion } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
+import { formatRupiah } from "./domain/currency.js";
 import {
   getLoginSessionTimeRemaining,
   LOGIN_SESSION_WARNING_MS
 } from "./domain/loginSession.js";
+import {
+  language,
+  normalizeLanguage,
+  setLanguage,
+  translate
+} from "./domain/language.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
+import {
+  createInventoryRecipeUsageSet,
+  isInventoryRecipeUsed
+} from "./domain/inventoryRecipeUsage.js";
 import {
   canOfferWebPush,
   connectPushNotifications,
@@ -91,6 +102,7 @@ const password = ref("");
 const showPassword = ref(false);
 const rememberMe = ref(false);
 const user = ref(null);
+const languageSaving = ref(false);
 const webPushActive = ref(false);
 const webPushPending = ref(false);
 const activePage = ref("dashboard");
@@ -103,6 +115,8 @@ const selectedArea = ref("waiter");
 const catalogArea = ref("waiter");
 const catalogRows = ref([]);
 const catalogOriginalRows = ref([]);
+const catalogRecipeUsedItems = ref(new Set());
+const catalogRecipeUsageError = ref("");
 const newItemName = ref("");
 const newItemUnit = ref("");
 const catalogPending = ref(false);
@@ -134,13 +148,16 @@ const dashboardSales = ref({
 });
 const dashboardSalesPending = ref(false);
 const dashboardSalesError = ref("");
-const dashboardSalesMonths = Array.from({ length: 12 }, (_, index) => ({
-  value: index + 1,
-  label: new Intl.DateTimeFormat("id-ID", {
-    month: "long",
-    timeZone: "UTC"
-  }).format(new Date(Date.UTC(2020, index, 1)))
-}));
+const dashboardSalesMonths = computed(() => {
+  const locale = language.value === "en" ? "en-US" : "id-ID";
+  return Array.from({ length: 12 }, (_, index) => ({
+    value: index + 1,
+    label: new Intl.DateTimeFormat(locale, {
+      month: "long",
+      timeZone: "UTC"
+    }).format(new Date(Date.UTC(2020, index, 1)))
+  }));
+});
 const dashboardSalesChartYears = Array.from(
   { length: Number(dashboardDate.value.slice(0, 4)) - 1999 },
   (_, index) => Number(dashboardDate.value.slice(0, 4)) - index
@@ -162,7 +179,9 @@ const leaveNotificationError = ref("");
 
 watchForToast(loginError);
 watchForToast(pageError);
-watchForToast(dashboardSalesError);
+watch(dashboardSalesError, message => {
+  if (message) showToast(translate(message));
+});
 watchForToast(shiftSwapNotificationError);
 watchForToast(leaveNotificationError);
 watch(activePage, page => {
@@ -304,7 +323,7 @@ const dashboardSalesChartMonthly = computed(() => {
     const month = Number(day.date.slice(5, 7));
     if (month >= 1 && month <= 12) totals[month - 1] += day.total_sales;
   });
-  return dashboardSalesMonths.map((month, index) => ({
+  return dashboardSalesMonths.value.map((month, index) => ({
     label: month.label,
     total_sales: totals[index]
   }));
@@ -329,8 +348,8 @@ const dashboardSalesChartRows = computed(() =>
 );
 const dashboardSalesChartCaption = computed(() =>
   dashboardSalesChartMode.value === "monthly"
-    ? `Penjualan setelah refund per bulan · ${dashboardSalesChartYear.value}`
-    : `Penjualan setelah refund per hari · 30 hari terakhir di ${dashboardSalesChartYear.value}`
+    ? `${translate("Penjualan setelah refund per bulan")} · ${dashboardSalesChartYear.value}`
+    : `${translate("Penjualan setelah refund per hari")} · ${translate("30 hari terakhir di")} ${dashboardSalesChartYear.value}`
 );
 const operationalDropdown = ref(null);
 const manageDropdown = ref(null);
@@ -421,19 +440,30 @@ function salesDateRange(period) {
 }
 
 function formatCurrency(value) {
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0
-  }).format(Number(value) || 0);
+  return formatRupiah(value);
 }
 
 function formatSalesDate(dateText) {
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     day: "2-digit",
     month: "short",
     timeZone: "UTC"
   }).format(new Date(`${dateText}T12:00:00Z`));
+}
+
+function formatDashboardDate(dateText) {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC"
+  }).format(new Date(`${dateText}T12:00:00Z`));
+}
+
+function formatActivityDate(dateText) {
+  return new Date(dateText).toLocaleString(language.value === "en" ? "en-US" : "id-ID", {
+    timeZone: "Asia/Jakarta"
+  });
 }
 
 function salesBarWidth(amount) {
@@ -468,23 +498,46 @@ function setCatalogRows(items) {
 
 async function loadCatalog(area = catalogArea.value) {
   pageError.value = "";
+  catalogRecipeUsageError.value = "";
+  catalogRecipeUsedItems.value = new Set();
   pagePending.value = true;
   try {
-    const { data, error } = await supabase
-      .from("inventory_catalog_items")
-      .select("id, area, name, unit, sort_order")
-      .eq("area", area)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true });
+    const [catalogResult, recipeUsageResult] = await Promise.all([
+      supabase
+        .from("inventory_catalog_items")
+        .select("id, area, name, unit, sort_order")
+        .eq("area", area)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
+      Promise.resolve(supabase.rpc("get_inventory_recipe_used_items", {
+        p_area: area
+      })).catch(error => ({ data: null, error }))
+    ]);
 
-    if (error) throw error;
-    setCatalogRows(normalizeCatalogItems(data, area));
+    if (catalogResult.error) throw catalogResult.error;
+    setCatalogRows(normalizeCatalogItems(catalogResult.data, area));
+    if (recipeUsageResult.error) {
+      console.error("Gagal memuat penanda bahan resep:", recipeUsageResult.error);
+      catalogRecipeUsageError.value =
+        `Penanda bahan resep gagal dimuat: ${recipeUsageResult.error.message}`;
+    } else {
+      try {
+        catalogRecipeUsedItems.value = createInventoryRecipeUsageSet(recipeUsageResult.data);
+      } catch (error) {
+        console.error("Gagal memuat penanda bahan resep:", error);
+        catalogRecipeUsageError.value = `Penanda bahan resep gagal dimuat: ${error.message}`;
+      }
+    }
   } catch (error) {
-    console.error("Gagal memuat katalog Supabase:", error);
+    console.error("Gagal memuat katalog:", error);
     pageError.value = `Katalog gagal dimuat: ${error.message}`;
   } finally {
     pagePending.value = false;
   }
+}
+
+function isCatalogRecipeUsed(name) {
+  return isInventoryRecipeUsed(name, catalogRecipeUsedItems.value);
 }
 
 async function loadDashboardSales(period = dashboardSalesPeriod.value) {
@@ -504,7 +557,7 @@ async function loadDashboardSales(period = dashboardSalesPeriod.value) {
       !Array.isArray(data.top_products) ||
       !data.order_types
     ) {
-      throw new Error("Format ringkasan penjualan dari Supabase tidak valid.");
+      throw new Error("Format ringkasan penjualan tidak valid.");
     }
 
     dashboardSales.value = {
@@ -555,7 +608,7 @@ async function loadDashboardSalesChart() {
     });
     if (error) throw error;
     if (!data || typeof data !== "object" || !Array.isArray(data.daily_sales)) {
-      throw new Error("Format tren penjualan dari Supabase tidak valid.");
+      throw new Error("Format tren penjualan tidak valid.");
     }
     const dailySales = data.daily_sales.map(day => ({
       date: String(day.date),
@@ -701,7 +754,7 @@ async function loadDashboard() {
     await dashboardDetailLoads;
   } catch (error) {
     console.error("Gagal memuat dashboard:", error);
-    pageError.value = `Dashboard gagal dimuat: ${error.message}`;
+    pageError.value = translate(`Dashboard gagal dimuat: ${error.message}`);
   } finally {
     pagePending.value = false;
   }
@@ -910,6 +963,7 @@ async function configureLoginExpiry(nextUser, freshLogin = false) {
 async function setAuthenticatedUser(nextUser, freshLogin = false) {
   user.value = nextUser;
   if (!nextUser) {
+    setLanguage("id");
     clearLoginExpiry();
     resetLoginForm();
     activePage.value = "dashboard";
@@ -925,6 +979,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   }
 
   const nextRole = nextUser.app_metadata?.role;
+  setLanguage(nextUser.user_metadata?.preferred_language);
   if (nextRole && !Object.hasOwn(roleLabels, nextRole)) {
     clearLoginExpiry();
     await supabase.auth.signOut();
@@ -966,7 +1021,7 @@ async function restoreSession() {
       await setAuthenticatedUser(data.session.user);
     }
   } catch (error) {
-    console.error("Gagal memulihkan sesi Supabase:", error);
+    console.error("Gagal memulihkan sesi:", error);
     loginError.value = `Sesi tidak dapat dipulihkan: ${error.message}`;
   } finally {
     sessionPending.value = false;
@@ -987,7 +1042,7 @@ async function login() {
     await setAuthenticatedUser(data.user, true);
     if (user.value && activePage.value !== "kasir") void loadActivePage();
   } catch (error) {
-    console.error("Login Supabase gagal:", error);
+    console.error("Login gagal:", error);
     const message = error.message === "Invalid login credentials"
       ? "Akun tidak ditemukan"
       : error.message;
@@ -1008,7 +1063,7 @@ async function logout() {
   }
   const { error } = await supabase.auth.signOut();
   if (error) {
-    console.error("Logout Supabase gagal:", error);
+    console.error("Logout gagal:", error);
     pageError.value = `Gagal keluar: ${error.message}`;
     return;
   }
@@ -1034,6 +1089,30 @@ async function toggleWebPushNotifications() {
     pageError.value = `Notifikasi push: ${error.message}`;
   } finally {
     webPushPending.value = false;
+  }
+}
+
+async function changeLanguage(event) {
+  if (!user.value || languageSaving.value) return;
+  const previousLanguage = language.value;
+  const selectedLanguage = typeof event === "string" ? event : event.target.value;
+  const nextLanguage = normalizeLanguage(selectedLanguage);
+  setLanguage(nextLanguage);
+  languageSaving.value = true;
+  pageError.value = "";
+  try {
+    const { data, error } = await supabase.auth.updateUser({
+      data: { preferred_language: nextLanguage }
+    });
+    if (error) throw error;
+    if (!data.user) throw new Error("Profil akun tidak tersedia setelah mengubah bahasa.");
+    user.value = data.user;
+  } catch (error) {
+    console.error("Gagal menyimpan pilihan bahasa akun:", error);
+    setLanguage(previousLanguage);
+    pageError.value = `Pilihan bahasa gagal disimpan: ${error.message}`;
+  } finally {
+    languageSaving.value = false;
   }
 }
 
@@ -1091,7 +1170,7 @@ async function edgeFunctionErrorMessage(error) {
       }
     }
   }
-  return error?.message || "Permintaan backend gagal.";
+  return error?.message || "Permintaan gagal.";
 }
 
 async function refreshBootstrapAvailability() {
@@ -1158,6 +1237,7 @@ function changeInventoryArea(area) {
 
 function handleLoggedOut() {
   user.value = null;
+  setLanguage("id");
   activePage.value = "dashboard";
   pendingShiftSwapNotices.value = [];
   shiftSwapFocusRequestId.value = "";
@@ -1578,15 +1658,15 @@ function startRealtime() {
         window.clearTimeout(realtimeRetryTimer);
         realtimeRetryTimer = null;
       }
-      if (pageError.value.startsWith("Sinkronisasi langsung Supabase gagal")) {
+      if (pageError.value.startsWith("Koneksi data terputus") || pageError.value.startsWith("Data connection lost")) {
         pageError.value = "";
       }
       if (reconnecting) refreshAfterRealtimeReconnect();
       return;
     }
     if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-      console.error("Supabase Realtime gagal:", status);
-      pageError.value = `Sinkronisasi langsung Supabase gagal (${status}). Mencoba menyambungkan ulang dan memuat data secara otomatis.`;
+      console.error("Sinkronisasi langsung gagal:", status);
+      pageError.value = translate("Koneksi data terputus. Mencoba menghubungkan kembali dan memuat ulang secara otomatis.");
       scheduleRealtimeRetry(generation);
     }
   });
@@ -1606,7 +1686,7 @@ function stopRealtime() {
   realtimeChannel = null;
   realtimeRetryDelay = 1000;
   realtimeEverConnected = false;
-  if (pageError.value.startsWith("Sinkronisasi langsung Supabase gagal")) {
+  if (pageError.value.startsWith("Koneksi data terputus") || pageError.value.startsWith("Data connection lost")) {
     pageError.value = "";
   }
   if (channel && supabase) void supabase.removeChannel(channel);
@@ -1820,6 +1900,7 @@ onMounted(async () => {
       return;
     }
     user.value = session.user;
+    setLanguage(session.user.user_metadata?.preferred_language);
     startRealtime();
   });
   authSubscription = data.subscription;
@@ -1925,7 +2006,7 @@ onUnmounted(() => {
       <p class="muted">Gunakan akun yang terdaftar untuk melanjutkan.</p>
 
       <div v-if="supabaseConfigMissing" class="notice warning">
-        Supabase belum dikonfigurasi. Salin `.env.example` ke `.env.local`, lalu isi URL dan publishable key Supabase.
+        {{ translate("Layanan aplikasi belum tersedia. Hubungi administrator.") }}
       </div>
 
       <form class="login-form" autocomplete="on" @submit.prevent="login">
@@ -1985,7 +2066,14 @@ onUnmounted(() => {
   </main>
 
   <div v-else-if="role === 'Kasir'" class="kasir-only-shell">
-    <KasirPage :employee-name="displayName" :employee-id="user?.id || ''" @logout="logout" />
+    <KasirPage
+      :employee-name="displayName"
+      :employee-id="user?.id || ''"
+      :language="language"
+      :language-saving="languageSaving"
+      @language-change="changeLanguage"
+      @logout="logout"
+    />
   </div>
 
   <div v-else class="app-shell">
@@ -1994,10 +2082,21 @@ onUnmounted(() => {
         <img :src="logoUrl" alt="" class="brand-logo" />
         <span>
           <strong>KoPinisi Hub</strong>
-          <small>Ruang Kerja Tim KoPinisi</small>
+          <small>{{ translate("Ruang Kerja Tim KoPinisi") }}</small>
         </span>
       </a>
       <div class="user-panel">
+        <label class="language-control">
+          <select
+            :value="language"
+            aria-label="Language"
+            :disabled="languageSaving"
+            @change="changeLanguage"
+          >
+            <option value="id">ID</option>
+            <option value="en">EN</option>
+          </select>
+        </label>
         <span class="user-identity">
           <strong>{{ displayName }}</strong>
           <small>{{ roleLabels[role] || role }}</small>
@@ -2011,7 +2110,7 @@ onUnmounted(() => {
         >
           {{ webPushButtonLabel }}
         </button>
-        <button class="secondary-button" type="button" @click="logout">Keluar</button>
+        <button class="secondary-button" type="button" @click="logout">{{ translate("Keluar") }}</button>
       </div>
     </header>
 
@@ -2024,7 +2123,7 @@ onUnmounted(() => {
           :class="{ active: activePage === page.id }"
           @click="navigateTo(page.id)"
         >
-          {{ page.label }}
+          {{ translate(page.label) }}
         </button>
         <details
           v-if="operationalPages.length"
@@ -2034,7 +2133,7 @@ onUnmounted(() => {
           @toggle="toggleNavigationDropdown('operational', $event)"
         >
           <summary :class="{ active: operationalPages.some(page => activePage === page.id) }">
-            Operasional
+            {{ translate("Operasional") }}
           </summary>
           <div class="nav-dropdown-menu desktop-nav-dropdown-menu">
             <button
@@ -2045,7 +2144,7 @@ onUnmounted(() => {
               :aria-current="activePage === page.id ? 'page' : undefined"
               @click="navigateTo(page.id)"
             >
-              {{ page.label }}
+              {{ translate(page.label) }}
             </button>
           </div>
         </details>
@@ -2056,7 +2155,7 @@ onUnmounted(() => {
           :class="{ active: activePage === page.id }"
           @click="navigateTo(page.id)"
         >
-          <span>{{ page.label }}</span>
+          <span>{{ translate(page.label) }}</span>
         </button>
         <details
           v-if="managementPages.length"
@@ -2066,7 +2165,7 @@ onUnmounted(() => {
           @toggle="toggleNavigationDropdown('manage', $event)"
         >
           <summary :class="{ active: managementPages.some(page => activePage === page.id) }">
-            Kelola
+            {{ translate("Kelola") }}
           </summary>
           <div class="nav-dropdown-menu desktop-nav-dropdown-menu">
             <button
@@ -2077,7 +2176,7 @@ onUnmounted(() => {
               :aria-current="activePage === page.id ? 'page' : undefined"
               @click="navigateTo(page.id)"
             >
-              {{ page.label }}
+              {{ translate(page.label) }}
             </button>
           </div>
         </details>
@@ -2097,7 +2196,7 @@ onUnmounted(() => {
             :aria-current="activePage === page.id ? 'page' : undefined"
             @click="navigateTo(page.id)"
           >
-            {{ page.label }}
+            {{ translate(page.label) }}
           </button>
         </div>
         <div
@@ -2113,7 +2212,7 @@ onUnmounted(() => {
             :aria-current="activePage === page.id ? 'page' : undefined"
             @click="navigateTo(page.id)"
           >
-            {{ page.label }}
+            {{ translate(page.label) }}
           </button>
         </div>
       </Teleport>
@@ -2122,25 +2221,25 @@ onUnmounted(() => {
         <section v-if="activePage === 'dashboard'" class="page-section">
           <div class="section-heading">
             <div>
-              <p class="eyebrow">RINGKASAN HARI INI</p>
+              <p class="eyebrow">{{ translate("RINGKASAN HARI INI") }}</p>
               <h1>Dashboard</h1>
-              <p class="muted">{{ dashboardDate }} · zona waktu Asia/Jakarta</p>
+              <p class="muted">{{ formatDashboardDate(dashboardDate) }} · {{ translate("zona waktu Asia/Jakarta") }}</p>
             </div>
             <button class="primary-button" type="button" @click="navigateTo('inventory')">
-              Isi inventory
+              {{ translate("Isi inventory") }}
             </button>
           </div>
           <div v-if="isTester" class="notice">
-            Mode Testing: aktivitas inventory tetap lokal; katalog dan jadwal shift mengikuti konfigurasi bersama Admin.
+            {{ translate("Mode Testing: aktivitas inventory tetap lokal; katalog dan jadwal shift mengikuti konfigurasi bersama Admin.") }}
           </div>
           <section v-if="isAdmin" class="dashboard-sales">
             <div class="dashboard-sales-heading">
               <div>
-                <p class="eyebrow">RINGKASAN PENJUALAN</p>
-                <h2>Penjualan {{ dashboardSalesPeriod === "today" ? "hari ini" : dashboardSalesPeriod === "7days" ? "7 hari terakhir" : "bulan ini" }}</h2>
-                <p class="muted">Tanggal mengikuti zona waktu Asia/Jakarta.</p>
+                <p class="eyebrow">{{ translate("RINGKASAN PENJUALAN") }}</p>
+                <h2>{{ translate("Penjualan") }} {{ translate(dashboardSalesPeriod === "today" ? "hari ini" : dashboardSalesPeriod === "7days" ? "7 hari terakhir" : "bulan ini") }}</h2>
+                <p class="muted">{{ translate("Tanggal mengikuti zona waktu Asia/Jakarta.") }}</p>
               </div>
-              <div class="dashboard-period-filter" role="group" aria-label="Periode penjualan">
+              <div class="dashboard-period-filter" role="group" :aria-label="translate('Periode penjualan')">
                 <button
                   v-for="period in dashboardSalesPeriods"
                   :key="period.id"
@@ -2150,32 +2249,32 @@ onUnmounted(() => {
                   :disabled="dashboardSalesPending"
                   @click="selectDashboardSalesPeriod(period.id)"
                 >
-                  {{ period.label }}
+                  {{ translate(period.label) }}
                 </button>
               </div>
             </div>
             <div v-if="dashboardSalesError" class="dashboard-sales-error-actions">
               <button class="dashboard-retry" type="button" :disabled="dashboardSalesPending" @click="loadDashboardSales()">
-                Coba lagi
+                {{ translate("Coba lagi") }}
               </button>
             </div>
-            <p v-else-if="dashboardSalesPending" class="muted">Memuat ringkasan penjualan...</p>
+            <p v-else-if="dashboardSalesPending" class="muted">{{ translate("Memuat ringkasan penjualan...") }}</p>
             <template v-else>
               <div class="dashboard-sales-stats">
                 <article class="card dashboard-sales-stat highlight">
-                  <small>Penjualan setelah refund</small>
+                  <small>{{ translate("Penjualan setelah refund") }}</small>
                   <strong>{{ formatCurrency(dashboardSales.total_sales) }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">
-                  <small>Transaksi</small>
+                  <small>{{ translate("Transaksi") }}</small>
                   <strong>{{ dashboardSales.order_count }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">
-                  <small>Rata-rata penjualan per menu</small>
+                  <small>{{ translate("Rata-rata penjualan per menu") }}</small>
                   <strong>{{ dashboardAveragePerMenu === null ? "—" : formatCurrency(dashboardAveragePerMenu) }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">
-                  <small>Menu terjual</small>
+                  <small>{{ translate("Menu terjual") }}</small>
                   <strong>{{ dashboardSales.items_sold }}</strong>
                 </article>
               </div>
@@ -2183,11 +2282,11 @@ onUnmounted(() => {
                 <section class="card dashboard-sales-panel">
                   <div class="dashboard-sales-chart-heading">
                     <div>
-                      <h2>Tren penjualan</h2>
+                      <h2>{{ translate("Tren penjualan") }}</h2>
                       <p class="muted">{{ dashboardSalesChartCaption }}</p>
                     </div>
                     <div class="dashboard-sales-chart-controls">
-                      <div class="dashboard-period-filter" role="group" aria-label="Tampilan grafik penjualan">
+                      <div class="dashboard-period-filter" role="group" :aria-label="translate('Tampilan grafik penjualan')">
                         <button
                           v-for="mode in dashboardSalesChartModes"
                           :key="mode.id"
@@ -2197,11 +2296,11 @@ onUnmounted(() => {
                           :disabled="dashboardSalesChartPending"
                           @click="selectDashboardSalesChartMode(mode.id)"
                         >
-                          {{ mode.label }}
+                          {{ translate(mode.label) }}
                         </button>
                       </div>
                       <label class="dashboard-sales-chart-year">
-                        <span>Tahun</span>
+                        <span>{{ translate("Tahun") }}</span>
                         <select
                           v-model.number="dashboardSalesChartYear"
                           :disabled="dashboardSalesChartPending"
@@ -2215,21 +2314,21 @@ onUnmounted(() => {
                     </div>
                   </div>
                   <div v-if="dashboardSalesChartError" class="dashboard-sales-error-actions">
-                    <p class="dashboard-sales-chart-error">{{ dashboardSalesChartError }}</p>
+                    <p class="dashboard-sales-chart-error">{{ translate(dashboardSalesChartError) }}</p>
                     <button
                       class="dashboard-retry"
                       type="button"
                       :disabled="dashboardSalesChartPending"
                       @click="loadDashboardSalesChart"
                     >
-                      Coba lagi
+                      {{ translate("Coba lagi") }}
                     </button>
                   </div>
                   <p v-else-if="dashboardSalesChartPending" class="muted">
-                    Memuat tren penjualan {{ dashboardSalesChartYear }}...
+                    {{ translate("Memuat tren penjualan") }} {{ dashboardSalesChartYear }}...
                   </p>
                   <p v-else-if="!dashboardSalesChartRows.length" class="muted">
-                    Belum ada data penjualan.
+                    {{ translate("Belum ada data penjualan.") }}
                   </p>
                   <div v-else class="dashboard-sales-chart">
                     <div v-for="row in dashboardSalesChartRows" :key="row.label" class="dashboard-sales-chart-row">
@@ -2242,21 +2341,21 @@ onUnmounted(() => {
                   </div>
                 </section>
                 <section class="card dashboard-sales-panel">
-                  <h2>Menu terlaris</h2>
-                  <p v-if="!dashboardSales.top_products.length" class="muted">Belum ada menu terjual.</p>
+                  <h2>{{ translate("Menu terlaris") }}</h2>
+                  <p v-if="!dashboardSales.top_products.length" class="muted">{{ translate("Belum ada menu terjual.") }}</p>
                   <ol v-else class="dashboard-top-products">
                     <li v-for="product in dashboardSales.top_products" :key="product.name">
-                      <span><strong>{{ product.name }}</strong><small>{{ product.quantity_sold }} item</small></span>
+                      <span><strong>{{ product.name }}</strong><small>{{ product.quantity_sold }} {{ translate("barang") }}</small></span>
                       <strong>{{ formatCurrency(product.sales_total) }}</strong>
                     </li>
                   </ol>
-                  <h3 class="dashboard-order-type-title">Jenis pesanan</h3>
+                  <h3 class="dashboard-order-type-title">{{ translate("Jenis pesanan") }}</h3>
                   <div class="dashboard-order-type-row">
-                    <span>Dine In · {{ dashboardSales.order_types["Dine In"].order_count }} transaksi</span>
+                    <span>{{ translate("Dine In") }} · {{ dashboardSales.order_types["Dine In"].order_count }} {{ translate("Transaksi").toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }}</span>
                     <strong>{{ formatCurrency(dashboardSales.order_types["Dine In"].total_sales) }}</strong>
                   </div>
                   <div class="dashboard-order-type-row">
-                    <span>Take Away · {{ dashboardSales.order_types["Take Away"].order_count }} transaksi</span>
+                    <span>{{ translate("Take Away") }} · {{ dashboardSales.order_types["Take Away"].order_count }} {{ translate("Transaksi").toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }}</span>
                     <strong>{{ formatCurrency(dashboardSales.order_types["Take Away"].total_sales) }}</strong>
                   </div>
                 </section>
@@ -2264,37 +2363,37 @@ onUnmounted(() => {
             </template>
           </section>
           <p v-if="dashboardShift" class="notice">
-            Hari ini: <strong>{{ dashboardShift }}</strong>
+            {{ translate("Hari ini") }}: <strong>{{ dashboardShift }}</strong>
           </p>
           <section v-if="bootstrapAvailable" class="card bootstrap-card">
-            <h2>Aktivasi admin pertama</h2>
-            <p class="muted">Gunakan hanya pada akun yang sudah disiapkan sebagai admin di konfigurasi backend.</p>
+            <h2>{{ translate("Aktivasi admin pertama") }}</h2>
+            <p class="muted">{{ translate("Gunakan hanya pada akun yang sudah ditetapkan untuk menjadi Admin.") }}</p>
             <button class="primary-button" type="button" :disabled="bootstrapPending" @click="bootstrapAdmin">
-              {{ bootstrapPending ? "Mengaktifkan..." : "Jadikan akun ini admin pertama" }}
+              {{ translate(bootstrapPending ? "Mengaktifkan..." : "Jadikan akun ini admin pertama") }}
             </button>
           </section>
-          <p v-if="pagePending" class="muted">Memuat ringkasan...</p>
+          <p v-if="pagePending" class="muted">{{ translate("Memuat ringkasan...") }}</p>
           <div v-else>
             <section class="dashboard-attendance-summary">
               <div class="dashboard-attendance-stats">
                 <section class="card dashboard-stat">
-                  <small>Clock In</small>
-                  <strong v-if="dashboardAttendanceStatus === 'loading'">Memeriksa...</strong>
+                  <small>{{ translate("Clock In") }}</small>
+                  <strong v-if="dashboardAttendanceStatus === 'loading'">{{ translate("Memeriksa...") }}</strong>
                   <strong v-else-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error" :title="dashboardAttendanceError">
-                    Gagal dimuat
+                    {{ translate("Gagal dimuat") }}
                   </strong>
                   <strong v-else :class="dashboardClockInDone ? 'attendance-present' : 'attendance-absent'">
-                    {{ dashboardClockInDone ? "Sudah" : "Belum" }}
+                    {{ translate(dashboardClockInDone ? "Sudah" : "Belum") }}
                   </strong>
                 </section>
                 <section class="card dashboard-stat">
-                  <small>Clock Out</small>
-                  <strong v-if="dashboardAttendanceStatus === 'loading'">Memeriksa...</strong>
+                  <small>{{ translate("Clock Out") }}</small>
+                  <strong v-if="dashboardAttendanceStatus === 'loading'">{{ translate("Memeriksa...") }}</strong>
                   <strong v-else-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error" :title="dashboardAttendanceError">
-                    Gagal dimuat
+                    {{ translate("Gagal dimuat") }}
                   </strong>
                   <strong v-else :class="dashboardClockOutDone ? 'attendance-present' : 'attendance-absent'">
-                    {{ dashboardClockOutDone ? "Sudah" : "Belum" }}
+                    {{ translate(dashboardClockOutDone ? "Sudah" : "Belum") }}
                   </strong>
                 </section>
               </div>
@@ -2304,25 +2403,25 @@ onUnmounted(() => {
             </section>
             <div class="dashboard-stats">
               <section class="card dashboard-stat">
-                <small>Opening {{ isTester ? dashboardDate : "hari ini" }}</small>
-                <strong>{{ dashboardOpeningSubmitted ? "Submitted" : "Belum" }}</strong>
+                <small>{{ translate("Opening") }} {{ isTester ? formatDashboardDate(dashboardDate) : translate("hari ini") }}</small>
+                <strong>{{ translate(dashboardOpeningSubmitted ? "Submitted" : "Belum") }}</strong>
               </section>
               <section class="card dashboard-stat">
-                <small>Closing {{ isTester ? dashboardDate : "hari ini" }}</small>
-                <strong>{{ dashboardClosingSubmitted ? "Submitted" : "Belum" }}</strong>
+                <small>{{ translate("Closing") }} {{ isTester ? formatDashboardDate(dashboardDate) : translate("hari ini") }}</small>
+                <strong>{{ translate(dashboardClosingSubmitted ? "Submitted" : "Belum") }}</strong>
               </section>
               <section class="card dashboard-stat">
-                <small>Total barang · {{ areaLabels[selectedArea] }}</small>
+                <small>{{ translate("Total barang") }} · {{ translate(areaLabels[selectedArea]) }}</small>
                 <strong>{{ dashboardCatalogCount }}</strong>
               </section>
             </div>
           </div>
           <section class="card dashboard-activity">
             <div class="card-heading">
-              <h2>Aktivitas terbaru</h2>
-              <span v-if="pagePending" class="muted">Memuat...</span>
+              <h2>{{ translate("Aktivitas terbaru") }}</h2>
+              <span v-if="pagePending" class="muted">{{ translate("Memuat...") }}</span>
             </div>
-            <p v-if="!pagePending && !dashboardRows.length" class="muted">Belum ada aktivitas.</p>
+            <p v-if="!pagePending && !dashboardRows.length" class="muted">{{ translate("Belum ada aktivitas.") }}</p>
             <ul v-else class="activity-list">
               <li
                 v-for="(row, index) in dashboardRows.filter(item =>
@@ -2333,9 +2432,9 @@ onUnmounted(() => {
                 <span>
                   <strong>{{ row.shift }}</strong> · {{ areaLabels[row.area] || row.area }}
                   <small v-if="row.submitted_at">
-                    · {{ new Date(row.submitted_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) }}
+                    · {{ formatActivityDate(row.submitted_at) }}
                   </small>
-                  · oleh {{ row.submitted_by_name || "Pengguna" }}
+                  · {{ translate("oleh") }} {{ row.submitted_by_name || translate("Pengguna") }}
                 </span>
               </li>
             </ul>
@@ -2466,15 +2565,18 @@ onUnmounted(() => {
         <section v-else-if="activePage === 'catalog'" class="page-section">
           <div class="section-heading">
             <div>
-              <p class="eyebrow">KATALOG INVENTORY</p>
-              <h1>Kelola Barang</h1>
+              <p class="eyebrow">{{ translate("KATALOG INVENTORY") }}</p>
+              <h1>{{ translate("Kelola Barang") }}</h1>
               <p class="muted">
-                {{ isAdmin ? "Perubahan tersimpan ke katalog Supabase bersama." : "Katalog mengikuti perubahan Admin dan bersifat hanya-baca." }}
+                {{ translate(isAdmin ? "Perubahan disimpan ke katalog bersama." : "Katalog mengikuti perubahan Admin dan bersifat hanya-baca.") }}
               </p>
             </div>
           </div>
           <p v-if="isTester" class="notice">
-            Testing menggunakan katalog bersama terbaru. Perubahan data uji tetap terpisah dari katalog operasional.
+            {{ translate("Testing menggunakan katalog bersama terbaru. Perubahan data uji tetap terpisah dari katalog operasional.") }}
+          </p>
+          <p v-if="catalogRecipeUsageError" class="notice warning" role="status">
+            {{ catalogRecipeUsageError }}
           </p>
           <div class="area-tabs" role="group" aria-label="Pilih area katalog">
             <button
@@ -2501,7 +2603,16 @@ onUnmounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="(item, index) in catalogRows" :key="item.id || `new-${index}`">
-                    <td><input v-model="item.name" :aria-label="`Nama barang ${index + 1}`" maxlength="120" :disabled="!isAdmin" /></td>
+                    <td>
+                      <input
+                        v-model="item.name"
+                        :aria-label="`Nama barang ${index + 1}`"
+                        :class="{ 'catalog-recipe-used': isCatalogRecipeUsed(item.name) }"
+                        :title="isCatalogRecipeUsed(item.name) ? 'Digunakan dalam resep' : undefined"
+                        maxlength="120"
+                        :disabled="!isAdmin"
+                      />
+                    </td>
                     <td><input v-model="item.unit" :aria-label="`Satuan barang ${index + 1}`" maxlength="40" :disabled="!isAdmin" /></td>
                     <td v-if="isAdmin"><button class="text-button" type="button" @click="removeCatalogItem(index)">Hapus</button></td>
                   </tr>
@@ -2522,7 +2633,7 @@ onUnmounted(() => {
 
         <section v-else class="page-section">
           <p class="eyebrow">DALAM PROSES MIGRASI</p>
-          <h1>{{ visiblePages.find(page => page.id === activePage)?.label }}</h1>
+          <h1>{{ translate(visiblePages.find(page => page.id === activePage)?.label) }}</h1>
           <div class="notice warning">
             Halaman ini belum dipindahkan ke Vue. Versi lama tetap tersedia di aplikasi sebelumnya; jangan gunakan halaman ini untuk operasional dulu.
           </div>
@@ -2534,6 +2645,48 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.catalog-recipe-used {
+  border-color: #54a66b !important;
+  background: #e2f5e8 !important;
+  color: #17613a !important;
+}
+.language-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  color: #33464d;
+}
+.language-control::after {
+  position: absolute;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  pointer-events: none;
+  transform: translateY(-2px) rotate(45deg);
+}
+.language-control select {
+  min-height: 36px;
+  padding: 4px 17px 4px 2px;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  transition: color 150ms ease;
+}
+.language-control:hover { color: #17613a; }
+.language-control select:focus-visible {
+  outline: 0;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.language-control select:disabled { cursor: wait; opacity: .6; }
+
 .shift-swap-notification-overlay {
   position: fixed;
   z-index: 3400;

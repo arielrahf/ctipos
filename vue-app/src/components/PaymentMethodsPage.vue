@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -36,7 +37,7 @@ function validateTitle(value) {
 
 async function loadMethods() {
   if (!supabase) {
-    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
     return;
   }
 
@@ -74,7 +75,7 @@ async function addMethod() {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const nextSortOrder = methods.value.reduce(
       (maximum, method) => Math.max(maximum, Number(method.sort_order) || 0),
       -1
@@ -121,7 +122,7 @@ async function saveMethod(method) {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { data: updated, error } = await supabase
       .from("payment_methods")
       .update({
@@ -152,8 +153,8 @@ async function saveMethod(method) {
 async function deleteMethod(method) {
   if (saving.value) return;
   const confirmed = await requestConfirmation(
-    `Hapus metode pembayaran "${method.title}"? Nota pesanan lama tetap menyimpan nama metode yang dipakai.`,
-    { confirmLabel: "Hapus metode", tone: "danger" }
+    `${translate("Hapus metode pembayaran")} "${method.title}"? ${translate("Nota pesanan lama tetap menyimpan nama metode yang dipakai.")}`,
+    { confirmLabel: translate("Hapus metode"), tone: "danger" }
   );
   if (!confirmed) return;
 
@@ -162,7 +163,7 @@ async function deleteMethod(method) {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { error } = await supabase
       .from("payment_methods")
       .delete()
@@ -202,48 +203,48 @@ onBeforeUnmount(() => {
   <section class="page-section payment-methods-page">
     <header class="section-heading">
       <div>
-        <p class="eyebrow">PENGATURAN KASIR</p>
-        <h1>Payment Methods</h1>
-        <p class="muted">Atur pilihan metode pembayaran yang tampil saat Kasir menyelesaikan checkout.</p>
+        <p class="eyebrow">{{ translate("PENGATURAN KASIR") }}</p>
+        <h1>{{ translate("Metode Pembayaran") }}</h1>
+        <p class="muted">{{ translate("Atur pilihan metode pembayaran yang tampil saat Kasir menyelesaikan checkout.") }}</p>
       </div>
       <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadMethods">
-        {{ loading ? "Memuat..." : "Muat ulang" }}
+        {{ loading ? translate("Memuat...") : translate("Muat ulang") }}
       </button>
     </header>
 
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
 
     <section class="card payment-method-create">
-      <h2>Tambah Metode Pembayaran</h2>
+      <h2>{{ translate("Tambah Metode Pembayaran") }}</h2>
       <form class="payment-method-create-form" @submit.prevent="addMethod">
         <label>
-          Judul metode pembayaran
+          {{ translate("Judul metode pembayaran") }}
           <input
             v-model="newTitle"
             maxlength="80"
-            placeholder="Contoh: Tunai, QRIS, Transfer Bank"
+            :placeholder="translate('Contoh: Tunai, QRIS, Transfer Bank')"
             :disabled="saving"
             required
           />
         </label>
         <button class="primary-button" type="submit" :disabled="saving">
-          {{ saving ? "Menyimpan..." : "Tambah metode" }}
+          {{ saving ? translate("Menyimpan...") : translate("Tambah metode") }}
         </button>
       </form>
     </section>
 
     <section class="card">
       <div class="payment-method-list-heading">
-        <h2>Daftar Metode Pembayaran</h2>
-        <span>{{ methods.length }} metode</span>
+        <h2>{{ translate("Daftar Metode Pembayaran") }}</h2>
+        <span>{{ methods.length }} {{ translate("metode") }}</span>
       </div>
-      <p v-if="loading && !methods.length" class="muted">Memuat daftar metode...</p>
-      <p v-else-if="!methods.length" class="muted">Belum ada metode pembayaran.</p>
+      <p v-if="loading && !methods.length" class="muted">{{ translate("Memuat daftar metode...") }}</p>
+      <p v-else-if="!methods.length" class="muted">{{ translate("Belum ada metode pembayaran.") }}</p>
       <div v-else class="payment-method-list">
         <article v-for="method in methods" :key="method.id" class="payment-method-entry">
           <div class="payment-method-fields">
             <label>
-              Judul
+              {{ translate("Judul") }}
               <input v-model="drafts[String(method.id)].title" maxlength="80" :disabled="saving" />
             </label>
             <label class="payment-method-active">
@@ -252,12 +253,12 @@ onBeforeUnmount(() => {
                 type="checkbox"
                 :disabled="saving"
               />
-              Aktif di Kasir
+              {{ translate("Aktif di Kasir") }}
             </label>
           </div>
           <div class="payment-method-actions">
             <button class="primary-button" type="button" :disabled="saving" @click="saveMethod(method)">
-              {{ saving ? "Menyimpan..." : "Simpan" }}
+              {{ saving ? translate("Menyimpan...") : translate("Simpan") }}
             </button>
             <button
               class="payment-method-delete"
@@ -265,7 +266,7 @@ onBeforeUnmount(() => {
               :disabled="saving"
               @click="deleteMethod(method)"
             >
-              {{ deletingId === method.id ? "Menghapus..." : "Hapus" }}
+              {{ deletingId === method.id ? translate("Menghapus...") : translate("Hapus") }}
             </button>
           </div>
         </article>

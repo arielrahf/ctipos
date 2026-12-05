@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import { isScheduleEmployeeRow } from "../domain/scheduleExcel.js";
 import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdentity.js";
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
@@ -260,7 +261,7 @@ function scheduleDates(weekStart) {
 }
 
 function dateLabel(date) {
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     weekday: "long",
     day: "2-digit",
     month: "long",
@@ -565,6 +566,13 @@ function accountOptionLabel(account) {
     ? `${displayName} · ${email}`
     : displayName || email;
   return account.role ? `${identity} · ${account.role}` : identity;
+}
+
+function selectedAccountDisplayName(employee) {
+  const account = accounts.value.find(item =>
+    item.id === String(employee.account_id || "")
+  );
+  return account ? accountName(account) : employee.name;
 }
 
 async function loadAccounts() {
@@ -910,9 +918,9 @@ onUnmounted(() => {
   <section class="page-section">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">PENJADWALAN TIM</p>
-        <h1>Jadwal Shift</h1>
-        <p class="muted">Lihat jadwal shift mingguan.</p>
+        <p class="eyebrow">{{ translate("PENJADWALAN TIM") }}</p>
+        <h1>{{ translate("Jadwal Shift") }}</h1>
+        <p class="muted">{{ translate("Lihat jadwal shift mingguan.") }}</p>
         <p class="muted shift-hours-description">{{ SHIFT_HOURS_DESCRIPTION }}</p>
       </div>
       <button
@@ -921,24 +929,24 @@ onUnmounted(() => {
         :disabled="pending || saving || hasUnsavedChanges || isPendingPreview"
         @click="loadSchedule()"
       >
-        Muat ulang
+        {{ translate("Muat ulang") }}
       </button>
     </div>
 
     <section v-if="canManage" class="card schedule-upload">
-      <strong>Unggah jadwal mingguan</strong>
-      <p class="muted">Format .xlsx dengan kolom Nama, Divisi, dan tanggal shift Senin sampai Minggu.</p>
-      <p class="muted">File hanya dibaca untuk pratinjau. Submit Jadwal Excel mengunggah jadwal; pemetaan akun dan perubahan shift disimpan terpisah.</p>
+      <strong>{{ translate("Unggah jadwal mingguan") }}</strong>
+      <p class="muted">{{ translate("Format .xlsx dengan kolom Nama, Divisi, dan tanggal shift Senin sampai Minggu.") }}</p>
+      <p class="muted">{{ translate("File hanya dibaca untuk pratinjau. Submit Jadwal Excel mengunggah jadwal; pemetaan akun dan perubahan shift disimpan terpisah.") }}</p>
       <p v-if="accountsError" class="schedule-account-error" role="alert">{{ accountsError }}</p>
-      <input type="file" accept=".xlsx" aria-label="Pilih file jadwal Excel" @change="readFile($event.target.files?.[0])" />
+      <input type="file" accept=".xlsx" :aria-label="translate('Pilih file jadwal Excel')" @change="readFile($event.target.files?.[0])" />
     </section>
 
     <p v-if="statusMessage" class="notice" :class="{ 'notice-success': statusType === 'success' }">{{ statusMessage }}</p>
-    <p v-if="hasUnsavedChanges" class="notice" role="status">Ada perubahan jadwal yang belum disimpan.</p>
-    <p v-if="swapRequestsPending" class="muted" role="status">Memuat permintaan tukar shift...</p>
-    <p v-if="leaveRequestsPending" class="muted" role="status">Memuat pengajuan izin...</p>
+    <p v-if="hasUnsavedChanges" class="notice" role="status">{{ translate("Ada perubahan jadwal yang belum disimpan.") }}</p>
+    <p v-if="swapRequestsPending" class="muted" role="status">{{ translate("Memuat permintaan tukar shift...") }}</p>
+    <p v-if="leaveRequestsPending" class="muted" role="status">{{ translate("Memuat pengajuan izin...") }}</p>
     <section v-if="pendingLeaveRequests.length" class="card shift-swap-requests">
-      <h2>Pengajuan izin menunggu keputusan</h2>
+      <h2>{{ translate("Pengajuan izin menunggu keputusan") }}</h2>
       <article v-for="request in pendingLeaveRequests" :key="request.id" class="shift-swap-request">
         <div class="leave-request-details">
           <strong>{{ request.employee_name }} · {{ dateLabel(request.leave_date) }} ({{ request.shift_code }})</strong>
@@ -951,7 +959,7 @@ onUnmounted(() => {
             :disabled="leaveActionPending || hasUnsavedChanges || saving || isPendingPreview"
             @click="respondToLeaveRequest(request, true)"
           >
-            Terima izin
+            {{ translate("Terima izin") }}
           </button>
           <button
             class="secondary-button"
@@ -959,27 +967,27 @@ onUnmounted(() => {
             :disabled="leaveActionPending || hasUnsavedChanges || saving || isPendingPreview"
             @click="respondToLeaveRequest(request, false)"
           >
-            Tolak
+            {{ translate("Tolak") }}
           </button>
         </div>
       </article>
     </section>
     <section v-if="myPendingLeaveRequests.length" class="card shift-swap-requests">
-      <h2>Pengajuan izin kamu</h2>
+      <h2>{{ translate("Pengajuan izin kamu") }}</h2>
       <p v-for="request in myPendingLeaveRequests" :key="request.id" class="muted">
-        {{ dateLabel(request.leave_date) }} · Menunggu persetujuan Admin.
-        Alasan: {{ request.reason }}
+        {{ dateLabel(request.leave_date) }} · {{ translate("Menunggu persetujuan Admin.") }}
+        {{ translate("Alasan:") }} {{ request.reason }}
       </p>
     </section>
     <section v-if="myCompletedLeaveRequests.length" class="card shift-swap-requests">
-      <h2>Status izin kamu</h2>
+      <h2>{{ translate("Status izin kamu") }}</h2>
       <p v-for="request in myCompletedLeaveRequests" :key="request.id" class="muted">
         {{ dateLabel(request.leave_date) }} ·
-        {{ request.status === "approved" ? "Disetujui · shift ditandai IZIN" : "Ditolak" }}.
+        {{ translate(request.status === "approved" ? "Disetujui · shift ditandai IZIN" : "Ditolak") }}.
       </p>
     </section>
     <section v-if="receivedPendingSwapRequests.length" class="card shift-swap-requests">
-      <h2>Permintaan tukar shift untukmu</h2>
+      <h2>{{ translate("Permintaan tukar shift untukmu") }}</h2>
       <article v-for="request in receivedPendingSwapRequests" :key="request.id" class="shift-swap-request">
         <div>
           <strong>{{ request.requester_employee_name }}</strong>
@@ -994,7 +1002,7 @@ onUnmounted(() => {
             :disabled="swapActionPending || hasUnsavedChanges || saving || isPendingPreview"
             @click="respondToShiftSwap(request, true)"
           >
-            Terima
+            {{ translate("Terima") }}
           </button>
           <button
             class="secondary-button"
@@ -1002,39 +1010,39 @@ onUnmounted(() => {
             :disabled="swapActionPending || hasUnsavedChanges || saving || isPendingPreview"
             @click="respondToShiftSwap(request, false)"
           >
-            Tolak
+            {{ translate("Tolak") }}
           </button>
         </div>
       </article>
     </section>
     <section v-if="sentPendingSwapRequests.length" class="card shift-swap-requests">
-      <h2>Permintaan yang kamu ajukan</h2>
+      <h2>{{ translate("Permintaan yang kamu ajukan") }}</h2>
       <p v-for="request in sentPendingSwapRequests" :key="request.id" class="muted">
-        Menunggu konfirmasi {{ request.recipient_employee_name }} · {{ dateLabel(request.shift_date) }}.
+        {{ translate("Menunggu konfirmasi") }} {{ request.recipient_employee_name }} · {{ dateLabel(request.shift_date) }}.
       </p>
     </section>
     <section v-if="completedSwapRequests.length" class="card shift-swap-requests">
-      <h2>Riwayat tukar shift minggu ini</h2>
+      <h2>{{ translate("Riwayat tukar shift minggu ini") }}</h2>
       <p v-for="request in completedSwapRequests" :key="request.id" class="muted">
         {{ request.requester_employee_name }} ↔ {{ request.recipient_employee_name }} ·
         {{ dateLabel(request.shift_date) }} ·
-        {{ request.status === "accepted" ? "Diterima" : "Ditolak" }}
+        {{ translate(request.status === "accepted" ? "Diterima" : "Ditolak") }}
       </p>
     </section>
     <section class="card schedule-card">
-      <h2>{{ isPendingPreview ? "Pratinjau Jadwal" : "Jadwal Mingguan" }}</h2>
+      <h2>{{ translate(isPendingPreview ? "Pratinjau Jadwal" : "Jadwal Mingguan") }}</h2>
       <p v-if="canManage && isPendingPreview" class="muted">
-        Periksa isi file terlebih dahulu. Setelah disubmit, kamu dapat memasangkan akun berdasarkan Display Name/email dan mengubah shift.
+        {{ translate("Periksa isi file terlebih dahulu. Setelah disubmit, kamu dapat memasangkan akun berdasarkan Display Name/email dan mengubah shift.") }}
       </p>
-      <p v-if="pending" class="muted">Memuat jadwal tersimpan...</p>
-      <p v-else-if="!displayedSchedule" class="muted">Belum ada jadwal tersimpan.</p>
-      <p v-if="isTester" class="muted">Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.</p>
+      <p v-if="pending" class="muted">{{ translate("Memuat jadwal tersimpan...") }}</p>
+      <p v-else-if="!displayedSchedule" class="muted">{{ translate("Belum ada jadwal tersimpan.") }}</p>
+      <p v-if="isTester" class="muted">{{ translate("Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.") }}</p>
       <div v-if="displayedSchedule && !pending && dates.length === 7" class="schedule-table-scroll">
         <p class="muted">{{ dateLabel(displayedSchedule.week_start) }} – {{ dateLabel(displayedSchedule.week_end) }}</p>
         <p v-if="canManage" id="schedule-shift-key" class="muted schedule-shift-key">
-          Ubah shift langsung di sel tanggal. Kode: M (Morning), E (Evening), MD (Middle), MS (Morning Split), OFF, IZIN.
+          {{ translate("Ubah shift langsung di sel tanggal. Kode: M (Morning), E (Evening), MD (Middle), MS (Morning Split), OFF, IZIN.") }}
         </p>
-        <div v-if="canUseShiftActions" class="schedule-action-controls" role="group" aria-label="Aksi jadwal shift">
+        <div v-if="canUseShiftActions" class="schedule-action-controls" role="group" :aria-label="translate('Aksi jadwal shift')">
           <button
             class="secondary-button"
             :class="{ 'schedule-action-active': shiftActionMode === 'swap' }"
@@ -1042,7 +1050,7 @@ onUnmounted(() => {
             :aria-pressed="shiftActionMode === 'swap'"
             @click="toggleShiftAction('swap')"
           >
-            Tukar Shift
+            {{ translate("Tukar Shift") }}
           </button>
           <button
             class="secondary-button"
@@ -1051,42 +1059,44 @@ onUnmounted(() => {
             :aria-pressed="shiftActionMode === 'leave'"
             @click="toggleShiftAction('leave')"
           >
-            Ajukan izin
+            {{ translate("Ajukan izin") }}
           </button>
         </div>
         <p v-if="shiftActionMode" class="schedule-action-hint" role="status">
-          Mode {{ shiftActionMode === "swap" ? "Tukar Shift" : "Ajukan izin" }} aktif.
-          Klik shift kerja kamu untuk memilih tanggal; klik tombol aktif lagi untuk batal.
+          {{ translate(shiftActionMode === "swap" ? "Mode Tukar Shift aktif." : "Mode Ajukan izin aktif.") }}
+          {{ translate("Klik shift kerja kamu untuk memilih tanggal; klik tombol aktif lagi untuk batal.") }}
         </p>
         <div class="schedule-table-frame">
           <table class="schedule-table">
             <thead>
-              <tr><th rowspan="2">{{ canManage ? "Nama / Akun" : "Nama" }}</th><th rowspan="2">Divisi</th><th v-for="(date, index) in dates" :key="`day-${date}`">{{ ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index] }}</th></tr>
+              <tr><th rowspan="2">{{ translate(canManage ? "Nama / Akun" : "Nama") }}</th><th rowspan="2">{{ translate("Divisi") }}</th><th v-for="(date, index) in dates" :key="`day-${date}`">{{ translate(["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index]) }}</th></tr>
               <tr><th v-for="date in dates" :key="date">{{ dateLabel(date) }}</th></tr>
             </thead>
             <tbody>
               <tr v-for="(employee, index) in employees" :key="`${employee.name}-${index}`">
                 <td>
-                  <select
-                    v-if="canManage && !isPendingPreview"
-                    class="schedule-account-select"
-                    :value="employee.account_id || ''"
-                    :aria-label="`Akun untuk ${employee.name}`"
-                    :disabled="saving || !accounts.length"
-                    @change="saveEmployeeAccount(index, $event.target.value, $event.target)"
-                  >
-                    <option value="">Nama manual · {{ employee.unlinked_name || employee.name }}</option>
-                    <option
-                      v-if="employee.account_id && !accounts.some(account => account.id === employee.account_id)"
-                      :value="employee.account_id"
+                  <div v-if="canManage && !isPendingPreview" class="schedule-account-picker">
+                    <span class="schedule-account-display">{{ selectedAccountDisplayName(employee) }}</span>
+                    <select
+                      class="schedule-account-select"
+                      :value="employee.account_id || ''"
+                      :aria-label="`${translate('Akun untuk')} ${employee.name}`"
+                      :disabled="saving || !accounts.length"
+                      @change="saveEmployeeAccount(index, $event.target.value, $event.target)"
                     >
-                      {{ employee.name }} · akun tertaut
-                    </option>
-                    <option v-for="account in accounts" :key="account.id" :value="account.id">
-                      {{ accountOptionLabel(account) }}
-                    </option>
-                  </select>
-                  <span v-else>{{ employee.name }}</span>
+                      <option value="">{{ translate("Nama manual") }} · {{ employee.unlinked_name || employee.name }}</option>
+                      <option
+                        v-if="employee.account_id && !accounts.some(account => account.id === employee.account_id)"
+                        :value="employee.account_id"
+                      >
+                        {{ employee.name }} · akun tertaut
+                      </option>
+                      <option v-for="account in accounts" :key="account.id" :value="account.id">
+                        {{ accountOptionLabel(account) }}
+                      </option>
+                    </select>
+                  </div>
+                  <span v-else class="schedule-employee-name">{{ employee.name }}</span>
                 </td>
                 <td>{{ employee.division }}</td>
                 <td
@@ -1101,7 +1111,7 @@ onUnmounted(() => {
                   :data-swap-request-id="getCellSwapRequest(employee, date)?.id || ''"
                   :data-leave-request-id="getCellLeaveRequest(employee, date)?.id || ''"
                   :tabindex="isShiftActionSelectable(employee, date) ? 0 : undefined"
-                  :aria-label="isShiftActionSelectable(employee, date) ? `${dateLabel(date)} ${employee.shifts?.[date]}, pilih tanggal` : undefined"
+                  :aria-label="isShiftActionSelectable(employee, date) ? `${dateLabel(date)} ${employee.shifts?.[date]}, ${translate('Pilih tanggal')}` : undefined"
                   @click="selectShiftActionCell(employee, date)"
                   @keydown.enter.prevent="selectShiftActionCell(employee, date)"
                   @keydown.space.prevent="selectShiftActionCell(employee, date)"
@@ -1111,9 +1121,9 @@ onUnmounted(() => {
                       v-if="canManage && !isPendingPreview"
                       class="schedule-shift-select"
                       :value="employee.shifts?.[date] || ''"
-                      :aria-label="`Shift ${employee.name} ${date}`"
+                      :aria-label="`${translate('Shift')} ${employee.name} ${date}`"
                       :aria-describedby="canManage ? 'schedule-shift-key' : undefined"
-                      :title="SHIFT_OPTIONS.find(([value]) => value === employee.shifts?.[date])?.[1] || 'Belum ada shift'"
+                      :title="translate(SHIFT_OPTIONS.find(([value]) => value === employee.shifts?.[date])?.[1] || 'Belum ada shift')"
                       :disabled="new Date(`${date}T00:00:00Z`).getUTCDay() === 0 || saving"
                       @change="saveShift(index, date, $event.target.value)"
                     >
@@ -1124,16 +1134,16 @@ onUnmounted(() => {
                       v-if="getCellSwapRequest(employee, date)"
                       class="schedule-cell-status schedule-cell-swap-status"
                       :class="{ 'schedule-cell-swap-status-accepted': getCellSwapRequest(employee, date).status === 'accepted' }"
-                      :title="`Tukar shift: ${getCellSwapRequest(employee, date).requester_employee_name} ↔ ${getCellSwapRequest(employee, date).recipient_employee_name} · ${getCellSwapRequest(employee, date).status === 'accepted' ? 'diterima' : 'menunggu'}`"
+                      :title="`${translate('Tukar shift:')} ${getCellSwapRequest(employee, date).requester_employee_name} ↔ ${getCellSwapRequest(employee, date).recipient_employee_name} · ${translate(getCellSwapRequest(employee, date).status === 'accepted' ? 'diterima' : 'menunggu')}`"
                     >
                       ↔ {{ getCellSwapPartnerName(employee, date) }}
                     </span>
                     <span
                       v-if="getCellLeaveRequest(employee, date)"
                       class="schedule-cell-status schedule-cell-leave-status"
-                      :title="`Izin ${getCellLeaveRequest(employee, date).employee_name} · ${getCellLeaveRequest(employee, date).status === 'approved' ? 'disetujui' : 'menunggu'}`"
+                      :title="`${translate('Izin')} ${getCellLeaveRequest(employee, date).employee_name} · ${translate(getCellLeaveRequest(employee, date).status === 'approved' ? 'disetujui' : 'menunggu')}`"
                     >
-                      {{ getCellLeaveRequest(employee, date).status === "approved" ? "Izin" : "Izin · tunggu" }}
+                      {{ translate(getCellLeaveRequest(employee, date).status === "approved" ? "Izin" : "Izin · tunggu") }}
                     </span>
                   </div>
                 </td>
@@ -1143,15 +1153,15 @@ onUnmounted(() => {
         </div>
         <div v-if="canManage && isPendingPreview" class="schedule-save-actions">
           <button class="primary-button" type="button" :disabled="saving" @click="saveSchedule">
-            {{ saving ? "Mengirim jadwal..." : "Submit Jadwal Excel" }}
+            {{ saving ? translate("Mengirim jadwal...") : translate("Submit Jadwal Excel") }}
           </button>
         </div>
         <div v-if="canManage && hasUnsavedChanges" class="schedule-save-actions">
           <button class="primary-button" type="button" :disabled="saving" @click="saveAllChanges">
-            {{ saving ? "Menyimpan..." : "Simpan Semua Perubahan" }}
+            {{ saving ? translate("Menyimpan...") : translate("Simpan Semua Perubahan") }}
           </button>
           <button class="secondary-button" type="button" :disabled="saving || pending" @click="loadSchedule({ discardChanges: true })">
-            Batalkan Perubahan
+            {{ translate("Batalkan Perubahan") }}
           </button>
         </div>
       </div>
@@ -1159,30 +1169,30 @@ onUnmounted(() => {
     <Transition name="swap-dialog">
       <div v-if="requestDialog" class="shift-swap-dialog-overlay">
         <form class="shift-swap-dialog" @submit.prevent="submitShiftSwapRequest">
-          <p class="eyebrow">AJUKAN TUKAR SHIFT</p>
+          <p class="eyebrow">{{ translate("AJUKAN TUKAR SHIFT") }}</p>
           <h2>{{ dateLabel(requestDialog.date) }}</h2>
           <p class="muted">
-            Pilih pegawai {{ roleDivision }} yang memiliki shift kerja pada tanggal yang sama.
-            Jadwal hanya berubah setelah permintaan diterima.
+            {{ translate("Pilih pegawai") }} {{ roleDivision }} {{ translate("yang memiliki shift kerja pada tanggal yang sama.") }}
+            {{ translate("Jadwal hanya berubah setelah permintaan diterima.") }}
           </p>
           <label>
-            Tukar dengan
+            {{ translate("Tukar dengan") }}
             <select v-model="requestRecipientId" required :disabled="swapActionPending">
-              <option value="" disabled>Pilih pegawai</option>
+              <option value="" disabled>{{ translate("Pilih pegawai") }}</option>
               <option v-for="employee in swapCandidates" :key="employee.account_id" :value="employee.account_id">
                 {{ employee.name }} · {{ employee.shifts?.[requestDialog.date] }}
               </option>
             </select>
           </label>
           <p v-if="!swapCandidates.length" class="notice warning">
-            Tidak ada pegawai lain yang memenuhi syarat untuk tanggal ini.
+            {{ translate("Tidak ada pegawai lain yang memenuhi syarat untuk tanggal ini.") }}
           </p>
           <div class="shift-swap-request-actions">
             <button class="secondary-button" type="button" :disabled="swapActionPending" @click="closeSwapDialog">
-              Batal
+              {{ translate("Batal") }}
             </button>
             <button class="primary-button" type="submit" :disabled="swapActionPending || !swapCandidates.length">
-              {{ swapActionPending ? "Mengirim..." : "Ajukan tukar shift" }}
+              {{ swapActionPending ? translate("Mengirim...") : translate("Ajukan tukar shift") }}
             </button>
           </div>
         </form>
@@ -1191,29 +1201,29 @@ onUnmounted(() => {
     <Transition name="leave-dialog">
       <div v-if="leaveDialog" class="shift-swap-dialog-overlay">
         <form class="shift-swap-dialog leave-request-dialog" @submit.prevent="submitLeaveRequest">
-          <p class="eyebrow">AJUKAN IZIN</p>
+          <p class="eyebrow">{{ translate("AJUKAN IZIN") }}</p>
           <h2>{{ dateLabel(leaveDialog.date) }}</h2>
           <p class="muted">
-            Shift kamu: {{ currentEmployee?.shifts?.[leaveDialog.date] }}.
-            Pengajuan akan dikirim ke Admin untuk disetujui.
+            {{ translate("Shift kamu:") }} {{ currentEmployee?.shifts?.[leaveDialog.date] }}.
+            {{ translate("Pengajuan akan dikirim ke Admin untuk disetujui.") }}
           </p>
           <label>
-            Alasan izin
+            {{ translate("Alasan izin") }}
             <textarea
               v-model="leaveReason"
               rows="4"
               maxlength="2000"
-              placeholder="Tuliskan alasan izin..."
+              :placeholder="translate('Tuliskan alasan izin...')"
               required
               :disabled="leaveActionPending"
             />
           </label>
           <div class="shift-swap-request-actions">
             <button class="secondary-button" type="button" :disabled="leaveActionPending" @click="closeLeaveDialog">
-              Batal
+              {{ translate("Batal") }}
             </button>
             <button class="primary-button" type="submit" :disabled="leaveActionPending || !leaveReason.trim()">
-              {{ leaveActionPending ? "Mengirim..." : "OK" }}
+              {{ leaveActionPending ? translate("Mengirim...") : "OK" }}
             </button>
           </div>
         </form>
@@ -1240,6 +1250,24 @@ onUnmounted(() => {
 .schedule-table th:first-child { background: #f7faf9; z-index: 2; }
 .schedule-table select { width: 100%; min-width: 0; padding: 8px 6px; font-size: 12px; }
 .schedule-table .schedule-account-select { min-width: 0; }
+.schedule-account-picker { position: relative; min-width: 0; }
+.schedule-account-display {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 24px;
+  left: 8px;
+  overflow: hidden;
+  color: #293d45;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+.schedule-account-picker .schedule-account-select { color: transparent; }
+.schedule-account-picker .schedule-account-select option { color: #293d45; }
+.schedule-employee-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schedule-table .schedule-shift-select {
   appearance: none;
   padding: 8px 0;
@@ -1304,6 +1332,12 @@ onUnmounted(() => {
 .shift-swap-dialog select { width: 100%; padding: 10px; border: 1px solid #cbd6d2; border-radius: 8px; font: inherit; }
 .shift-swap-dialog textarea { width: 100%; min-height: 110px; padding: 10px; border: 1px solid #cbd6d2; border-radius: 8px; font: inherit; resize: vertical; }
 .shift-swap-dialog .notice { margin: 0; }
+@media (max-width: 600px) {
+  .schedule-table { min-width: 730px; }
+  .schedule-table th:first-child, .schedule-table td:first-child { width: 136px; }
+  .schedule-table th:nth-child(2), .schedule-table td:nth-child(2) { width: 62px; }
+  .schedule-table th:nth-child(n + 3), .schedule-table td:nth-child(n + 3) { width: 76px; }
+}
 @keyframes shift-swap-pending-pulse {
   0%, 100% { box-shadow: inset 0 0 0 1px rgb(213 154 39 / 38%); }
   50% { box-shadow: inset 0 0 0 3px rgb(213 154 39 / 90%); }

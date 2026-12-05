@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -50,7 +51,7 @@ function validateCharge(titleValue, percentageValue) {
 
 async function loadCharges() {
   if (!supabase) {
-    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
     return;
   }
 
@@ -174,8 +175,8 @@ async function saveCharge(charge) {
 
 async function deleteCharge(charge) {
   if (!props.editable || saving.value) return;
-  const confirmed = await requestConfirmation(`Hapus ${props.pageTitle} "${charge.title}"?`, {
-    confirmLabel: "Hapus",
+  const confirmed = await requestConfirmation(`${translate("Hapus")} ${props.pageTitle} "${charge.title}"?`, {
+    confirmLabel: translate("Hapus"),
     tone: "danger"
   });
   if (!confirmed) return;
@@ -231,69 +232,69 @@ onBeforeUnmount(() => {
   <section class="page-section charges-page" :class="{ 'charges-page-readonly': !editable }">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">PENGATURAN KASIR</p>
+        <p class="eyebrow">{{ translate("PENGATURAN KASIR") }}</p>
         <h1>{{ pageTitle }}</h1>
         <p v-if="editable" class="muted">
-          Tambahkan beberapa tarif. Setiap persentase dihitung dari subtotal menu dan tarif nonaktif tidak diterapkan.
+          {{ translate("Tambahkan beberapa tarif. Setiap persentase dihitung dari subtotal menu dan tarif nonaktif tidak diterapkan.") }}
         </p>
         <p v-else class="muted">
-          Preview tarif yang diatur Superadmin. Tarif nonaktif tidak diterapkan di Kasir.
+          {{ translate("Preview tarif yang diatur Superadmin. Tarif nonaktif tidak diterapkan di Kasir.") }}
         </p>
       </div>
       <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadCharges">
-        {{ loading ? "Memuat..." : "Muat ulang" }}
+        {{ loading ? translate("Memuat...") : translate("Muat ulang") }}
       </button>
     </div>
 
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
     <p v-if="!editable" class="notice charge-readonly-notice" role="status">
-      Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.
+      {{ translate("Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.") }}
     </p>
 
     <section v-if="editable" class="card charge-create-card">
-      <h2>Tambah {{ pageTitle }}</h2>
+      <h2>{{ translate("Tambah") }} {{ pageTitle }}</h2>
       <form class="charge-create-form" @submit.prevent="addCharge">
         <label>
-          Judul
+          {{ translate("Judul") }}
           <input
             v-model="newCharge.title"
             maxlength="80"
-            placeholder="Contoh: Pajak Restoran"
+            :placeholder="translate('Contoh: Pajak Restoran')"
             :disabled="saving || !editable"
             required
           />
         </label>
         <label>
-          Persentase (%)
+          {{ translate("Persentase (%)") }}
           <input
             v-model="newCharge.percentage"
             type="number"
             min="0"
             max="100"
             step="0.01"
-            placeholder="Contoh: 10"
+            :placeholder="translate('Contoh: 10')"
             :disabled="saving || !editable"
             required
           />
         </label>
         <button class="primary-button" type="submit" :disabled="saving || !editable">
-          {{ saving ? "Menyimpan..." : `Tambah ${pageTitle}` }}
+          {{ saving ? translate("Menyimpan...") : `${translate("Tambah")} ${pageTitle}` }}
         </button>
       </form>
     </section>
 
     <section class="card charge-list-card">
       <div class="charge-list-heading">
-        <h2>Daftar {{ pageTitle }}</h2>
-        <span>{{ charges.length }} tarif</span>
+        <h2>{{ translate("Daftar") }} {{ pageTitle }}</h2>
+        <span>{{ charges.length }} {{ translate("tarif") }}</span>
       </div>
-      <p v-if="loading && !charges.length" class="muted">Memuat daftar tarif...</p>
-      <p v-else-if="!charges.length" class="muted">Belum ada tarif {{ pageTitle }}.</p>
+      <p v-if="loading && !charges.length" class="muted">{{ translate("Memuat daftar tarif...") }}</p>
+      <p v-else-if="!charges.length" class="muted">{{ translate("Belum ada tarif") }} {{ pageTitle }}.</p>
       <div v-else class="charge-list">
         <article v-for="charge in charges" :key="charge.id" class="charge-entry">
           <div class="charge-fields">
             <label>
-              Judul
+              {{ translate("Judul") }}
               <input
                 v-model="drafts[String(charge.id)].title"
                 maxlength="80"
@@ -301,7 +302,7 @@ onBeforeUnmount(() => {
               />
             </label>
             <label>
-              Persentase (%)
+              {{ translate("Persentase (%)") }}
               <input
                 v-model="drafts[String(charge.id)].percentage"
                 type="number"
@@ -317,12 +318,12 @@ onBeforeUnmount(() => {
                 type="checkbox"
                 :disabled="saving || !editable"
               />
-              Aktif di Kasir
+              {{ translate("Aktif di Kasir") }}
             </label>
           </div>
           <div v-if="editable" class="charge-actions">
             <button class="primary-button" type="button" :disabled="saving" @click="saveCharge(charge)">
-              {{ saving ? "Menyimpan..." : "Simpan" }}
+              {{ saving ? translate("Menyimpan...") : translate("Simpan") }}
             </button>
             <button
               class="charge-delete-button"
@@ -330,7 +331,7 @@ onBeforeUnmount(() => {
               :disabled="saving"
               @click="deleteCharge(charge)"
             >
-              {{ deletingId === charge.id ? "Menghapus..." : "Hapus" }}
+              {{ deletingId === charge.id ? translate("Menghapus...") : translate("Hapus") }}
             </button>
           </div>
         </article>

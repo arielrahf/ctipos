@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
+import { formatRupiah } from "../domain/currency.js";
 import { parseCashInput } from "../domain/cashInput.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { getReservationProgress } from "../domain/reservations.js";
@@ -58,18 +60,10 @@ function toLocalDateTimeInput(date) {
   return localDate.toISOString().slice(0, 16);
 }
 
-function formatRupiah(value) {
-  return new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0
-  }).format(Number(value) || 0);
-}
-
 function formatReservationDate(value) {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "Waktu tidak valid";
-  return new Intl.DateTimeFormat("id-ID", {
+  if (Number.isNaN(date.getTime())) return translate("Waktu tidak valid");
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     dateStyle: "medium",
     timeStyle: "short"
   }).format(date);
@@ -84,12 +78,13 @@ function reservationProgress(reservation) {
 }
 
 function statusTitle(status) {
-  return {
+  const label = {
     booked: "Terjadwal",
     in_progress: "Berlangsung",
     completed: "Selesai",
     cancelled: "Dibatalkan"
-  }[status] || status;
+  }[status];
+  return label ? translate(label) : status;
 }
 
 function clearMessages() {
@@ -99,7 +94,7 @@ function clearMessages() {
 
 async function loadReservations() {
   if (!supabase) {
-    errorMessage.value = "Supabase belum dikonfigurasi.";
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
     return;
   }
   const requestId = ++reservationLoadRequestId;
@@ -374,20 +369,20 @@ onUnmounted(() => {
     <header class="reservations-heading">
       <div>
         <p class="reservations-eyebrow">KOPINISI · POINT OF SALE</p>
-        <h1>Reservasi</h1>
-        <p>Kelola booking, minimal order, dan DP pelanggan.</p>
+        <h1>{{ translate("Reservasi") }}</h1>
+        <p>{{ translate("Kelola booking, minimal order, dan DP pelanggan.") }}</p>
       </div>
       <button class="reservations-primary" type="button" @click="openCreateForm">
-        + Buat reservasi
+        + {{ translate("Buat reservasi") }}
       </button>
     </header>
 
     <p v-if="errorMessage" class="reservations-alert error" role="alert">{{ errorMessage }}</p>
     <p v-if="successMessage" class="reservations-alert success" role="status">{{ successMessage }}</p>
-    <p v-if="loading && !reservations.length" class="reservations-empty">Memuat reservasi...</p>
+    <p v-if="loading && !reservations.length" class="reservations-empty">{{ translate("Memuat reservasi...") }}</p>
 
     <section v-if="activeReservations.length" class="reservations-section">
-      <h2>Aktif dan akan datang</h2>
+      <h2>{{ translate("Aktif dan akan datang") }}</h2>
       <article
         v-for="reservation in activeReservations"
         :key="reservation.id"
@@ -404,7 +399,7 @@ onUnmounted(() => {
         </header>
 
         <div class="reservation-details">
-          <span>{{ reservation.party_size }} orang</span>
+          <span>{{ reservation.party_size }} {{ translate("orang") }}</span>
           <span>{{ reservation.room_name }}</span>
           <span class="reservation-bill-mode">
             {{ reservation.bill_mode === "open_bill" ? "Open Bill" : "Close Bill" }}
@@ -415,12 +410,12 @@ onUnmounted(() => {
 
         <div class="reservation-progress">
           <div class="reservation-progress-label">
-            <strong>Minimal order {{ formatRupiah(reservationProgress(reservation).minimumOrder) }}</strong>
+            <strong>{{ translate("Minimal order") }} {{ formatRupiah(reservationProgress(reservation).minimumOrder) }}</strong>
             <span>
               {{ formatRupiah(reservationProgress(reservation).orderValue) }} ·
               {{ reservationProgress(reservation).remaining > 0
-                ? `kurang ${formatRupiah(reservationProgress(reservation).remaining)}`
-                : "minimal order terpenuhi" }}
+                ? `${translate("kurang")} ${formatRupiah(reservationProgress(reservation).remaining)}`
+                : translate("minimal order terpenuhi") }}
             </span>
           </div>
           <div
@@ -429,72 +424,72 @@ onUnmounted(() => {
             :aria-valuenow="reservationProgress(reservation).percent"
             aria-valuemin="0"
             aria-valuemax="100"
-            :aria-label="`Progres minimal order ${reservation.customer_name}`"
+            :aria-label="`${translate('Progres minimal order')} ${reservation.customer_name}`"
           >
             <span :style="{ width: `${reservationProgress(reservation).percent}%` }"></span>
           </div>
         </div>
 
         <div class="reservation-deposit">
-          <span>DP diterima <strong>{{ formatRupiah(reservation.deposit_received_total) }}</strong></span>
-          <span>Saldo DP <strong>{{ formatRupiah(reservation.deposit_balance) }}</strong></span>
+          <span>{{ translate("DP diterima") }} <strong>{{ formatRupiah(reservation.deposit_received_total) }}</strong></span>
+          <span>{{ translate("Saldo DP") }} <strong>{{ formatRupiah(reservation.deposit_balance) }}</strong></span>
           <span v-if="Number(reservation.deposit_balance) > 0 && reservation.status === 'in_progress'">
-            DP akan otomatis dipakai saat checkout.
+            {{ translate("DP akan otomatis dipakai saat checkout.") }}
           </span>
         </div>
 
         <div v-if="depositTargetId === reservation.id" class="reservation-inline-form">
           <label>
-            DP tambahan
-            <input v-model="depositAmountInput" type="text" inputmode="numeric" placeholder="Contoh: 100000" />
+            {{ translate("DP tambahan") }}
+            <input v-model="depositAmountInput" type="text" inputmode="numeric" :placeholder="translate('Contoh: 100000')" />
           </label>
           <label>
-            Metode pembayaran
+            {{ translate("Metode pembayaran") }}
             <select v-model="depositPaymentMethodId">
-              <option value="" disabled>Pilih metode</option>
+              <option value="" disabled>{{ translate("Pilih metode") }}</option>
               <option v-for="method in depositPaymentMethods" :key="method.id" :value="String(method.id)">
                 {{ method.title }}
               </option>
             </select>
           </label>
           <div class="reservation-card-actions">
-            <button type="button" :disabled="saving" @click="closeDepositForm">Batal</button>
+            <button type="button" :disabled="saving" @click="closeDepositForm">{{ translate("Batal") }}</button>
             <button type="button" class="reservations-primary" :disabled="saving" @click="saveAdditionalDeposit(reservation)">
-              {{ saving ? "Menyimpan..." : "Simpan DP" }}
+              {{ saving ? translate("Menyimpan...") : translate("Simpan DP") }}
             </button>
           </div>
         </div>
 
         <footer class="reservation-card-actions">
           <button type="button" class="reservations-primary" @click="selectReservation(reservation)">
-            Buat pesanan
+            {{ translate("Buat pesanan") }}
           </button>
           <button
             v-if="reservation.status === 'booked' && !reservation.orders?.length"
             type="button"
             @click="openEditForm(reservation)"
           >
-            Edit
+            {{ translate("Edit") }}
           </button>
-          <button type="button" @click="openDepositForm(reservation)">Tambah DP</button>
+          <button type="button" @click="openDepositForm(reservation)">{{ translate("Tambah DP") }}</button>
           <button
             v-if="reservation.status === 'in_progress'"
             type="button"
             @click="changeStatus(reservation, 'completed')"
           >
-            Selesaikan
+            {{ translate("Selesaikan") }}
           </button>
           <button type="button" class="reservation-cancel" @click="changeStatus(reservation, 'cancelled')">
-            Batalkan
+            {{ translate("Batalkan") }}
           </button>
         </footer>
       </article>
     </section>
 
-    <p v-else-if="!loading" class="reservations-empty">Belum ada reservasi aktif.</p>
+    <p v-else-if="!loading" class="reservations-empty">{{ translate("Belum ada reservasi aktif.") }}</p>
 
     <section v-if="pastReservations.length" class="reservations-section">
-      <h2>Riwayat</h2>
+      <h2>{{ translate("Riwayat") }}</h2>
       <article
         v-for="reservation in pastReservations"
         :key="reservation.id"
@@ -503,17 +498,17 @@ onUnmounted(() => {
         <header class="reservation-card-heading">
           <div>
             <h3>{{ reservation.customer_name }}</h3>
-            <p>{{ formatReservationDate(reservation.reserved_at) }} · {{ reservation.party_size }} orang · {{ reservation.room_name }}</p>
+            <p>{{ formatReservationDate(reservation.reserved_at) }} · {{ reservation.party_size }} {{ translate("orang") }} · {{ reservation.room_name }}</p>
           </div>
           <span class="reservation-status" :class="`status-${reservation.status}`">
             {{ statusTitle(reservation.status) }}
           </span>
         </header>
         <div class="reservation-deposit">
-          <span>Minimal order <strong>{{ formatRupiah(reservation.minimum_order) }}</strong></span>
-          <span>Pesanan <strong>{{ formatRupiah(reservationProgress(reservation).orderValue) }}</strong></span>
+          <span>{{ translate("Minimal order") }} <strong>{{ formatRupiah(reservation.minimum_order) }}</strong></span>
+          <span>{{ translate("Pesanan") }} <strong>{{ formatRupiah(reservationProgress(reservation).orderValue) }}</strong></span>
           <span v-if="Number(reservation.deposit_balance) > 0">
-            DP belum terselesaikan <strong>{{ formatRupiah(reservation.deposit_balance) }}</strong>
+            {{ translate("DP belum terselesaikan") }} <strong>{{ formatRupiah(reservation.deposit_balance) }}</strong>
           </span>
         </div>
       </article>
@@ -523,63 +518,63 @@ onUnmounted(() => {
       <section class="reservation-form-panel" role="dialog" aria-modal="true" aria-labelledby="reservation-form-title">
         <header>
           <div>
-            <p class="reservations-eyebrow">DETAIL BOOKING</p>
-            <h2 id="reservation-form-title">{{ editingReservationId ? "Edit reservasi" : "Buat reservasi" }}</h2>
+            <p class="reservations-eyebrow">{{ translate("DETAIL BOOKING") }}</p>
+            <h2 id="reservation-form-title">{{ translate(editingReservationId ? "Edit reservasi" : "Buat reservasi") }}</h2>
           </div>
-          <button type="button" aria-label="Tutup form" :disabled="saving" @click="closeForm">×</button>
+          <button type="button" :aria-label="translate('Tutup form')" :disabled="saving" @click="closeForm">×</button>
         </header>
         <form @submit.prevent="saveReservation">
           <label>
-            Nama
+            {{ translate("Nama") }}
             <input v-model="reservationForm.customerName" maxlength="100" required autocomplete="off" />
           </label>
           <label>
-            Nomor kontak <span>(opsional)</span>
+            {{ translate("Nomor kontak") }} <span>({{ translate("opsional") }})</span>
             <input v-model="reservationForm.customerPhone" maxlength="40" type="tel" autocomplete="tel" />
           </label>
           <div class="reservation-form-grid">
             <label>
-              Tanggal dan waktu
+              {{ translate("Tanggal dan waktu") }}
               <input v-model="reservationForm.reservedAt" type="datetime-local" required />
             </label>
             <label>
-              Jumlah orang
+              {{ translate("Jumlah orang") }}
               <input v-model="reservationForm.partySize" type="number" min="1" max="1000" required />
             </label>
           </div>
           <label>
-            Tempat / ruangan
-            <input v-model="reservationForm.roomName" maxlength="100" placeholder="Contoh: Ruang VIP" required />
+            {{ translate("Tempat / ruangan") }}
+            <input v-model="reservationForm.roomName" maxlength="100" :placeholder="translate('Contoh: Ruang VIP')" required />
           </label>
           <label>
-            Minimal order
+            {{ translate("Minimal order") }}
             <div class="reservation-currency">
               <span>Rp</span>
               <input v-model="reservationForm.minimumOrder" type="text" inputmode="numeric" placeholder="0" required />
             </div>
           </label>
           <label>
-            Mode tagihan
+            {{ translate("Mode tagihan") }}
             <select v-model="reservationForm.billMode" required>
-              <option value="close_bill">Close Bill — bayar setiap checkout</option>
-              <option value="open_bill">Open Bill — simpan pesanan, bayar sekali di akhir</option>
+              <option value="close_bill">{{ translate("Close Bill — bayar setiap checkout") }}</option>
+              <option value="open_bill">{{ translate("Open Bill — simpan pesanan, bayar sekali di akhir") }}</option>
             </select>
           </label>
           <p v-if="reservationForm.billMode === 'open_bill'" class="reservation-form-hint">
-            Pesanan yang disimpan akan menambah progres tanpa mencatat penjualan. Semua pesanan dibayar sekali saat checkout akhir.
+            {{ translate("Pesanan yang disimpan akan menambah progres tanpa mencatat penjualan. Semua pesanan dibayar sekali saat checkout akhir.") }}
           </p>
           <template v-if="!editingReservationId">
             <label>
-              DP diterima <span>(opsional)</span>
+              {{ translate("DP diterima") }} <span>({{ translate("opsional") }})</span>
               <div class="reservation-currency">
                 <span>Rp</span>
                 <input v-model="reservationForm.depositAmount" type="text" inputmode="numeric" placeholder="0" />
               </div>
             </label>
             <label v-if="Number(parseCashInput(reservationForm.depositAmount || '0')) > 0">
-              Metode pembayaran DP
+              {{ translate("Metode pembayaran DP") }}
               <select v-model="reservationForm.depositPaymentMethodId" required>
-                <option value="" disabled>Pilih metode pembayaran</option>
+                <option value="" disabled>{{ translate("Pilih metode pembayaran") }}</option>
                 <option v-for="method in depositPaymentMethods" :key="method.id" :value="String(method.id)">
                   {{ method.title }}
                 </option>
@@ -587,16 +582,16 @@ onUnmounted(() => {
             </label>
           </template>
           <label>
-            Catatan <span>(opsional)</span>
+            {{ translate("Catatan") }} <span>({{ translate("opsional") }})</span>
             <textarea v-model="reservationForm.notes" maxlength="1000" rows="3"></textarea>
           </label>
           <p v-if="reservationForm.depositAmount && !editingReservationId" class="reservation-form-hint">
-            DP dicatat sebagai pembayaran masuk shift dan ikut dihitung untuk target minimal order. Saldo DP otomatis mengurangi tagihan checkout; sisanya dibayar dengan metode biasa.
+            {{ translate("DP dicatat sebagai pembayaran masuk shift dan ikut dihitung untuk target minimal order. Saldo DP otomatis mengurangi tagihan checkout; sisanya dibayar dengan metode biasa.") }}
           </p>
           <footer>
-            <button type="button" :disabled="saving" @click="closeForm">Batal</button>
+            <button type="button" :disabled="saving" @click="closeForm">{{ translate("Batal") }}</button>
             <button class="reservations-primary" type="submit" :disabled="saving">
-              {{ saving ? "Menyimpan..." : "Simpan reservasi" }}
+              {{ saving ? translate("Menyimpan...") : translate("Simpan reservasi") }}
             </button>
           </footer>
         </form>

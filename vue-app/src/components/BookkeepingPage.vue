@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import {
   buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
@@ -14,7 +15,7 @@ import {
   downloadMonthlyBookkeepingWorkbook,
   formatCurrency
 } from "../domain/bookkeepingExcel.js";
-import { watchForToast } from "../domain/toast.js";
+import { showToast } from "../domain/toast.js";
 import DateRangePicker from "./DateRangePicker.vue";
 
 const today = getJakartaDate();
@@ -46,21 +47,26 @@ const statusMessage = ref("");
 let requestVersion = 0;
 let yearlyRequestVersion = 0;
 
-watchForToast(errorMessage);
+watch(errorMessage, message => {
+  if (message) showToast(translate(message));
+});
 
 const currentYear = Number(today.slice(0, 4));
 const currentMonth = Number(today.slice(5, 7));
-const monthOptions = Array.from({ length: 12 }, (_, index) => ({
-  value: index + 1,
-  shortLabel: new Intl.DateTimeFormat("id-ID", {
-    month: "short",
-    timeZone: "UTC"
-  }).format(new Date(Date.UTC(2020, index, 1))),
-  label: new Intl.DateTimeFormat("id-ID", {
-    month: "long",
-    timeZone: "UTC"
-  }).format(new Date(Date.UTC(2020, index, 1)))
-}));
+const monthOptions = computed(() => {
+  const locale = language.value === "en" ? "en-US" : "id-ID";
+  return Array.from({ length: 12 }, (_, index) => ({
+    value: index + 1,
+    shortLabel: new Intl.DateTimeFormat(locale, {
+      month: "short",
+      timeZone: "UTC"
+    }).format(new Date(Date.UTC(2020, index, 1))),
+    label: new Intl.DateTimeFormat(locale, {
+      month: "long",
+      timeZone: "UTC"
+    }).format(new Date(Date.UTC(2020, index, 1)))
+  }));
+});
 const yearOptions = Array.from(
   { length: currentYear - 1999 },
   (_, index) => currentYear - index
@@ -72,8 +78,8 @@ const availableMonths = computed(() => {
     monthlyExportYear.value > currentYear
   ) return [];
   return monthlyExportYear.value === currentYear
-    ? monthOptions.slice(0, currentMonth)
-    : monthOptions;
+    ? monthOptions.value.slice(0, currentMonth)
+    : monthOptions.value;
 });
 const canExportMonthly = computed(() =>
   Number.isInteger(monthlyExportYear.value) &&
@@ -83,7 +89,7 @@ const canExportMonthly = computed(() =>
   !monthlyExporting.value
 );
 const yearlySalesLabel = computed(() =>
-  yearlySalesMode.value === "grossSales" ? "Penjualan kotor" : "Penjualan bersih"
+  translate(yearlySalesMode.value === "grossSales" ? "Penjualan kotor" : "Penjualan bersih")
 );
 const averageSalesPerItem = computed(() => {
   const netItemsSold = report.value.totals.quantitySold - report.value.totals.quantityRefunded;
@@ -164,7 +170,7 @@ const chart = computed(() => {
     const value = maximum - index / 3 * span;
     return {
       y: top + index / 3 * (height - top - bottom),
-      label: new Intl.NumberFormat("id-ID", {
+      label: new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
         notation: "compact",
         maximumFractionDigits: 1
       }).format(value)
@@ -221,7 +227,7 @@ const yearlyChart = computed(() => {
     const value = maximum - index / 3 * span;
     return {
       y: top + index / 3 * plotHeight,
-      label: new Intl.NumberFormat("id-ID", {
+      label: new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
         notation: "compact",
         maximumFractionDigits: 1
       }).format(value)
@@ -233,7 +239,7 @@ const yearlyChart = computed(() => {
 function formatDate(value) {
   if (!value) return "—";
   const [year, month, day] = value.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("id-ID", {
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString(language.value === "en" ? "en-US" : "id-ID", {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -248,7 +254,7 @@ function handleDateRangeSelected(range) {
 }
 
 function formatCount(value) {
-  return new Intl.NumberFormat("id-ID").format(Number(value) || 0);
+  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID").format(Number(value) || 0);
 }
 
 async function fetchAllPages(buildQuery) {
@@ -288,7 +294,7 @@ async function loadReport() {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const range = getBookkeepingDateRange(fromDate.value, toDate.value);
     const [orders, refunds] = await fetchBookkeepingData(range);
     if (request !== requestVersion) return;
@@ -308,7 +314,7 @@ async function loadYearlyReport() {
   yearlyLoading.value = true;
   yearlyError.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const year = Number(yearlyYear.value);
     const yearRange = getBookkeepingMonthDateRange(year, 1);
     const yearEnd = getBookkeepingMonthDateRange(year, 12);
@@ -321,7 +327,7 @@ async function loadYearlyReport() {
       yearRange.startDate,
       yearEnd.endDate
     );
-    const monthlyTotals = new Map(monthOptions.map(month => [
+    const monthlyTotals = new Map(monthOptions.value.map(month => [
       month.value,
       { grossSales: 0, netSales: 0 }
     ]));
@@ -331,7 +337,7 @@ async function loadYearlyReport() {
       totals.grossSales += day.grossSales;
       totals.netSales += day.netSales;
     });
-    yearlyMonthlySales.value = monthOptions.map(month => {
+    yearlyMonthlySales.value = monthOptions.value.map(month => {
       return {
         ...month,
         ...monthlyTotals.get(month.value)
@@ -367,7 +373,7 @@ async function exportMonthlyReport() {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const months = [...selectedMonths.value].sort((left, right) => left - right);
     const monthRanges = months.map(month => ({
       month,
@@ -422,9 +428,9 @@ onMounted(() => {
   <section class="page-section bookkeeping-page">
     <div class="section-heading bookkeeping-heading">
       <div>
-        <p class="eyebrow">LAPORAN ADMIN</p>
-        <h1>Pembukuan</h1>
-        <p class="muted">Rekap penjualan, refund, dan jumlah item berdasarkan tanggal transaksi.</p>
+        <p class="eyebrow">{{ translate("LAPORAN ADMIN") }}</p>
+        <h1>{{ translate("Pembukuan") }}</h1>
+        <p class="muted">{{ translate("Rekap penjualan, refund, dan jumlah item berdasarkan tanggal transaksi.") }}</p>
       </div>
       <div class="bookkeeping-export-actions">
         <button
@@ -433,7 +439,7 @@ onMounted(() => {
           :disabled="loading || exporting"
           @click="exportReport"
         >
-          {{ exporting ? "Membuat Excel..." : "Export Excel" }}
+          {{ exporting ? translate("Membuat Excel...") : translate("Export Excel") }}
         </button>
         <button
           type="button"
@@ -441,7 +447,7 @@ onMounted(() => {
           :disabled="loading || exporting || monthlyExporting"
           @click="openMonthlyExport"
         >
-          Export Laporan Bulanan
+          {{ translate("Export Laporan Bulanan") }}
         </button>
       </div>
     </div>
@@ -461,13 +467,13 @@ onMounted(() => {
         >
           <header class="bookkeeping-modal-heading">
             <div>
-              <h2 id="bookkeeping-monthly-title">Export Laporan Bulanan</h2>
-              <p>Pilih tahun dan bulan. Setiap bulan akan disusun berurutan ke bawah dalam satu file Excel.</p>
+              <h2 id="bookkeeping-monthly-title">{{ translate("Export Laporan Bulanan") }}</h2>
+              <p>{{ translate("Pilih tahun dan bulan. Setiap bulan akan disusun berurutan ke bawah dalam satu file Excel.") }}</p>
             </div>
-            <button type="button" aria-label="Tutup" :disabled="monthlyExporting" @click="closeMonthlyExport">×</button>
+            <button type="button" :aria-label="translate('Tutup')" :disabled="monthlyExporting" @click="closeMonthlyExport">×</button>
           </header>
           <label class="bookkeeping-year-picker">
-            <span>Tahun</span>
+            <span>{{ translate("Tahun") }}</span>
             <input
               v-model.number="monthlyExportYear"
               type="number"
@@ -478,7 +484,7 @@ onMounted(() => {
             />
           </label>
           <fieldset class="bookkeeping-month-picker">
-            <legend>Pilih bulan</legend>
+            <legend>{{ translate("Pilih bulan") }}</legend>
             <label
               v-for="month in monthOptions"
               :key="month.value"
@@ -494,21 +500,21 @@ onMounted(() => {
             </label>
           </fieldset>
           <p v-if="errorMessage" class="bookkeeping-message bookkeeping-error" role="alert">
-            {{ errorMessage }}
+            {{ translate(errorMessage) }}
           </p>
           <footer class="bookkeeping-modal-actions">
             <button type="button" class="bookkeeping-cancel" :disabled="monthlyExporting" @click="closeMonthlyExport">
-              Batal
+              {{ translate("Batal") }}
             </button>
             <button type="submit" class="primary-button bookkeeping-monthly-submit" :disabled="!canExportMonthly">
-              {{ monthlyExporting ? "Membuat Excel..." : `Export ${selectedMonths.length} Bulan` }}
+              {{ monthlyExporting ? translate("Membuat Excel...") : `${translate("Export")} ${selectedMonths.length} ${translate("Bulan")}` }}
             </button>
           </footer>
         </form>
       </div>
     </Transition>
 
-    <nav class="bookkeeping-recap-nav" aria-label="Pilih jenis rekap">
+    <nav class="bookkeeping-recap-nav" :aria-label="translate('Pilih jenis rekap')">
       <button
         v-for="recap in recapOptions"
         :key="recap.id"
@@ -517,7 +523,7 @@ onMounted(() => {
         :aria-pressed="selectedRecap === recap.id"
         @click="selectedRecap = selectedRecap === recap.id ? null : recap.id"
       >
-        {{ recap.label }}
+        {{ translate(recap.label) }}
       </button>
     </nav>
 
@@ -531,10 +537,10 @@ onMounted(() => {
     </div>
 
     <p v-if="errorMessage" class="bookkeeping-message bookkeeping-error" role="alert">
-      {{ errorMessage }}
+      {{ translate(errorMessage) }}
     </p>
     <p v-else-if="statusMessage" class="bookkeeping-message" role="status">
-      {{ statusMessage }}
+      {{ translate(statusMessage) }}
     </p>
 
     <Transition name="bookkeeping-recap" mode="out-in">
@@ -545,23 +551,23 @@ onMounted(() => {
     <template v-if="!selectedRecap">
     <div class="bookkeeping-stats">
       <article class="card bookkeeping-stat">
-        <small>Transaksi</small>
+        <small>{{ translate("Transaksi") }}</small>
         <strong>{{ formatCount(report.totals.orderCount) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Item bersih terjual</small>
+        <small>{{ translate("Item bersih terjual") }}</small>
         <strong>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Item refund</small>
+        <small>{{ translate("Item refund") }}</small>
         <strong>{{ formatCount(report.totals.quantityRefunded) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Penjualan kotor</small>
+        <small>{{ translate("Penjualan kotor") }}</small>
         <strong>{{ formatCurrency(report.totals.grossSales) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Diskon/Promo</small>
+        <small>{{ translate("Diskon/Promo") }}</small>
         <strong>{{ formatCurrency(report.totals.discount) }}</strong>
       </article>
       <article
@@ -569,23 +575,23 @@ onMounted(() => {
         :key="taxColumn.key"
         class="card bookkeeping-stat"
       >
-        <small>{{ taxColumn.title }}{{ hasRefunds ? " setelah refund" : "" }}</small>
+        <small>{{ taxColumn.title }}{{ hasRefunds ? ` ${translate('setelah refund')}` : "" }}</small>
         <strong>{{ formatCurrency(report.taxTotals[index]) }}</strong>
       </article>
       <article v-if="hasRefunds" class="card bookkeeping-stat">
-        <small>Penjualan bersih sebelum refund</small>
+        <small>{{ translate("Penjualan bersih sebelum refund") }}</small>
         <strong>{{ formatCurrency(report.totals.netSalesBeforeRefund) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Nominal refund</small>
+        <small>{{ translate("Nominal refund") }}</small>
         <strong>{{ formatCurrency(report.totals.refundAmount) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Penjualan bersih</small>
+        <small>{{ translate("Penjualan bersih") }}</small>
         <strong>{{ formatCurrency(report.totals.netSales) }}</strong>
       </article>
       <article class="card bookkeeping-stat">
-        <small>Rata-rata penjualan per menu</small>
+        <small>{{ translate("Rata-rata penjualan per menu") }}</small>
         <strong>{{ averageSalesPerItem === null ? "—" : formatCurrency(averageSalesPerItem) }}</strong>
       </article>
     </div>
@@ -593,19 +599,19 @@ onMounted(() => {
     <section class="card bookkeeping-card">
       <div class="bookkeeping-card-heading bookkeeping-yearly-heading">
         <div>
-          <h2>{{ yearlySalesLabel }} per bulan</h2>
-          <p>Perbandingan {{ yearlySalesLabel.toLocaleLowerCase("id-ID") }} tiap bulan pada tahun yang dipilih.</p>
+          <h2>{{ yearlySalesLabel }} {{ translate("per bulan") }}</h2>
+          <p>{{ translate("Perbandingan") }} {{ yearlySalesLabel.toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }} {{ translate("tiap bulan pada tahun yang dipilih.") }}</p>
         </div>
         <div class="bookkeeping-yearly-controls">
           <label class="bookkeeping-year-picker">
-            <span>Jenis penjualan</span>
+            <span>{{ translate("Jenis penjualan") }}</span>
             <select v-model="yearlySalesMode">
-              <option value="netSales">Bersih</option>
-              <option value="grossSales">Kotor</option>
+              <option value="netSales">{{ translate("Bersih") }}</option>
+              <option value="grossSales">{{ translate("Kotor") }}</option>
             </select>
           </label>
           <label class="bookkeeping-year-picker">
-            <span>Tahun</span>
+            <span>{{ translate("Tahun") }}</span>
             <select v-model.number="yearlyYear" :disabled="yearlyLoading" @change="loadYearlyReport">
               <option v-for="year in yearOptions" :key="year" :value="year">{{ year }}</option>
             </select>
@@ -613,10 +619,10 @@ onMounted(() => {
         </div>
       </div>
       <p v-if="yearlyError" class="bookkeeping-message bookkeeping-error" role="alert">
-        {{ yearlyError }}
+        {{ translate(yearlyError) }}
       </p>
       <p v-else-if="yearlyLoading" class="bookkeeping-message" role="status">
-        Memuat rekap bulanan tahun {{ yearlyYear }}...
+        {{ translate("Memuat rekap bulanan tahun") }} {{ yearlyYear }}...
       </p>
       <template v-else>
         <div class="bookkeeping-chart-wrap">
@@ -624,7 +630,7 @@ onMounted(() => {
             class="bookkeeping-chart bookkeeping-yearly-chart"
             :viewBox="`0 0 ${yearlyChart.width} ${yearlyChart.height}`"
             role="img"
-            :aria-label="`Grafik ${yearlySalesLabel.toLocaleLowerCase('id-ID')} per bulan tahun ${yearlyYear}`"
+            :aria-label="`${translate('Grafik')} ${yearlySalesLabel.toLocaleLowerCase(language === 'en' ? 'en-US' : 'id-ID')} ${translate('per bulan tahun')} ${yearlyYear}`"
           >
             <g v-for="line in yearlyChart.grid" :key="line.y">
               <line
@@ -684,8 +690,8 @@ onMounted(() => {
     <section class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Tren penjualan bersih</h2>
-          <p>Line chart harian untuk rentang {{ formatDate(report.startDate) }} – {{ formatDate(report.endDate) }}.</p>
+          <h2>{{ translate("Tren penjualan bersih") }}</h2>
+          <p>{{ translate("Line chart harian untuk rentang") }} {{ formatDate(report.startDate) }} – {{ formatDate(report.endDate) }}.</p>
         </div>
       </div>
       <div class="bookkeeping-chart-wrap">
@@ -693,7 +699,7 @@ onMounted(() => {
           class="bookkeeping-chart"
           :viewBox="`0 0 ${chart.width} ${chart.height}`"
           role="img"
-          aria-label="Line chart penjualan bersih per hari"
+          :aria-label="translate('Line chart penjualan bersih per hari')"
         >
           <g v-for="line in chart.grid" :key="line.y">
             <line
@@ -740,8 +746,8 @@ onMounted(() => {
     <section v-if="selectedRecap === 'menu-groups'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Rekap Kategori</h2>
-          <p>Penjualan kotor termasuk pajak; penjualan bersih dan refund tidak termasuk pajak.</p>
+          <h2>{{ translate("Rekap Kategori") }}</h2>
+          <p>{{ translate("Penjualan kotor termasuk pajak; penjualan bersih dan refund tidak termasuk pajak.") }}</p>
         </div>
       </div>
       <div
@@ -751,17 +757,17 @@ onMounted(() => {
         <table class="bookkeeping-table">
           <thead>
             <tr>
-              <th>Kelompok Menu</th>
-              <th>Penjualan Kotor + Pajak</th>
+              <th>{{ translate("Kelompok Menu") }}</th>
+              <th>{{ translate("Penjualan Kotor") }}</th>
               <th
                 v-for="taxColumn in report.taxColumns"
                 :key="taxColumn.key"
               >
-                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+                {{ taxColumn.title }}{{ hasRefunds ? ` (${translate('setelah refund')})` : "" }}
               </th>
-              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
-              <th>Nominal Refund Bersih</th>
-              <th>Penjualan Bersih (tanpa pajak)</th>
+              <th v-if="hasRefunds">{{ translate("Nominal Bersih Sebelum Refund") }}</th>
+              <th>{{ translate("Nominal Refund Bersih") }}</th>
+              <th>{{ translate("Penjualan Bersih (tanpa pajak)") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -781,7 +787,7 @@ onMounted(() => {
           </tbody>
           <tfoot>
             <tr>
-              <th>Total:</th>
+              <th>{{ translate("Total") }}:</th>
               <th>{{ formatCurrency(totalCategoryGrossSales) }}</th>
               <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
                 {{ formatCurrency(report.taxTotals[index]) }}
@@ -798,8 +804,8 @@ onMounted(() => {
     <section v-if="selectedRecap === 'items'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Rekap item</h2>
-          <p>SKU belum disimpan di katalog POS, sehingga ditampilkan sebagai “—”. Penjualan juga belum dipisahkan antara a la carte dan bundle.</p>
+          <h2>{{ translate("Rekap item") }}</h2>
+          <p>{{ translate("SKU belum disimpan di katalog POS, sehingga ditampilkan sebagai “—”. Penjualan juga belum dipisahkan antara a la carte dan bundle.") }}</p>
         </div>
       </div>
       <div
@@ -809,8 +815,8 @@ onMounted(() => {
         <table class="bookkeeping-table">
           <thead>
             <tr>
-              <th>Item Name</th><th>SKU</th><th>Category</th>
-              <th>Qty Sold</th><th>Qty Refunded</th><th>Net Qty</th>
+              <th>{{ translate("Nama Barang") }}</th><th>SKU</th><th>{{ translate("Kategori") }}</th>
+              <th>{{ translate("Qty Terjual") }}</th><th>{{ translate("Qty Refund") }}</th><th>{{ translate("Qty Bersih") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -823,12 +829,12 @@ onMounted(() => {
               <td>{{ formatCount(item.netQuantity) }}</td>
             </tr>
             <tr v-if="!report.itemRows.length">
-              <td colspan="6" class="bookkeeping-empty">Tidak ada item pada rentang tanggal ini.</td>
+              <td colspan="6" class="bookkeeping-empty">{{ translate("Tidak ada item pada rentang tanggal ini.") }}</td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
-              <th colspan="3">Totals:</th>
+              <th colspan="3">{{ translate("Total") }}:</th>
               <th>{{ formatCount(report.totals.quantitySold) }}</th>
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</th>
@@ -841,8 +847,8 @@ onMounted(() => {
     <section v-if="selectedRecap === 'item-nominal'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Rekap nominal per item</h2>
-          <p>Penjualan kotor sebelum diskon dan termasuk pajak; penjualan dan refund bersih tidak mencakup pajak.</p>
+          <h2>{{ translate("Rekap nominal per item") }}</h2>
+          <p>{{ translate("Penjualan kotor sebelum diskon dan termasuk pajak; penjualan dan refund bersih tidak mencakup pajak.") }}</p>
         </div>
       </div>
       <div
@@ -852,19 +858,19 @@ onMounted(() => {
         <table class="bookkeeping-table bookkeeping-nominal-table">
           <thead>
             <tr>
-              <th>Item Name</th><th>Category</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Qty Bersih</th><th>Penjualan Item Kotor + Pajak</th>
+              <th>{{ translate("Nama Barang") }}</th><th>{{ translate("Kategori") }}</th><th>{{ translate("Qty Terjual") }}</th><th>{{ translate("Qty Refund") }}</th>
+              <th>{{ translate("Qty Bersih") }}</th><th>{{ translate("Penjualan Item Kotor") }}</th>
               <th
                 v-for="taxColumn in report.taxColumns"
                 :key="taxColumn.key"
               >
-                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+                {{ taxColumn.title }}{{ hasRefunds ? ` (${translate('setelah refund')})` : "" }}
               </th>
-              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
-              <th>Nominal Refund Bersih</th>
+              <th v-if="hasRefunds">{{ translate("Nominal Bersih Sebelum Refund") }}</th>
+              <th>{{ translate("Nominal Refund Bersih") }}</th>
               <th v-if="hasItemRefunds">{{ itemRefundTaxColumnTitles.tax }}</th>
               <th v-if="hasItemRefunds">{{ itemRefundTaxColumnTitles.additionalFee }}</th>
-              <th>Penjualan Item Bersih</th>
+              <th>{{ translate("Penjualan Item Bersih") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -889,13 +895,13 @@ onMounted(() => {
             </tr>
             <tr v-if="!report.itemRows.length">
               <td :colspan="8 + report.taxColumns.length + (hasRefunds ? 1 : 0) + (hasItemRefunds ? 2 : 0)" class="bookkeeping-empty">
-                Tidak ada nominal pada rentang tanggal ini.
+                {{ translate("Tidak ada nominal pada rentang tanggal ini.") }}
               </td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
-              <th colspan="2">Totals:</th>
+              <th colspan="2">{{ translate("Total") }}:</th>
               <th>{{ formatCount(report.totals.quantitySold) }}</th>
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
               <th>{{ formatCount(report.totals.quantitySold - report.totals.quantityRefunded) }}</th>
@@ -917,8 +923,8 @@ onMounted(() => {
     <section v-if="selectedRecap === 'daily'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Rekap harian</h2>
-          <p>Refund dihitung pada tanggal refund diproses.</p>
+          <h2>{{ translate("Rekap harian") }}</h2>
+          <p>{{ translate("Refund dihitung pada tanggal refund diproses.") }}</p>
         </div>
       </div>
       <div
@@ -928,18 +934,18 @@ onMounted(() => {
         <table class="bookkeeping-table bookkeeping-daily-table">
           <thead>
             <tr>
-              <th>Tanggal</th><th>Transaksi</th><th>Qty Terjual</th><th>Qty Refund</th>
-              <th>Penjualan Kotor</th>
+              <th>{{ translate("Tanggal") }}</th><th>{{ translate("Transaksi") }}</th><th>{{ translate("Qty Terjual") }}</th><th>{{ translate("Qty Refund") }}</th>
+              <th>{{ translate("Penjualan Kotor") }}</th>
               <th
                 v-for="taxColumn in report.taxColumns"
                 :key="taxColumn.key"
               >
-                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+                {{ taxColumn.title }}{{ hasRefunds ? ` (${translate('setelah refund')})` : "" }}
               </th>
-              <th>Diskon/Promo</th>
-              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th><th>Refund</th>
-              <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
-              <th>Penjualan Bersih</th>
+              <th>{{ translate("Diskon/Promo") }}</th>
+              <th v-if="hasRefunds">{{ translate("Nominal Bersih Sebelum Refund") }}</th><th>{{ translate("Refund") }}</th>
+              <th v-if="hasPaymentRefunds">{{ translate("Penjualan − Refund") }}</th>
+              <th>{{ translate("Penjualan Bersih") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -966,7 +972,7 @@ onMounted(() => {
           </tbody>
           <tfoot>
             <tr>
-              <th>Totals:</th>
+              <th>{{ translate("Total") }}:</th>
               <th>{{ formatCount(report.totals.orderCount) }}</th>
               <th>{{ formatCount(report.totals.quantitySold) }}</th>
               <th>{{ formatCount(report.totals.quantityRefunded) }}</th>
@@ -990,8 +996,8 @@ onMounted(() => {
     <section v-if="selectedRecap === 'payments'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Rekap pembayaran</h2>
-          <p>Penjualan bersih sudah dikurangi refund, pajak, dan Tax Service.</p>
+          <h2>{{ translate("Rekap pembayaran") }}</h2>
+          <p>{{ translate("Penjualan bersih sudah dikurangi refund, pajak, dan Tax Service.") }}</p>
         </div>
       </div>
       <div
@@ -1001,18 +1007,18 @@ onMounted(() => {
         <table class="bookkeeping-table">
           <thead>
             <tr>
-              <th>Metode Pembayaran</th>
-              <th>Penjualan Kotor</th>
+              <th>{{ translate("Metode Pembayaran") }}</th>
+              <th>{{ translate("Penjualan Kotor") }}</th>
               <th
                 v-for="taxColumn in report.taxColumns"
                 :key="taxColumn.key"
               >
-                {{ taxColumn.title }}{{ hasRefunds ? " (setelah refund)" : "" }}
+                {{ taxColumn.title }}{{ hasRefunds ? ` (${translate('setelah refund')})` : "" }}
               </th>
-              <th v-if="hasRefunds">Nominal Bersih Sebelum Refund</th>
-              <th>Refund</th>
-              <th v-if="hasPaymentRefunds">Penjualan − Refund</th>
-              <th>Bersih</th>
+              <th v-if="hasRefunds">{{ translate("Nominal Bersih Sebelum Refund") }}</th>
+              <th>{{ translate("Refund") }}</th>
+              <th v-if="hasPaymentRefunds">{{ translate("Penjualan − Refund") }}</th>
+              <th>{{ translate("Bersih") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -1034,13 +1040,13 @@ onMounted(() => {
             </tr>
             <tr v-if="!report.paymentRows.length">
               <td :colspan="report.taxColumns.length + (hasRefunds ? 1 : 0) + (hasPaymentRefunds ? 1 : 0) + 4" class="bookkeeping-empty">
-                Tidak ada transaksi pada rentang tanggal ini.
+                {{ translate("Tidak ada transaksi pada rentang tanggal ini.") }}
               </td>
             </tr>
           </tbody>
           <tfoot v-if="report.paymentRows.length">
             <tr>
-              <th>Total</th>
+              <th>{{ translate("Total") }}</th>
               <th>{{ formatCurrency(paymentTotals.grossAmount) }}</th>
               <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
                 {{ formatCurrency(report.taxTotals[index]) }}
@@ -1060,8 +1066,8 @@ onMounted(() => {
     <section v-if="selectedRecap === 'taxes'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
         <div>
-          <h2>Rekap pajak</h2>
-          <p>Rincian tiap pajak dan Tax Service sebelum dan setelah refund.</p>
+          <h2>{{ translate("Rekap pajak") }}</h2>
+          <p>{{ translate("Rincian tiap pajak dan Tax Service sebelum dan setelah refund.") }}</p>
         </div>
       </div>
       <div
@@ -1072,13 +1078,13 @@ onMounted(() => {
         <table class="bookkeeping-table bookkeeping-tax-table">
           <thead>
             <tr>
-              <th>Tanggal</th>
+              <th>{{ translate("Tanggal") }}</th>
               <template v-for="charge in report.taxColumns" :key="charge.key">
-                <th v-if="hasRefunds">{{ charge.title }} Sebelum Refund</th>
-                <th>{{ hasRefunds ? `${charge.title} Setelah Refund` : charge.title }}</th>
+                <th v-if="hasRefunds">{{ charge.title }} {{ translate("Sebelum Refund") }}</th>
+                <th>{{ hasRefunds ? `${charge.title} ${translate("Setelah Refund")}` : charge.title }}</th>
               </template>
-              <th v-if="hasRefunds">Total Sebelum Refund</th>
-              <th>{{ hasRefunds ? "Total Setelah Refund" : "Total" }}</th>
+              <th v-if="hasRefunds">{{ translate("Total Sebelum Refund") }}</th>
+              <th>{{ hasRefunds ? translate("Total Setelah Refund") : translate("Total") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -1094,7 +1100,7 @@ onMounted(() => {
           </tbody>
           <tfoot>
             <tr>
-              <th>Total:</th>
+              <th>{{ translate("Total") }}:</th>
               <template v-for="(charge, index) in report.taxColumns" :key="charge.key">
                 <th v-if="hasRefunds">{{ formatCurrency(report.taxTotalsBeforeRefund[index]) }}</th>
                 <th>{{ formatCurrency(report.taxTotals[index]) }}</th>
@@ -1105,7 +1111,7 @@ onMounted(() => {
           </tfoot>
         </table>
       </div>
-      <p v-else class="bookkeeping-empty">Tidak ada pajak pada rentang tanggal ini.</p>
+      <p v-else class="bookkeeping-empty">{{ translate("Tidak ada pajak pada rentang tanggal ini.") }}</p>
     </section>
       </div>
     </Transition>

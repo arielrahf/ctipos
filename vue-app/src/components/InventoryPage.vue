@@ -18,6 +18,11 @@ import {
 } from "../domain/inventory.js";
 import { findScheduleEmployee } from "../domain/scheduleIdentity.js";
 import { recipeOutIsLocked } from "../domain/recipes.js";
+import {
+  createInventoryRecipeUsageSet,
+  isInventoryRecipeUsed
+} from "../domain/inventoryRecipeUsage.js";
+import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -40,6 +45,8 @@ const selectedDate = ref(
 const currentMinute = ref(jakartaMinuteOfDay());
 const selectedShift = ref("Opening");
 const catalog = ref([]);
+const recipeUsedItems = ref(new Set());
+const recipeUsageError = ref("");
 const items = ref([]);
 const previousItems = ref([]);
 const columnLayout = ref([]);
@@ -293,8 +300,10 @@ async function loadInventory() {
   loadError.value = "";
   statusMessage.value = "";
   recipeOutApplied.value = {};
+  recipeUsedItems.value = new Set();
+  recipeUsageError.value = "";
   try {
-    const [, catalogResult] = await Promise.all([
+    const [, catalogResult, , recipeUsageResult] = await Promise.all([
       loadSchedules(selectedDate.value),
       supabase
         .from("inventory_catalog_items")
@@ -302,10 +311,25 @@ async function loadInventory() {
         .eq("area", props.selectedArea)
         .order("sort_order", { ascending: true })
         .order("name", { ascending: true }),
-      loadColumnLayout()
+      loadColumnLayout(),
+      Promise.resolve(supabase.rpc("get_inventory_recipe_used_items", {
+        p_area: props.selectedArea
+      })).catch(error => ({ data: null, error }))
     ]);
     if (catalogResult.error) throw catalogResult.error;
     catalog.value = catalogResult.data || [];
+    if (requestId !== loadRequestId) return;
+    if (recipeUsageResult.error) {
+      console.error("Gagal memuat penanda bahan resep:", recipeUsageResult.error);
+      recipeUsageError.value = `Penanda bahan resep gagal dimuat: ${recipeUsageResult.error.message}`;
+    } else {
+      try {
+        recipeUsedItems.value = createInventoryRecipeUsageSet(recipeUsageResult.data);
+      } catch (error) {
+        console.error("Gagal memuat penanda bahan resep:", error);
+        recipeUsageError.value = `Penanda bahan resep gagal dimuat: ${error.message}`;
+      }
+    }
 
     const currentDate = todayJakarta();
     const graceDate = previousISODate(currentDate);
@@ -508,6 +532,10 @@ function isToken(item) {
 function isRecipeOutLocked(item) {
   return Boolean(item.recipe_out_unit) ||
     (props.isTester && recipeOutIsLocked(recipeOutApplied.value, item.name));
+}
+
+function isRecipeUsedItem(name) {
+  return isInventoryRecipeUsed(name, recipeUsedItems.value);
 }
 
 function editItem(index, field, value) {
@@ -821,16 +849,16 @@ onUnmounted(() => {
   <section class="page-section inventory-page">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">OPERASIONAL HARIAN</p>
-        <h1>Daily Inventory {{ areaLabels[selectedArea] }}</h1>
-        <p class="muted">{{ dateLabel }} · zona waktu Asia/Jakarta</p>
+        <p class="eyebrow">{{ translate("OPERASIONAL HARIAN") }}</p>
+        <h1>{{ translate("Daily Inventory") }} {{ translate(areaLabels[selectedArea]) }}</h1>
+        <p class="muted">{{ dateLabel }} · {{ translate("zona waktu Asia/Jakarta") }}</p>
       </div>
       <button class="primary-button" type="button" :disabled="!canSubmit" @click="submitInventory">
-        {{ saving ? "Menyimpan..." : `Submit ${selectedShift}` }}
+        {{ saving ? translate("Menyimpan...") : translate(`Submit ${selectedShift}`) }}
       </button>
     </div>
 
-    <div v-if="canSelectArea" class="area-tabs" role="group" aria-label="Pilih area inventory">
+    <div v-if="canSelectArea" class="area-tabs" role="group" :aria-label="translate('Pilih area inventory')">
       <button
         v-for="area in areas"
         :key="area"
@@ -838,24 +866,24 @@ onUnmounted(() => {
         :class="{ active: selectedArea === area }"
         @click="emit('area-change', area)"
       >
-        {{ areaLabels[area] }}
+        {{ translate(areaLabels[area]) }}
       </button>
     </div>
 
     <section class="card inventory-controls">
       <label>
-        Tanggal operasional
+        {{ translate("Tanggal operasional") }}
         <input v-model="selectedDate" type="date" :disabled="!isTester" @change="onDateChange" />
       </label>
       <label>
-        Shift
+        {{ translate("Shift") }}
         <select v-model="selectedShift" :disabled="!shiftsAccess.shifts.length">
           <option v-for="shift in shiftsAccess.shifts" :key="shift" :value="shift">{{ shift }}</option>
-          <option v-if="!shiftsAccess.shifts.length" value="Opening">Tidak tersedia</option>
+          <option v-if="!shiftsAccess.shifts.length" value="Opening">{{ translate("Tidak tersedia") }}</option>
         </select>
       </label>
       <button class="secondary-button" type="button" :disabled="pending" @click="copyPrevious">
-        Ambil Closing sebelumnya
+        {{ translate("Ambil Closing sebelumnya") }}
       </button>
       <button
         v-if="selectedShift === 'Closing'"
@@ -864,49 +892,50 @@ onUnmounted(() => {
         :disabled="isReadOnly"
         @click="autoFill"
       >
-        Auto Fill Stock Akhir
+        {{ translate("Auto Fill Stock Akhir") }}
       </button>
     </section>
 
-    <p v-if="shiftsAccess.message" class="notice warning">{{ shiftsAccess.message }}</p>
+    <p v-if="shiftsAccess.message" class="notice warning">{{ translate(shiftsAccess.message) }}</p>
     <p v-if="isTester" class="notice">
-      Mode Testing: draft dan submit hanya disimpan di browser ini; tidak mengubah inventory Supabase.
+      {{ translate("Mode Testing: perubahan hanya tersimpan di perangkat ini dan tidak memengaruhi inventory operasional.") }}
     </p>
+    <p v-if="recipeUsageError" class="notice warning" role="status">{{ recipeUsageError }}</p>
     <p v-if="submittedAt" class="muted submit-meta">
       Terakhir disimpan {{ submittedBy ? `oleh ${submittedBy} · ` : "" }}{{ new Date(submittedAt).toLocaleString("id-ID") }}
     </p>
     <p v-if="statusMessage" class="notice">{{ statusMessage }}</p>
-    <p v-if="pending" class="muted">Memuat inventory...</p>
+    <p v-if="pending" class="muted">{{ translate("Memuat inventory...") }}</p>
 
     <section v-else class="card inventory-card">
       <div v-if="canManageColumns" class="column-controls">
         <div>
-          <strong>Atur kolom {{ areaLabels[selectedArea] }}</strong>
-          <p class="muted">Perubahan berlaku untuk semua akun di area ini. Nama Barang tetap di posisi pertama.</p>
+          <strong>{{ translate("Atur kolom") }} {{ translate(areaLabels[selectedArea]) }}</strong>
+          <p class="muted">{{ translate("Perubahan berlaku untuk semua akun di area ini. Nama Barang tetap di posisi pertama.") }}</p>
         </div>
         <form class="column-add-form" @submit.prevent="addCustomColumn">
           <input
             v-model="newColumnLabel"
-            aria-label="Nama kolom baru"
+            :aria-label="translate('Nama kolom baru')"
             maxlength="40"
-            placeholder="Nama kolom baru"
+            :placeholder="translate('Nama kolom baru')"
             :disabled="columnSaving"
             required
           />
-          <select v-model="newColumnType" aria-label="Tipe kolom baru" :disabled="columnSaving">
-            <option value="text">Teks</option>
-            <option value="number">Angka</option>
+          <select v-model="newColumnType" :aria-label="translate('Tipe kolom baru')" :disabled="columnSaving">
+            <option value="text">{{ translate("Teks") }}</option>
+            <option value="number">{{ translate("Angka") }}</option>
           </select>
           <button class="secondary-button" type="submit" :disabled="columnSaving || !newColumnLabel.trim()">
-            Tambah kolom
+            {{ translate("Tambah kolom") }}
           </button>
         </form>
       </div>
       <p v-else class="muted">
-        Tata kolom dibagikan oleh Admin dan role operasional. Mode Testing hanya membaca konfigurasi ini.
+        {{ translate("Tata kolom dibagikan oleh Admin dan role operasional. Mode Testing hanya membaca konfigurasi ini.") }}
       </p>
       <p class="muted">
-        Isi Out (Unpredicted) untuk pemakaian tambahan yang tidak tercatat dari Kasir. Nilainya terpisah dari Out otomatis.
+        {{ translate("Isi Out (Unpredicted) untuk pemakaian tambahan yang tidak tercatat dari Kasir. Nilainya terpisah dari Out otomatis.") }}
       </p>
       <div class="table-scroll">
         <table class="inventory-table">
@@ -922,19 +951,19 @@ onUnmounted(() => {
                 @drop="handleColumnDrop($event, column)"
               >
                 <div class="inventory-column-heading">
-                  <span>{{ column.label }}</span>
+                  <span>{{ translate(column.label) }}</span>
                   <span v-if="column.key !== 'name'" class="column-actions">
                     <button
                       type="button"
-                      :aria-label="`Geser ${column.label} ke kiri`"
-                      title="Geser ke kiri"
+                      :aria-label="translate(`Geser ${column.label} ke kiri`)"
+                      :title="translate('Geser ke kiri')"
                       :disabled="columnSaving || columnIndex <= 1"
                       @click.stop="moveColumnByStep(column.key, -1)"
                     >←</button>
                     <button
                       type="button"
-                      :aria-label="`Geser ${column.label} ke kanan`"
-                      title="Geser ke kanan"
+                      :aria-label="translate(`Geser ${column.label} ke kanan`)"
+                      :title="translate('Geser ke kanan')"
                       :disabled="columnSaving || columnIndex === columns.length - 1"
                       @click.stop="moveColumnByStep(column.key, 1)"
                     >→</button>
@@ -942,8 +971,8 @@ onUnmounted(() => {
                       v-if="column.custom"
                       type="button"
                       class="column-delete"
-                      :aria-label="`Hapus kolom ${column.label}`"
-                      title="Hapus kolom dan semua nilainya"
+                      :aria-label="translate(`Hapus kolom ${column.label}`)"
+                      :title="translate('Hapus kolom dan semua nilainya')"
                       :disabled="columnSaving"
                       @click.stop="deleteCustomColumn(column)"
                     >×</button>
@@ -956,7 +985,13 @@ onUnmounted(() => {
             <tr v-for="(item, index) in items" :key="item.name">
               <td v-for="column in columns" :key="column.key">
                 <span v-if="column.key === 'name'">
-                  {{ item.name }}
+                  <span
+                    class="inventory-item-name"
+                    :class="{ 'inventory-item-name--recipe': isRecipeUsedItem(item.name) }"
+                    :title="isRecipeUsedItem(item.name) ? translate('Digunakan dalam resep') : undefined"
+                  >
+                    {{ item.name }}
+                  </span>
                   <small v-if="catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit" class="unit-label">
                     {{ catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit }}
                   </small>
@@ -967,7 +1002,7 @@ onUnmounted(() => {
                 <input
                   v-else-if="column.type === 'text' || column.key === 'note' || column.key === 'order'"
                   :value="item[column.key]"
-                  :aria-label="`${column.label} ${item.name}`"
+                  :aria-label="translate(`${column.label} ${item.name}`)"
                   :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
@@ -977,26 +1012,37 @@ onUnmounted(() => {
                   type="number"
                   min="0"
                   step="any"
-                  :aria-label="`${column.label} ${item.name}`"
+                  :aria-label="translate(`${column.label} ${item.name}`)"
                   :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
                   @input="editItem(index, column.key, $event.target.value)"
                 />
                 <small v-if="column.key === 'out' && isRecipeOutLocked(item)" class="recipe-out-lock">
-                  Otomatis dari resep
+                  {{ translate("Otomatis dari resep") }}
                 </small>
               </td>
             </tr>
             <tr v-if="!items.length">
               <td :colspan="columns.length" class="empty-cell">
-                Katalog area ini belum memiliki barang.
+                {{ translate("Katalog area ini belum memiliki barang.") }}
               </td>
             </tr>
           </tbody>
         </table>
       </div>
       <p class="muted inventory-footnote">
-        {{ items.length }} barang · draft tersimpan otomatis di browser sebelum disubmit.
+        {{ items.length }} {{ translate("barang") }} · {{ translate("draft tersimpan otomatis di browser sebelum disubmit.") }}
       </p>
     </section>
   </section>
 </template>
+
+<style scoped>
+.inventory-item-name--recipe {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #e2f5e8;
+  color: #17613a;
+  font-weight: 700;
+}
+</style>

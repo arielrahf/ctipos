@@ -1,4 +1,5 @@
 <script setup>
+import { translate } from "../domain/language.js";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
   getShiftChargeDisplayPercentage,
@@ -23,33 +24,33 @@ const props = defineProps({
       <strong>KoPinisi Coffee &amp; Eatery</strong>
       <span>{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
       <span>+62 815-1842-000</span>
-      <b>REKAP END SHIFT</b>
+      <b>{{ translate("REKAP END SHIFT") }}</b>
     </header>
     <section class="kasir-shift-receipt-details">
-      <div><span>Nama</span><strong>{{ props.receipt.employeeName }}</strong></div>
-      <div><span>Mulai Shift</span><strong>{{ props.receipt.startedAt ? props.formatTimestamp(props.receipt.startedAt) : "—" }}</strong></div>
-      <div><span>Selesai Shift</span><strong>{{ props.receipt.endedAt ? props.formatTimestamp(props.receipt.endedAt) : "—" }}</strong></div>
+      <div><span>{{ translate("Nama") }}</span><strong>{{ props.receipt.employeeName }}</strong></div>
+      <div><span>{{ translate("Mulai Shift") }}</span><strong>{{ props.receipt.startedAt ? props.formatTimestamp(props.receipt.startedAt) : "—" }}</strong></div>
+      <div><span>{{ translate("Selesai Shift") }}</span><strong>{{ props.receipt.endedAt ? props.formatTimestamp(props.receipt.endedAt) : "—" }}</strong></div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">KAS MANAJEMEN</h5>
-      <div><span>Kas Awal</span><strong>{{ props.receipt.shift ? props.formatRupiah(props.receipt.shift.openingCash) : "—" }}</strong></div>
-      <div><span>Total Transaksi Bersih</span><strong>{{ props.receipt.netTransactionTotal === null ? "—" : props.formatRupiah(props.receipt.netTransactionTotal) }}</strong></div>
-      <div><span>Pembayaran Tunai</span><strong>{{ props.formatRupiah(props.receipt.cashPayment) }}</strong></div>
-      <div><span>Kas Akhir Seharusnya</span><strong>{{ props.receipt.expectedCash === null ? "—" : props.formatRupiah(props.receipt.expectedCash) }}</strong></div>
-      <div><span>Kas Akhir Aktual</span><strong>{{ props.receipt.actualCash === null ? "—" : props.formatRupiah(props.receipt.actualCash) }}</strong></div>
-      <div><span>Selisih Kas</span><strong>{{ props.receipt.cashVariance === null ? "—" : props.formatRupiah(props.receipt.cashVariance) }}</strong></div>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("KAS MANAJEMEN") }}</h5>
+      <div><span>{{ translate("Kas Awal") }}</span><strong>{{ props.receipt.shift ? props.formatRupiah(props.receipt.shift.openingCash) : "—" }}</strong></div>
+      <div><span>{{ translate("Total Transaksi Bersih") }}</span><strong>{{ props.receipt.netTransactionTotal === null ? "—" : props.formatRupiah(props.receipt.netTransactionTotal) }}</strong></div>
+      <div><span>{{ translate("Pembayaran Tunai") }}</span><strong>{{ props.formatRupiah(props.receipt.cashPayment) }}</strong></div>
+      <div><span>{{ translate("Kas Akhir Seharusnya") }}</span><strong>{{ props.receipt.expectedCash === null ? "—" : props.formatRupiah(props.receipt.expectedCash) }}</strong></div>
+      <div><span>{{ translate("Kas Akhir Aktual") }}</span><strong>{{ props.receipt.actualCash === null ? "—" : props.formatRupiah(props.receipt.actualCash) }}</strong></div>
+      <div><span>{{ translate("Selisih Kas") }}</span><strong>{{ props.receipt.cashVariance === null ? "—" : props.formatRupiah(props.receipt.cashVariance) }}</strong></div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">DETAIL TRANSAKSI</h5>
-      <div><span>Item Terjual</span><strong>{{ props.receipt.loading ? "Memuat..." : props.receipt.soldQuantity }}</strong></div>
-      <div><span>Diskon/Promo</span><strong>{{ props.formatRupiah(props.receipt.discountTotal) }}</strong></div>
-      <div><span>Item Refund</span><strong>{{ props.receipt.loading ? "Memuat..." : props.receipt.refundedQuantity }}</strong></div>
-      <div><span>Nominal Refund</span><strong>{{ props.formatRupiah(props.receipt.refundTotal) }}</strong></div>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("DETAIL TRANSAKSI") }}</h5>
+      <div><span>{{ translate("Item Terjual") }}</span><strong>{{ props.receipt.loading ? translate("Memuat...") : props.receipt.soldQuantity }}</strong></div>
+      <div><span>{{ translate("Diskon/Promo") }}</span><strong>{{ props.formatRupiah(props.receipt.discountTotal) }}</strong></div>
+      <div><span>{{ translate("Item Refund") }}</span><strong>{{ props.receipt.loading ? translate("Memuat...") : props.receipt.refundedQuantity }}</strong></div>
+      <div><span>{{ translate("Nominal Refund") }}</span><strong>{{ props.formatRupiah(props.receipt.refundTotal) }}</strong></div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">ITEM TERJUAL PER PRODUK</h5>
-      <p v-if="props.receipt.loading">Memuat transaksi shift...</p>
-      <p v-else-if="!props.receipt.itemSales.length">Kosong</p>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("ITEM TERJUAL PER PRODUK") }}</h5>
+      <p v-if="props.receipt.loading">{{ translate("Memuat transaksi shift...") }}</p>
+      <p v-else-if="!props.receipt.itemSales.length">{{ translate("Kosong") }}</p>
       <div
         v-for="item in props.receipt.itemSales"
         v-else
@@ -60,17 +61,17 @@ const props = defineProps({
         <small>{{ item.unitPrice === null || item.unitPrice === undefined ? "—" : props.formatRupiah(item.unitPrice) }} / item</small>
         <small v-if="item.quantity > 1 && item.amount !== undefined">Total {{ props.formatRupiah(item.amount) }}</small>
         <template v-if="item.refundedQuantity || item.refundedAmount">
-          <small>Refund {{ Number(item.refundedQuantity) || 0 }} item</small>
+          <small>{{ translate("refund") }} {{ Number(item.refundedQuantity) || 0 }} {{ Number(item.refundedQuantity) === 1 ? "item" : translate("item") }}</small>
           <small v-for="charge in item.refundCharges || []" :key="`${charge.title}-${charge.percentage}`">
             {{ charge.title }}: {{ props.formatRupiah(charge.amount) }}
           </small>
-          <small><strong>Total Refund: {{ props.formatRupiah(item.refundedAmount) }}</strong></small>
+          <small><strong>{{ translate("Total Refund") }}: {{ props.formatRupiah(item.refundedAmount) }}</strong></small>
         </template>
       </div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">RINCIAN DISKON/PROMO</h5>
-      <p v-if="!props.receipt.promotionTotals.length">Tidak ada Diskon/Promo tercatat.</p>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("RINCIAN DISKON/PROMO") }}</h5>
+      <p v-if="!props.receipt.promotionTotals.length">{{ translate("Tidak ada Diskon/Promo tercatat.") }}</p>
       <div
         v-for="promotion in props.receipt.promotionTotals"
         v-else
@@ -78,17 +79,17 @@ const props = defineProps({
         class="kasir-shift-promotion"
       >
         <strong>{{ getShiftPromotionDisplayLabel(promotion) }}</strong>
-        <div><span>Diskon</span><strong>{{ props.formatRupiah(promotion.amount) }}</strong></div>
-        <small v-if="promotion.orderCount">{{ promotion.orderCount }} transaksi</small>
+        <div><span>{{ translate("Diskon") }}</span><strong>{{ props.formatRupiah(promotion.amount) }}</strong></div>
+        <small v-if="promotion.orderCount">{{ promotion.orderCount }} {{ translate("transaksi") }}</small>
       </div>
       <div class="kasir-shift-receipt-total">
-        <span>Total Diskon/Promo</span>
+        <span>{{ translate("Total Diskon/Promo") }}</span>
         <strong>{{ props.formatRupiah(props.receipt.discountTotal) }}</strong>
       </div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">RINCIAN PAJAK</h5>
-      <p v-if="!props.receipt.chargeTotals.length">Tidak ada pajak tercatat.</p>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("RINCIAN PAJAK") }}</h5>
+      <p v-if="!props.receipt.chargeTotals.length">{{ translate("Tidak ada pajak tercatat.") }}</p>
       <div
         v-for="charge in props.receipt.chargeTotals"
         v-else
@@ -99,16 +100,16 @@ const props = defineProps({
           <span>{{ charge.title }}<small v-if="getShiftChargeDisplayPercentage(charge) !== null"> ({{ getShiftChargeDisplayPercentage(charge).toLocaleString("id-ID", { maximumFractionDigits: 2 }) }}%)</small></span>
           <strong>{{ props.formatRupiah(charge.amount) }}</strong>
         </div>
-        <small v-if="charge.refundAmount">Refund pajak {{ props.formatRupiah(charge.refundAmount) }}</small>
+        <small v-if="charge.refundAmount">{{ translate("Refund pajak") }} {{ props.formatRupiah(charge.refundAmount) }}</small>
       </div>
       <div class="kasir-shift-receipt-total">
-        <span>Total Pajak</span>
+        <span>{{ translate("Total Pajak") }}</span>
         <strong>{{ props.formatRupiah(props.receipt.totalTax) }}</strong>
       </div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">DETAIL PEMBAYARAN</h5>
-      <p v-if="!props.receipt.paymentTotals.length">Kosong</p>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("DETAIL PEMBAYARAN") }}</h5>
+      <p v-if="!props.receipt.paymentTotals.length">{{ translate("Kosong") }}</p>
       <div
         v-for="payment in props.receipt.paymentTotals"
         v-else
@@ -116,19 +117,19 @@ const props = defineProps({
         class="kasir-shift-payment-method"
       >
         <strong>{{ payment.title }}</strong>
-        <div><span>Penjualan</span><strong>{{ props.formatRupiah(props.shiftPaymentSalesTotal(payment)) }}</strong></div>
+        <div><span>{{ translate("Penjualan") }}</span><strong>{{ props.formatRupiah(props.shiftPaymentSalesTotal(payment)) }}</strong></div>
         <div><span>Refund</span><strong>{{ props.formatRupiah(payment.refundAmount) }}</strong></div>
         <div><span>Total</span><strong>{{ props.formatRupiah(payment.amount) }}</strong></div>
       </div>
     </section>
     <section class="kasir-shift-receipt-list">
-      <h5 class="kasir-shift-receipt-section-title">TOTAL TRANSAKSI</h5>
+      <h5 class="kasir-shift-receipt-section-title">{{ translate("TOTAL TRANSAKSI") }}</h5>
       <div class="kasir-shift-receipt-total">
-        <span>Total Setelah Pajak</span>
+        <span>{{ translate("Total Setelah Pajak") }}</span>
         <strong>{{ props.formatRupiah(props.receipt.transactionTotal) }}</strong>
       </div>
     </section>
-    <footer class="kasir-shift-receipt-footer">Terima kasih</footer>
+    <footer class="kasir-shift-receipt-footer">{{ translate("Terima kasih") }}</footer>
   </article>
 </template>
 

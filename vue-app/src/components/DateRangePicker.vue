@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, useId, watch } from "vue";
+import { language, translate } from "../domain/language.js";
 import { getJakartaDate } from "../domain/bookkeeping.js";
 
 const props = defineProps({
@@ -29,11 +30,11 @@ const datePresets = [
 const dateRangeLabel = computed(() =>
   props.startDate && props.endDate
     ? `${formatDate(props.startDate)} - ${formatDate(props.endDate)}`
-    : "Pilih rentang tanggal"
+    : translate("Pilih rentang tanggal")
 );
 const calendarMonthLabel = computed(() => {
   const [year, month] = calendarMonth.value.split("-").map(Number);
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     month: "long",
     year: "numeric",
     timeZone: "UTC"
@@ -167,7 +168,7 @@ function isCalendarDateSelected(date) {
 
 <template>
   <div class="date-range-picker" @keydown.esc="isOpen = false">
-    <span class="date-range-label">Rentang tanggal</span>
+    <span class="date-range-label">{{ translate("Rentang tanggal") }}</span>
     <button
       type="button"
       class="date-range-trigger"
@@ -180,16 +181,16 @@ function isCalendarDateSelected(date) {
       <span>{{ dateRangeLabel }}</span>
       <span aria-hidden="true">▾</span>
     </button>
-    <span v-if="loading" class="date-range-loading" role="status">Memuat...</span>
+    <span v-if="loading" class="date-range-loading" role="status">{{ translate("Memuat...") }}</span>
     <div
       v-if="isOpen"
       :id="popoverId"
       class="date-range-popover"
       role="dialog"
-      aria-label="Pilih rentang tanggal"
+      :aria-label="translate('Pilih rentang tanggal')"
       @click.stop
     >
-      <div class="date-range-presets" aria-label="Pilihan rentang tanggal">
+      <div class="date-range-presets" :aria-label="translate('Pilihan rentang tanggal')">
         <button
           v-for="preset in datePresets"
           :key="preset.value"
@@ -199,7 +200,7 @@ function isCalendarDateSelected(date) {
           :disabled="loading"
           @click="chooseDatePreset(preset.value)"
         >
-          {{ preset.label }}
+          {{ translate(preset.label) }}
         </button>
         <button
           type="button"
@@ -208,7 +209,7 @@ function isCalendarDateSelected(date) {
           :disabled="loading"
           @click="openCustomCalendar"
         >
-          Custom Tanggal
+          {{ translate("Custom Tanggal") }}
         </button>
       </div>
       <button
@@ -218,14 +219,14 @@ function isCalendarDateSelected(date) {
         :disabled="loading || (!startDate && !endDate)"
         @click="clearDateRange"
       >
-        Hapus filter tanggal
+        {{ translate("Hapus filter tanggal") }}
       </button>
 
       <div v-if="showCustomCalendar" class="date-range-calendar">
         <div class="date-range-calendar-heading">
           <button
             type="button"
-            aria-label="Bulan sebelumnya"
+            :aria-label="translate('Bulan sebelumnya')"
             :disabled="calendarMonth <= '2000-01'"
             @click="moveCalendarMonth(-1)"
           >
@@ -234,7 +235,7 @@ function isCalendarDateSelected(date) {
           <strong>{{ calendarMonthLabel }}</strong>
           <button
             type="button"
-            aria-label="Bulan berikutnya"
+            :aria-label="translate('Bulan berikutnya')"
             :disabled="calendarMonth >= today.slice(0, 7)"
             @click="moveCalendarMonth(1)"
           >
@@ -242,11 +243,11 @@ function isCalendarDateSelected(date) {
           </button>
         </div>
         <p class="date-range-calendar-instruction">
-          {{ draftEndDate ? "Klik tanggal untuk mulai memilih rentang baru" : "Pilih tanggal akhir" }}
+          {{ translate(draftEndDate ? "Klik tanggal untuk mulai memilih rentang baru" : "Pilih tanggal akhir") }}
         </p>
         <div class="date-range-calendar-weekdays" aria-hidden="true">
           <span v-for="day in ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min']" :key="day">
-            {{ day }}
+            {{ translate(day) }}
           </span>
         </div>
         <div class="date-range-calendar-days">
@@ -267,9 +268,9 @@ function isCalendarDateSelected(date) {
           </button>
         </div>
         <p class="date-range-calendar-selection" aria-live="polite">
-          {{ draftStartDate ? formatDate(draftStartDate) : "Pilih tanggal mulai" }}
+          {{ draftStartDate ? formatDate(draftStartDate) : translate("Pilih tanggal mulai") }}
           <span> - </span>
-          {{ draftEndDate ? formatDate(draftEndDate) : "Pilih tanggal akhir" }}
+          {{ draftEndDate ? formatDate(draftEndDate) : translate("Pilih tanggal akhir") }}
         </p>
       </div>
     </div>

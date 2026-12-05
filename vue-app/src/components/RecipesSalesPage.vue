@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import InventoryItemPicker from "./InventoryItemPicker.vue";
-import { showToast, watchForToast } from "../domain/toast.js";
+import { showToast } from "../domain/toast.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import {
   getInventoryShiftAccess,
@@ -120,7 +121,9 @@ const recipeDraft = ref({
   ingredients: []
 });
 const recipeEditError = ref("");
-watchForToast(recipeEditError);
+watch(recipeEditError, message => {
+  if (message) showToast(translate(message));
+});
 let recipeEditorDraftSaveTimer = null;
 const pendingImport = ref(null);
 const loading = ref(false);
@@ -130,7 +133,7 @@ const statusType = ref("notice");
 const detectedFilenameDate = ref(false);
 
 watch([statusMessage, statusType], ([message, type]) => {
-  if (message && type === "error") showToast(message);
+  if (message && type === "error") showToast(translate(message));
 });
 
 const sharedRecipeArea = computed(() =>
@@ -375,7 +378,7 @@ function normalizeCatalog(items) {
 }
 
 async function loadCatalogs() {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const results = await Promise.all(RECIPE_INVENTORY_AREAS.map(async area => {
     const { data, error } = await supabase
       .from("inventory_catalog_items")
@@ -460,7 +463,7 @@ function getKasirProductImageUrl(imagePath) {
 }
 
 async function loadSharedRecipes() {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const recipeArea = sharedRecipeArea.value;
   const { data, error } = await supabase
     .from("barista_recipes_shared")
@@ -548,14 +551,14 @@ function ingredientAreaLabel(ingredientName, sourceArea) {
   const resolved = findCatalogItem(ingredientName, sourceArea);
   const area = resolved?.area ||
     (RECIPE_INVENTORY_AREAS.includes(sourceArea) ? sourceArea : "barista");
-  return RECIPE_AREA_LABELS[area] || area;
+  return translate(RECIPE_AREA_LABELS[area] || area);
 }
 
 function ingredientNote(sourceArea, note) {
   if (note) return note;
   return sourceArea && !RECIPE_INVENTORY_AREAS.includes(sourceArea)
     ? sourceArea
-    : "Takaran belum lengkap";
+    : translate("Takaran belum lengkap");
 }
 
 function normalizeUnit(unit) {
@@ -626,7 +629,7 @@ function calculateRecipeUsage(sales) {
         area: recipe.recipe_area,
         quantitySold,
         ingredient: "Racikan",
-        note: error instanceof Error ? error.message : "Komposisi racikan tidak valid."
+        note: error instanceof Error ? translate(error.message) : translate("Komposisi racikan tidak valid.")
       });
       continue;
     }
@@ -642,7 +645,7 @@ function calculateRecipeUsage(sales) {
           area,
           quantitySold,
           ingredient,
-          note: `${Number.isFinite(amount) ? `${amount} ` : ""}${note || "Takaran atau satuan tidak tercantum."}`
+          note: `${Number.isFinite(amount) ? `${amount} ` : ""}${note || translate("Takaran atau satuan tidak tercantum.")}`
         });
         continue;
       }
@@ -692,10 +695,10 @@ function calculateRecipeUsage(sales) {
 function usageWarnings(usage) {
   return [
     ...[...usage.unmatched.values()].map(item =>
-      `${ingredientAreaLabel(item.name, item.area)} — ${item.name}: ${formatAmount(item.amount)} ${item.unit} — belum cocok dengan inventory`
+      `${ingredientAreaLabel(item.name, item.area)} — ${item.name}: ${formatAmount(item.amount)} ${item.unit} — ${translate("belum cocok dengan inventory")}`
     ),
     ...[...usage.unitIssues.values()].map(item =>
-      `${ingredientAreaLabel(item.name, item.area)} — ${item.name}: satuan resep ${item.sourceUnit} tidak cocok dengan satuan inventory ${item.targetUnit}`
+      `${ingredientAreaLabel(item.name, item.area)} — ${item.name}: ${translate("satuan resep")} ${item.sourceUnit} ${translate("tidak cocok dengan satuan inventory")} ${item.targetUnit}`
     ),
     ...usage.incomplete.map(item =>
       `${item.recipe}: ${ingredientAreaLabel(item.ingredient, item.area)} — ${item.ingredient} (${item.note})`
@@ -704,7 +707,7 @@ function usageWarnings(usage) {
 }
 
 function formatAmount(value) {
-  return Number(value).toLocaleString("id-ID", { maximumFractionDigits: 3 });
+  return Number(value).toLocaleString(language.value === "en" ? "en-US" : "id-ID", { maximumFractionDigits: 3 });
 }
 
 function recipeEditorDraftKey(area = sharedRecipeArea.value) {
@@ -2160,7 +2163,7 @@ onMounted(async () => {
     restoreRecipeEditorDraft();
     if (isTester()) recipeOverrides.value = readRecipeOverrides();
     if (!recipes.value.length && sharedRecipeArea.value !== "kitchen") {
-      setStatus("Data resep tidak tersedia. Pastikan resep awal sudah dimasukkan ke Supabase.", "warn");
+      setStatus("Data resep tidak tersedia. Pastikan resep awal sudah tersedia.", "warn");
     } else if (isTester()) {
       const activeSales = currentSales.value;
       if (Object.values(activeSales).some(quantity => Number(quantity) > 0)) {
@@ -2210,21 +2213,21 @@ onBeforeUnmount(() => {
     <header class="page-heading">
       <div>
         <p class="eyebrow">
-          {{ mode === "salesUpload" ? "IMPOR CAFEKU · TESTING" : isTester() ? "SIMULASI LOKAL TESTING" : isAdmin() ? "KELOLA RESEP & HARGA KASIR" : `RESEP BERSAMA ${sharedRecipeArea === "kitchen" ? "KITCHEN" : "BARISTA"}` }}
+          {{ mode === "salesUpload" ? translate("IMPOR CAFEKU · TESTING") : isTester() ? translate("SIMULASI LOKAL TESTING") : isAdmin() ? translate("KELOLA RESEP & HARGA KASIR") : `${translate("RESEP BERSAMA")} ${sharedRecipeArea === "kitchen" ? "KITCHEN" : "BARISTA"}` }}
         </p>
-        <h1>{{ mode === "recipes" ? `Resep ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}` : "Upload Penjualan" }}</h1>
+        <h1>{{ mode === "recipes" ? `${translate("Resep")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}` : translate("Upload Penjualan") }}</h1>
         <p class="muted">
           {{ mode === "recipes"
             ? isTester()
-              ? "Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep."
+              ? translate("Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep.")
               : isAdmin()
-                ? `Kelola menu ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, takaran resep, dan harga produk yang langsung digunakan Kasir.`
+                ? `${translate("Kelola menu")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, ${translate("takaran resep dan harga produk yang langsung digunakan Kasir.")}`
                 : isBarista()
-                  ? "Atur Sold Out dan stok menu Barista, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin."
+                  ? translate("Atur Sold Out dan stok menu Barista, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin.")
                   : isKitchen()
-                    ? "Atur stok dan Sold Out menu Kitchen, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin."
-                  : "Lihat judul, kategori, dan takaran resep bersama."
-            : "Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan." }}
+                    ? translate("Atur stok dan Sold Out menu Kitchen, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin.")
+                  : translate("Lihat judul, kategori, dan takaran resep bersama.")
+            : translate("Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan.") }}
         </p>
       </div>
       <div v-if="mode === 'recipes'" class="recipe-header-actions">
@@ -2235,7 +2238,7 @@ onBeforeUnmount(() => {
           :disabled="applying"
           @click="startCreatingRecipe"
         >
-          {{ canCreateSharedPrepRecipe(props.role) ? "Tambah Racikan" : "Tambah Menu / Racikan" }}
+          {{ translate(canCreateSharedPrepRecipe(props.role) ? "Tambah Racikan" : "Tambah Menu / Racikan") }}
         </button>
         <button
           v-if="isAdmin()"
@@ -2244,7 +2247,7 @@ onBeforeUnmount(() => {
           :disabled="applying || !changedKasirProducts.length"
           @click="saveAllKasirProductPrices"
         >
-          Simpan semua perubahan
+          {{ translate("Simpan semua perubahan") }}
           <span v-if="changedKasirProducts.length">({{ changedKasirProducts.length }})</span>
         </button>
         <button
@@ -2252,10 +2255,10 @@ onBeforeUnmount(() => {
           class="secondary-button"
           type="button"
           :disabled="!recipeSaleCount || applying"
-          title="Reset jumlah terjual pada tanggal simulasi yang dipilih"
+          :title="translate('Reset jumlah terjual pada tanggal simulasi yang dipilih')"
           @click="resetRecipeSales"
         >
-          Reset Terjual
+          {{ translate("Reset Terjual") }}
         </button>
         <button
           v-if="isTester()"
@@ -2264,18 +2267,18 @@ onBeforeUnmount(() => {
           :disabled="!recipes.length || applying"
           @click="incrementAllRecipes"
         >
-          +1 Semua Menu
+          {{ translate("+1 Semua Menu") }}
         </button>
       </div>
     </header>
 
-    <p v-if="statusMessage && statusType !== 'error'" class="notice" :class="statusType" role="status">{{ statusMessage }}</p>
+    <p v-if="statusMessage && statusType !== 'error'" class="notice" :class="statusType" role="status">{{ translate(statusMessage) }}</p>
 
     <template v-if="mode === 'recipes'">
       <section v-if="isAdmin() && duplicateSharedRecipes.length" class="notice warning duplicate-recipes">
         <div>
-          <strong>Ada resep dengan judul duplikat</strong>
-          <p>Duplikat membuat checkout membingungkan. Hapus versi yang tidak dipakai.</p>
+          <strong>{{ translate("Ada resep dengan judul duplikat") }}</strong>
+          <p>{{ translate("Duplikat membuat checkout membingungkan. Hapus versi yang tidak dipakai.") }}</p>
         </div>
         <ul>
           <li v-for="recipe in duplicateSharedRecipes" :key="recipe.id">
@@ -2293,27 +2296,27 @@ onBeforeUnmount(() => {
               :disabled="applying || !canArchiveRecipe(recipe)"
               @click="archiveSharedRecipe(recipe)"
             >
-              {{ applying ? "Memproses..." : "Hapus duplikat" }}
+              {{ applying ? translate("Memproses...") : translate("Hapus duplikat") }}
             </button>
           </li>
         </ul>
       </section>
       <div class="toolbar card" :class="{ 'toolbar-barista': isSharedRecipeUser(), 'toolbar-admin': isAdmin() }">
         <label v-if="isTester()">
-          Tanggal simulasi
+          {{ translate("Tanggal simulasi") }}
           <input v-model="recipeDate" type="date" />
         </label>
         <label v-if="isAdmin()">
-          Area resep
+          {{ translate("Area resep") }}
           <select v-model="selectedRecipeArea" :disabled="applying">
             <option value="barista">Barista</option>
             <option value="kitchen">Kitchen</option>
           </select>
         </label>
         <label>
-          Kategori
+          {{ translate("Kategori") }}
           <select v-model="category">
-            <option value="">Semua kategori</option>
+            <option value="">{{ translate("Semua kategori") }}</option>
             <option
               v-if="categories.some(name => !name)"
               :value="UNCATEGORIZED_FILTER"
@@ -2324,10 +2327,10 @@ onBeforeUnmount(() => {
           </select>
         </label>
         <label class="search-field">
-          Cari menu
-          <input v-model="search" type="search" placeholder="Nama menu" />
+          {{ translate("Cari menu") }}
+          <input v-model="search" type="search" :placeholder="translate('Nama menu')" />
         </label>
-        <div v-if="isTester()" class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>porsi</span></div>
+        <div v-if="isTester()" class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>{{ translate("porsi") }}</span></div>
       </div>
 
       <div
@@ -2338,13 +2341,13 @@ onBeforeUnmount(() => {
           <table>
             <thead>
               <tr>
-                <th>Menu</th>
-                <th>Kategori</th>
-                <th>Takaran resep per menu</th>
-                <th v-if="isTester()">Terjual</th>
-                <th v-if="isAdmin()">Harga Kasir</th>
-                <th v-if="canManageMenuAvailability()">Ketersediaan Kasir</th>
-                <th v-if="isAdmin() || isTester() || isBarista() || isKitchen()">Aksi</th>
+                <th>{{ translate("Menu") }}</th>
+                <th>{{ translate("Kategori") }}</th>
+                <th>{{ translate("Takaran resep per menu") }}</th>
+                <th v-if="isTester()">{{ translate("Terjual") }}</th>
+                <th v-if="isAdmin()">{{ translate("Harga Kasir") }}</th>
+                <th v-if="canManageMenuAvailability()">{{ translate("Ketersediaan Kasir") }}</th>
+                <th v-if="isAdmin() || isTester() || isBarista() || isKitchen()">{{ translate("Aksi") }}</th>
               </tr>
             </thead>
             <tbody>
@@ -2352,23 +2355,23 @@ onBeforeUnmount(() => {
                 <td>
                   <strong>{{ recipe.name }}</strong>
                   <small v-if="recipe.is_prep_recipe" class="recipe-type-label">
-                    Racikan · hasil {{ recipe.yield_quantity }} {{ recipe.yield_unit }}
+                    {{ translate("Racikan") }} · {{ translate("hasil") }} {{ recipe.yield_quantity }} {{ recipe.yield_unit }}
                   </small>
                 </td>
-                <td>{{ recipe.is_prep_recipe ? "Racikan" : recipe.category || "-" }}</td>
+                <td>{{ recipe.is_prep_recipe ? translate("Racikan") : recipe.category || "-" }}</td>
                 <td class="ingredients">
-                  <span v-if="recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">Belum ada bahan racikan</span>
-                  <span v-else-if="!recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">Tidak menggunakan bahan inventory</span>
+                  <span v-if="recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">{{ translate("Belum ada bahan racikan") }}</span>
+                  <span v-else-if="!recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">{{ translate("Tidak menggunakan bahan inventory") }}</span>
                   <span v-for="(entry, index) in recipe.ingredients" :key="`${recipe.id}-${index}`">
                     <template v-if="entry?.type === 'choice'">
                       {{ entry.name }}:
                       <span v-for="(option, optionIndex) in entry.options" :key="option.id">
                         {{ optionIndex ? " / " : "" }}{{ option.name }} {{ option.amount }} {{ option.unit }}
                       </span>
-                      <small class="ingredient-area">· pilihan Kasir</small>
+                      <small class="ingredient-area">· {{ translate("pilihan Kasir") }}</small>
                     </template>
                     <template v-if="entry?.type === 'component'">
-                      {{ entry.name }}: {{ entry.amount }} {{ entry.unit }} · racikan
+                      {{ entry.name }}: {{ entry.amount }} {{ entry.unit }} · {{ translate("racikan") }}
                     </template>
                     <template v-else-if="entry?.type !== 'choice'">
                       {{ entry[0] }}:
@@ -2379,24 +2382,24 @@ onBeforeUnmount(() => {
                   </span>
                 </td>
                 <td v-if="isTester()">
-                  <div class="quantity-control" role="group" :aria-label="`Jumlah ${recipe.name} terjual`">
+                  <div class="quantity-control" role="group" :aria-label="`${translate('Porsi terjual')} ${recipe.name}`">
                     <button
                       type="button"
-                      :aria-label="`Kurangi ${recipe.name} terjual`"
+                      :aria-label="`${translate('Kurangi')} ${recipe.name} ${translate('terjual')}`"
                       :disabled="applying || !(Number(currentSales[recipe.id]) > 0)"
                       @click="updateRecipeQuantity(recipe.id, -1)"
                     >&minus;</button>
                     <output aria-live="polite">{{ currentSales[recipe.id] || 0 }}</output>
                     <button
                       type="button"
-                      :aria-label="`Tambah ${recipe.name} terjual`"
+                      :aria-label="`${translate('Tambah')} ${recipe.name} ${translate('terjual')}`"
                       :disabled="applying"
                       @click="updateRecipeQuantity(recipe.id, 1)"
                     >+</button>
                   </div>
                 </td>
                 <td v-if="isAdmin()">
-                  <span v-if="recipe.is_prep_recipe" class="muted">Racikan internal</span>
+                  <span v-if="recipe.is_prep_recipe" class="muted">{{ translate("Racikan internal") }}</span>
                   <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-price-editor">
                     <span>Rp</span>
                     <input
@@ -2405,7 +2408,7 @@ onBeforeUnmount(() => {
                       min="0"
                       :max="MAX_KASIR_PRICE"
                       step="0.01"
-                      :aria-label="`Harga Kasir ${recipe.name}`"
+                      :aria-label="`${translate('Harga Kasir')} ${recipe.name}`"
                       :disabled="applying"
                     />
                     <button
@@ -2413,19 +2416,19 @@ onBeforeUnmount(() => {
                       type="button"
                       :disabled="applying"
                       @click="saveKasirProductPrice(recipe)"
-                    >Simpan</button>
+                    >{{ translate("Simpan") }}</button>
                   </div>
-                  <span v-else class="muted">Produk belum tersinkron</span>
+                  <span v-else class="muted">{{ translate("Produk belum tersinkron") }}</span>
                 </td>
                 <td v-if="canManageMenuAvailability()">
-                  <span v-if="recipe.is_prep_recipe" class="muted">Racikan internal</span>
+                  <span v-if="recipe.is_prep_recipe" class="muted">{{ translate("Racikan internal") }}</span>
                   <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-availability-editor">
                     <small class="recipe-availability-status">
                       {{ kasirProductForRecipe(recipe).is_sold_out
-                        ? "Sold Out"
+                        ? translate("Sold Out")
                         : kasirProductForRecipe(recipe).menu_stock_limit > 0
                           ? `Sisa ${kasirProductForRecipe(recipe).menu_stock_remaining} dari ${kasirProductForRecipe(recipe).menu_stock_limit}`
-                          : "Stok unlimited" }}
+                          : translate("Stok unlimited") }}
                     </small>
                     <div class="recipe-availability-stock">
                       <input
@@ -2434,8 +2437,8 @@ onBeforeUnmount(() => {
                         min="0"
                         :max="MAX_KASIR_MENU_STOCK"
                         step="1"
-                        :aria-label="`Atur stok ${recipe.name}`"
-                        placeholder="Kosong/0 = unlimited"
+                        :aria-label="`${translate('Atur stok')} ${recipe.name}`"
+                        :placeholder="translate('Kosong/0 = unlimited')"
                         :disabled="applying"
                       />
                       <button
@@ -2443,7 +2446,7 @@ onBeforeUnmount(() => {
                         type="button"
                         :disabled="applying"
                         @click="saveMenuStock(recipe)"
-                      >Atur Stok</button>
+                      >{{ translate("Atur Stok") }}</button>
                     </div>
                     <button
                       :class="kasirProductForRecipe(recipe).is_sold_out ? 'secondary-button' : 'sold-out-button'"
@@ -2451,7 +2454,7 @@ onBeforeUnmount(() => {
                       :disabled="applying"
                       @click="setMenuSoldOut(recipe, !kasirProductForRecipe(recipe).is_sold_out)"
                     >
-                      {{ kasirProductForRecipe(recipe).is_sold_out ? "Cancel Sold Out" : "Sold Out" }}
+                      {{ translate(kasirProductForRecipe(recipe).is_sold_out ? "Cancel Sold Out" : "Sold Out") }}
                     </button>
                     <img
                       v-if="kasirProductForRecipe(recipe).image_url"
@@ -2460,11 +2463,11 @@ onBeforeUnmount(() => {
                       alt=""
                     />
                     <label v-if="isAdmin()" class="secondary-button recipe-image-upload">
-                      <span>{{ kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar" }}</span>
+                      <span>{{ translate(kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar") }}</span>
                       <input
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
-                        :aria-label="`Unggah gambar ${recipe.name}`"
+                        :aria-label="`${translate('Unggah gambar')} ${recipe.name}`"
                         :disabled="applying"
                         @change="uploadBaristaMenuImage(recipe, $event)"
                       />
@@ -2475,9 +2478,9 @@ onBeforeUnmount(() => {
                       type="button"
                       :disabled="applying"
                       @click="removeBaristaMenuImage(recipe)"
-                    >Hapus Gambar</button>
+                    >{{ translate("Hapus Gambar") }}</button>
                   </div>
-                  <span v-else class="muted">Produk belum tersinkron oleh Admin</span>
+                  <span v-else class="muted">{{ translate("Produk belum tersinkron oleh Admin") }}</span>
                 </td>
                 <td v-if="isAdmin() || isTester() || isBarista() || isKitchen()">
                   <div class="recipe-actions">
@@ -2488,30 +2491,30 @@ onBeforeUnmount(() => {
                       :disabled="applying"
                       @click="openRecipeModifierEditor(recipe)"
                     >
-                      Opsi Kasir{{ recipe.kasir_modifiers?.length ? ` (${recipe.kasir_modifiers.length})` : "" }}
+                      {{ translate("Opsi Kasir") }}{{ recipe.kasir_modifiers?.length ? ` (${recipe.kasir_modifiers.length})` : "" }}
                     </button>
                     <button
                       v-if="canEditRecipe(recipe)"
                       class="secondary-button edit-recipe-button"
                       type="button"
-                      :aria-label="`Edit resep ${recipe.name}`"
+                      :aria-label="`${translate('Edit resep')} ${recipe.name}`"
                       :disabled="applying"
                       @click="startEditingRecipe(recipe)"
-                    >Edit resep</button>
+                    >{{ translate("Edit resep") }}</button>
                     <button
                       v-if="canArchiveRecipe(recipe)"
                       class="archive-recipe-button"
                       type="button"
-                      :aria-label="`Hapus menu ${recipe.name}`"
+                      :aria-label="`${translate('Hapus menu')} ${recipe.name}`"
                       :disabled="applying"
                       @click="archiveSharedRecipe(recipe)"
-                    >Hapus menu</button>
+                    >{{ translate("Hapus menu") }}</button>
                   </div>
                 </td>
               </tr>
               <tr v-if="!visibleRecipes.length">
                 <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (canManageMenuAvailability() ? 1 : 0) + (isAdmin() || isTester() || isBarista() || isKitchen() ? 1 : 0)" class="empty-cell">
-                  {{ !recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok." }}
+                  {{ translate(!recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok.") }}
                 </td>
               </tr>
             </tbody>
@@ -2533,38 +2536,38 @@ onBeforeUnmount(() => {
           <header class="recipe-editor-heading">
             <div>
               <h2 id="recipe-edit-title">
-                {{ isCreatingRecipe ? (recipeDraft.is_prep_recipe ? "Tambah Racikan" : "Tambah Menu") : `Edit resep ${editingRecipe.name}` }}
+                {{ isCreatingRecipe ? translate(recipeDraft.is_prep_recipe ? "Tambah Racikan" : "Tambah Menu") : `${translate("Edit resep")} ${editingRecipe.name}` }}
               </h2>
               <p class="muted">
                 {{ recipeDraft.is_prep_recipe
-                  ? "Catat bahan mentah dan jumlah hasil batch racikan."
-                  : "Bahan racikan dihitung proporsional ke hasil batch, lalu setiap bahan mentah masuk ke Out inventory saat menu terjual." }}
+                  ? translate("Catat bahan mentah dan jumlah hasil batch racikan.")
+                  : translate("Bahan racikan dihitung proporsional ke hasil batch, lalu setiap bahan mentah masuk ke Out inventory saat menu terjual.") }}
               </p>
             </div>
             <button
               class="secondary-button"
               type="button"
-              aria-label="Tutup edit resep"
+              :aria-label="translate('Tutup edit resep')"
               :disabled="applying"
               @click="closeRecipeEditor()"
             >
-              Tutup
+              {{ translate("Tutup") }}
             </button>
           </header>
           <form @submit.prevent="saveRecipeEdit">
             <div v-if="isAdmin() || isCreatingRecipe" class="recipe-details-fields">
               <label v-if="isAdmin()">
-                <span>Jenis</span>
+                <span>{{ translate("Jenis") }}</span>
                 <select v-model="recipeDraft.is_prep_recipe" :disabled="applying">
-                  <option :value="false">Menu siap saji</option>
-                  <option :value="true">Racikan bahan (batch)</option>
+                  <option :value="false">{{ translate("Menu siap saji") }}</option>
+                  <option :value="true">{{ translate("Racikan bahan (batch)") }}</option>
                 </select>
               </label>
               <label>
-                <span>{{ recipeDraft.is_prep_recipe ? "Nama racikan" : "Judul menu" }}</span>
+                <span>{{ translate(recipeDraft.is_prep_recipe ? "Nama racikan" : "Judul menu") }}</span>
                 <input
                   v-model="recipeDraft.name"
-                  :aria-label="recipeDraft.is_prep_recipe ? 'Nama racikan' : 'Judul menu'"
+                  :aria-label="translate(recipeDraft.is_prep_recipe ? 'Nama racikan' : 'Judul menu')"
                   maxlength="80"
                   :disabled="applying"
                   required
@@ -2572,27 +2575,27 @@ onBeforeUnmount(() => {
               </label>
               <template v-if="isAdmin() && !recipeDraft.is_prep_recipe">
                 <label>
-                  <span>Kelompok menu</span>
+                  <span>{{ translate("Kelompok menu") }}</span>
                   <select
                     v-model="recipeDraft.menu_group"
-                    aria-label="Kelompok menu"
+                    :aria-label="translate('Kelompok menu')"
                     :disabled="applying"
                     required
                     @change="changeRecipeMenuGroup"
                   >
-                    <option value="Makanan">Makanan</option>
-                    <option value="Minuman">Minuman</option>
+                    <option value="Makanan">{{ translate("Makanan") }}</option>
+                    <option value="Minuman">{{ translate("Minuman") }}</option>
                   </select>
                 </label>
                 <div class="subcategory-field">
                   <label>
-                    <span>Subkategori</span>
+                    <span>{{ translate("Subkategori") }}</span>
                     <select
                       v-model="recipeDraft.category"
-                      aria-label="Subkategori menu"
+                      :aria-label="translate('Subkategori menu')"
                       :disabled="applying"
                     >
-                      <option value="">- (Tanpa subkategori)</option>
+                      <option value="">{{ translate("- (Tanpa subkategori)") }}</option>
                       <option
                         v-if="recipeDraft.category && !subcategoriesForDraft.includes(recipeDraft.category)"
                         :value="recipeDraft.category"
@@ -2611,15 +2614,15 @@ onBeforeUnmount(() => {
                     :disabled="applying"
                     @click="startAddingSubcategory"
                   >
-                    + Subkategori
+                    {{ translate("+ Subkategori") }}
                   </button>
                 </div>
                 <div v-if="isAddingSubcategory" class="subcategory-create">
                   <label>
-                    <span>Nama subkategori baru</span>
+                    <span>{{ translate("Nama subkategori baru") }}</span>
                     <input
                       v-model="subcategoryDraft"
-                      aria-label="Nama subkategori baru"
+                      :aria-label="translate('Nama subkategori baru')"
                       maxlength="40"
                       :disabled="applying"
                     />
@@ -2630,26 +2633,26 @@ onBeforeUnmount(() => {
                     :disabled="applying"
                     @click="useNewSubcategory"
                   >
-                    Gunakan
+                    {{ translate("Gunakan") }}
                   </button>
                 </div>
               </template>
               <label v-else-if="isAdmin()">
-                <span>Jenis racikan</span>
+                <span>{{ translate("Jenis racikan") }}</span>
                 <input
                   v-model="recipeDraft.category"
-                  aria-label="Jenis racikan"
+                  :aria-label="translate('Jenis racikan')"
                   maxlength="40"
-                  placeholder="Contoh: Bumbu"
+                  :placeholder="translate('Contoh: Bumbu')"
                   :disabled="applying"
                   required
                 />
               </label>
               <label v-else>
-                <span>{{ canCreateSharedPrepRecipe(props.role) ? "Jenis racikan" : "Kategori" }}</span>
+                <span>{{ translate(canCreateSharedPrepRecipe(props.role) ? "Jenis racikan" : "Kategori") }}</span>
                 <input
                   v-model="recipeDraft.category"
-                  :aria-label="canCreateSharedPrepRecipe(props.role) ? 'Jenis racikan' : 'Kategori menu'"
+                  :aria-label="translate(canCreateSharedPrepRecipe(props.role) ? 'Jenis racikan' : 'Kategori menu')"
                   list="recipe-category-options"
                   maxlength="40"
                   :disabled="applying"
@@ -2660,10 +2663,10 @@ onBeforeUnmount(() => {
                 </datalist>
               </label>
               <label v-if="recipeDraft.is_prep_recipe">
-                <span>Hasil racikan</span>
+                <span>{{ translate("Hasil racikan") }}</span>
                 <input
                   v-model="recipeDraft.yield_quantity"
-                  aria-label="Jumlah hasil racikan"
+                  :aria-label="translate('Jumlah hasil racikan')"
                   type="number"
                   min="0.000001"
                   step="any"
@@ -2672,10 +2675,10 @@ onBeforeUnmount(() => {
                 />
               </label>
               <label v-if="recipeDraft.is_prep_recipe">
-                <span>Satuan hasil</span>
+                <span>{{ translate("Satuan hasil") }}</span>
                 <input
                   v-model="recipeDraft.yield_unit"
-                  aria-label="Satuan hasil racikan"
+                  :aria-label="translate('Satuan hasil racikan')"
                   maxlength="20"
                   :disabled="applying"
                   required
@@ -2687,10 +2690,10 @@ onBeforeUnmount(() => {
               class="recipe-details-fields"
             >
               <label>
-                <span>Hasil racikan</span>
+                <span>{{ translate("Hasil racikan") }}</span>
                 <input
                   v-model="recipeDraft.yield_quantity"
-                  aria-label="Jumlah hasil racikan"
+                  :aria-label="translate('Jumlah hasil racikan')"
                   type="number"
                   min="0.000001"
                   step="any"
@@ -2699,10 +2702,10 @@ onBeforeUnmount(() => {
                 />
               </label>
               <label>
-                <span>Satuan hasil</span>
+                <span>{{ translate("Satuan hasil") }}</span>
                 <input
                   v-model="recipeDraft.yield_unit"
-                  aria-label="Satuan hasil racikan"
+                  :aria-label="translate('Satuan hasil racikan')"
                   maxlength="20"
                   :disabled="applying"
                   required
@@ -2717,52 +2720,52 @@ onBeforeUnmount(() => {
               >
                 <template v-if="ingredient.type === 'choice'">
                   <label>
-                    <span>Nama pilihan di Kasir</span>
+                    <span>{{ translate("Nama pilihan di Kasir") }}</span>
                     <input
                       v-model="ingredient.name"
-                      :aria-label="`Nama pilihan bahan baris ${index + 1}`"
+                      :aria-label="`${translate('Nama pilihan bahan baris')} ${index + 1}`"
                       maxlength="80"
                       :disabled="applying"
                       required
                     />
                   </label>
                   <div class="recipe-choice-options">
-                    <strong>Opsi bahan (Kasir memilih satu)</strong>
+                    <strong>{{ translate("Opsi bahan (Kasir memilih satu)") }}</strong>
                     <div
                       v-for="(option, optionIndex) in ingredient.options"
                       :key="option.id"
                       class="recipe-choice-option"
                     >
                       <label>
-                        <span>Opsi {{ optionIndex + 1 }} · area</span>
+                        <span>{{ translate("Opsi") }} {{ optionIndex + 1 }} · {{ translate("area") }}</span>
                         <select
                           v-model="option.area"
-                          :aria-label="`Area opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          :aria-label="`${translate('Area opsi')} ${optionIndex + 1} ${translate('pilihan')} ${index + 1}`"
                           :disabled="applying"
                           required
                           @change="changeRecipeChoiceArea(option)"
                         >
                           <option v-for="area in RECIPE_INVENTORY_AREAS" :key="area" :value="area">
-                            {{ RECIPE_AREA_LABELS[area] }}
+                            {{ translate(RECIPE_AREA_LABELS[area]) }}
                           </option>
                         </select>
                       </label>
                       <label>
-                        <span>Bahan inventory</span>
+                        <span>{{ translate("Bahan inventory") }}</span>
                         <InventoryItemPicker
                           v-model="option.name"
                           :items="catalogs[option.area]"
-                          :aria-label="`Bahan opsi ${optionIndex + 1} pilihan ${index + 1}`"
-                          placeholder="Pilih bahan"
+                          :aria-label="`${translate('Bahan opsi')} ${optionIndex + 1} ${translate('pilihan')} ${index + 1}`"
+                          :placeholder="translate('Pilih bahan')"
                           :disabled="applying"
                           @select="selectRecipeChoiceOption(option, $event)"
                         />
                       </label>
                       <label>
-                        <span>Takaran per menu</span>
+                        <span>{{ translate("Takaran per menu") }}</span>
                         <input
                           v-model="option.amount"
-                          :aria-label="`Takaran opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          :aria-label="`${translate('Takaran opsi')} ${optionIndex + 1} ${translate('pilihan')} ${index + 1}`"
                           type="number"
                           min="0"
                           step="any"
@@ -2771,10 +2774,10 @@ onBeforeUnmount(() => {
                         />
                       </label>
                       <label>
-                        <span>Satuan</span>
+                        <span>{{ translate("Satuan") }}</span>
                         <select
                           v-model="option.unit"
-                          :aria-label="`Satuan opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                          :aria-label="`${translate('Satuan')} ${translate('opsi')} ${optionIndex + 1}`"
                           :disabled="applying"
                           required
                         >
@@ -2786,10 +2789,10 @@ onBeforeUnmount(() => {
                       <button
                         class="remove-ingredient-button"
                         type="button"
-                        :aria-label="`Hapus opsi ${optionIndex + 1} pilihan ${index + 1}`"
+                        :aria-label="`${translate('Hapus opsi')} ${optionIndex + 1} ${translate('pilihan')} ${index + 1}`"
                         :disabled="applying || ingredient.options.length <= 2"
                         @click="removeRecipeChoiceOption(ingredient, optionIndex)"
-                      >Hapus opsi</button>
+                      >{{ translate("Hapus opsi") }}</button>
                     </div>
                     <button
                       class="secondary-button"
@@ -2797,35 +2800,35 @@ onBeforeUnmount(() => {
                       :disabled="applying"
                       @click="addRecipeChoiceOption(ingredient)"
                     >
-                      Tambah opsi
+                      {{ translate("Tambah opsi") }}
                     </button>
                   </div>
                 </template>
                 <template v-else-if="ingredient.type === 'component'">
                   <label>
-                    <span>Racikan</span>
+                    <span>{{ translate("Racikan") }}</span>
                     <select
                       v-model="ingredient.recipe_id"
-                      :aria-label="`Racikan bahan baris ${index + 1}`"
+                      :aria-label="`${translate('Racikan bahan baris')} ${index + 1}`"
                       :disabled="applying"
                       required
                       @change="selectRecipeComponent(ingredient)"
                     >
-                      <option value="" disabled>Pilih racikan</option>
+                      <option value="" disabled>{{ translate("Pilih racikan") }}</option>
                       <option
                         v-for="component in prepRecipes.filter(item => item.recipe_area === sharedRecipeArea)"
                         :key="component.id"
                         :value="component.id"
                       >
-                        {{ component.name }} (hasil {{ component.yield_quantity }} {{ component.yield_unit }})
+                        {{ component.name }} ({{ translate("hasil") }} {{ component.yield_quantity }} {{ component.yield_unit }})
                       </option>
                     </select>
                   </label>
                   <label>
-                    <span>Jumlah per menu</span>
+                    <span>{{ translate("Jumlah per menu") }}</span>
                     <input
                       v-model="ingredient.amount"
-                      :aria-label="`Jumlah racikan baris ${index + 1}`"
+                      :aria-label="`${translate('Jumlah racikan baris')} ${index + 1}`"
                       type="number"
                       min="0"
                       step="any"
@@ -2833,39 +2836,39 @@ onBeforeUnmount(() => {
                       required
                     />
                   </label>
-                  <span class="recipe-component-unit">{{ ingredient.unit || "Satuan hasil racikan" }}</span>
+                  <span class="recipe-component-unit">{{ ingredient.unit || translate("Satuan hasil racikan") }}</span>
                 </template>
                 <template v-else>
                 <label>
-                  <span>Ambil dari</span>
+                  <span>{{ translate("Ambil dari") }}</span>
                   <select
                     v-model="ingredient.area"
-                    :aria-label="`Area inventory bahan baris ${index + 1}`"
+                    :aria-label="`${translate('Area inventory bahan baris')} ${index + 1}`"
                     :disabled="applying"
                     required
                     @change="changeRecipeIngredientArea(ingredient)"
                   >
                     <option v-for="area in RECIPE_INVENTORY_AREAS" :key="area" :value="area">
-                      {{ RECIPE_AREA_LABELS[area] }}
+                      {{ translate(RECIPE_AREA_LABELS[area]) }}
                     </option>
                   </select>
                 </label>
                 <label>
-                  <span>Bahan {{ index + 1 }}</span>
+                  <span>{{ translate("Bahan") }} {{ index + 1 }}</span>
                   <InventoryItemPicker
                     v-model="ingredient.name"
                     :items="catalogs[ingredient.area]"
-                    :aria-label="`Bahan resep baris ${index + 1}`"
-                    placeholder="Pilih bahan Daily Inventory"
+                    :aria-label="`${translate('Bahan resep baris')} ${index + 1}`"
+                    :placeholder="translate('Pilih bahan Daily Inventory')"
                     :disabled="applying"
                     @select="selectRecipeIngredient(ingredient, $event)"
                   />
                 </label>
                 <label>
-                  <span>Takaran per menu</span>
+                  <span>{{ translate("Takaran per menu") }}</span>
                   <input
                     v-model="ingredient.amount"
-                    :aria-label="`Takaran bahan baris ${index + 1}`"
+                    :aria-label="`${translate('Takaran bahan baris')} ${index + 1}`"
                     type="number"
                     min="0"
                     step="any"
@@ -2874,10 +2877,10 @@ onBeforeUnmount(() => {
                   />
                 </label>
                 <label>
-                  <span>Satuan</span>
+                  <span>{{ translate("Satuan") }}</span>
                   <select
                     v-model="ingredient.unit"
-                    :aria-label="`Satuan bahan baris ${index + 1}`"
+                    :aria-label="`${translate('Satuan bahan baris')} ${index + 1}`"
                     :disabled="applying"
                     required
                   >
@@ -2890,15 +2893,15 @@ onBeforeUnmount(() => {
                 <button
                   class="remove-ingredient-button"
                   type="button"
-                  :aria-label="`Hapus bahan baris ${index + 1}`"
+                  :aria-label="`${translate('Hapus bahan baris')} ${index + 1}`"
                   :disabled="applying"
                   @click="removeRecipeIngredient(index)"
-                >Hapus</button>
+                >{{ translate("Hapus") }}</button>
               </div>
             </div>
             <div class="recipe-editor-add-actions">
               <button class="secondary-button" type="button" :disabled="applying" @click="addRecipeIngredient">
-                Tambah bahan inventory
+                {{ translate("Tambah bahan inventory") }}
               </button>
               <button
                 v-if="canAddRecipeComposition() && !recipeDraft.is_prep_recipe"
@@ -2907,7 +2910,7 @@ onBeforeUnmount(() => {
                 :disabled="applying"
                 @click="addRecipeChoice"
               >
-                Tambah pilihan bahan Kasir
+                {{ translate("Tambah pilihan bahan Kasir") }}
               </button>
               <button
                 v-if="canAddRecipeComposition() && !recipeDraft.is_prep_recipe && prepRecipes.some(item => item.recipe_area === sharedRecipeArea)"
@@ -2916,13 +2919,13 @@ onBeforeUnmount(() => {
                 :disabled="applying"
                 @click="addRecipeComponent"
               >
-                Tambah racikan
+                {{ translate("Tambah racikan") }}
               </button>
             </div>
             <div class="recipe-editor-actions">
-              <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeEditor()">Batal</button>
+              <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeEditor()">{{ translate("Batal") }}</button>
               <button class="primary-button" type="submit" :disabled="applying">
-                {{ isCreatingRecipe ? "Tambah Menu" : "Simpan resep" }}
+                {{ translate(isCreatingRecipe ? "Tambah Menu" : "Simpan resep") }}
               </button>
             </div>
           </form>
@@ -2942,9 +2945,9 @@ onBeforeUnmount(() => {
         >
           <header class="recipe-editor-heading">
             <div>
-              <h2 id="recipe-modifier-title">Opsi Kasir · {{ modifierEditorRecipe.name }}</h2>
+              <h2 id="recipe-modifier-title">{{ translate("Opsi Kasir") }} · {{ modifierEditorRecipe.name }}</h2>
               <p class="muted">
-                Pilih target bahan atau racikan untuk mengubah takaran, atau pilih Teks saja untuk menambah opsi yang hanya menjadi catatan pesanan.
+                {{ translate("Pilih target bahan atau racikan untuk mengubah takaran, atau pilih Teks saja untuk menambah opsi yang hanya menjadi catatan pesanan.") }}
               </p>
             </div>
             <button
@@ -2952,11 +2955,11 @@ onBeforeUnmount(() => {
               type="button"
               :disabled="applying"
               @click="closeRecipeModifierEditor()"
-            >Tutup</button>
+            >{{ translate("Tutup") }}</button>
           </header>
           <form @submit.prevent="saveRecipeModifiers">
             <p v-if="!recipeModifierAreas(modifierEditorRecipe).length" class="notice warn">
-              Resep ini belum memiliki target opsi Kasir.
+              {{ translate("Resep ini belum memiliki target opsi Kasir.") }}
             </p>
             <div class="recipe-ingredient-list">
               <div
@@ -2965,10 +2968,10 @@ onBeforeUnmount(() => {
                 class="recipe-ingredient-row"
               >
                 <label>
-                  <span>Jenis target</span>
+                  <span>{{ translate("Jenis target") }}</span>
                   <select
                     v-model="modifier.area"
-                    :aria-label="`Jenis target modifier ${index + 1}`"
+                    :aria-label="`${translate('Jenis target modifier')} ${index + 1}`"
                     :disabled="applying"
                     required
                     @change="changeRecipeModifierArea(modifier)"
@@ -2978,37 +2981,37 @@ onBeforeUnmount(() => {
                       :key="area"
                       :value="area"
                     >
-                      {{ RECIPE_AREA_LABELS[area] || area }}
+                      {{ translate(RECIPE_AREA_LABELS[area] || area) }}
                     </option>
                   </select>
                 </label>
                 <label v-if="modifier.area !== 'text'">
-                  <span>Bahan atau racikan yang takarannya diubah</span>
+                  <span>{{ translate("Bahan atau racikan yang takarannya diubah") }}</span>
                   <InventoryItemPicker
                     v-model="modifier.ingredient_name"
                     :items="modifierTargetItems(modifierEditorRecipe, modifier.area)"
-                    :aria-label="`Barang modifier ${index + 1}`"
-                    placeholder="Pilih target dari resep"
+                    :aria-label="`${translate('Barang modifier')} ${index + 1}`"
+                    :placeholder="translate('Pilih target dari resep')"
                     :disabled="applying"
                     @select="selectRecipeModifierIngredient(modifier, $event)"
                   />
                 </label>
                 <label>
-                  <span>Nama opsi</span>
+                  <span>{{ translate("Nama opsi") }}</span>
                   <input
                     v-model="modifier.name"
-                    :aria-label="`Nama opsi modifier ${index + 1}`"
+                    :aria-label="`${translate('Nama opsi modifier')} ${index + 1}`"
                     maxlength="80"
-                    :placeholder="modifier.area === 'text' ? 'Contoh: Long Shot / Strong' : 'Contoh: Less Sweet'"
+                    :placeholder="translate(modifier.area === 'text' ? 'Contoh: Long Shot / Strong' : 'Contoh: Less Sweet')"
                     :disabled="applying"
                     required
                   />
                 </label>
                 <label v-if="modifier.area !== 'text'">
-                  <span>Takaran akhir per menu</span>
+                  <span>{{ translate("Takaran akhir per menu") }}</span>
                   <input
                     v-model="modifier.amount"
-                    :aria-label="`Takaran modifier ${index + 1}`"
+                    :aria-label="`${translate('Takaran modifier')} ${index + 1}`"
                     type="number"
                     min="0.000001"
                     step="any"
@@ -3017,10 +3020,10 @@ onBeforeUnmount(() => {
                   />
                 </label>
                 <label v-if="modifier.area !== 'text'">
-                  <span>Satuan</span>
+                  <span>{{ translate("Satuan") }}</span>
                   <select
                     v-model="modifier.unit"
-                    :aria-label="`Satuan modifier ${index + 1}`"
+                    :aria-label="`${translate('Satuan modifier')} ${index + 1}`"
                     :disabled="applying"
                     required
                   >
@@ -3030,36 +3033,36 @@ onBeforeUnmount(() => {
                   </select>
                 </label>
                 <label v-if="modifier.area === 'racikan'" class="recipe-modifier-mode">
-                  <span>Cara hitung racikan</span>
+                  <span>{{ translate("Cara hitung racikan") }}</span>
                   <select
                     v-model="modifier.scale_mode"
-                    :aria-label="`Cara hitung racikan modifier ${index + 1}`"
+                    :aria-label="`${translate('Cara hitung racikan modifier')} ${index + 1}`"
                     :disabled="applying"
                     required
                   >
-                    <option value="proportional">Takaran dan bahan ikut berubah</option>
-                    <option value="yield_only">Hasil berubah, dosis bahan tetap</option>
+                    <option value="proportional">{{ translate("Takaran dan bahan ikut berubah") }}</option>
+                    <option value="yield_only">{{ translate("Hasil berubah, dosis bahan tetap") }}</option>
                   </select>
                 </label>
                 <p
                   v-if="modifier.area === 'racikan' && modifier.scale_mode === 'yield_only'"
                   class="recipe-modifier-mode-help"
                 >
-                  Pemakaian bahan mengikuti racikan normal per minuman; jumlah bahan tetap dikalikan dengan jumlah menu yang dipesan.
+                  {{ translate("Pemakaian bahan mengikuti racikan normal per minuman; jumlah bahan tetap dikalikan dengan jumlah menu yang dipesan.") }}
                 </p>
                 <p
                   v-if="modifier.area === 'text'"
                   class="recipe-modifier-mode-help"
                 >
-                  Kasir dapat memilih opsi ini sebagai catatan pesanan. Opsi tidak mengubah takaran atau pemakaian inventory.
+                  {{ translate("Kasir dapat memilih opsi ini sebagai catatan pesanan. Opsi tidak mengubah takaran atau pemakaian inventory.") }}
                 </p>
                 <button
                   class="remove-ingredient-button"
                   type="button"
-                  :aria-label="`Hapus modifier ${index + 1}`"
+                  :aria-label="`${translate('Hapus modifier')} ${index + 1}`"
                   :disabled="applying"
                   @click="removeRecipeModifier(index)"
-                >Hapus</button>
+                >{{ translate("Hapus") }}</button>
               </div>
             </div>
             <div class="recipe-editor-add-actions">
@@ -3068,15 +3071,15 @@ onBeforeUnmount(() => {
                 type="button"
                 :disabled="applying || !recipeModifierAreas(modifierEditorRecipe).length"
                 @click="addRecipeModifier"
-              >Tambah opsi (Less Sweet / Less Ice / Strong)</button>
+              >{{ translate("Tambah opsi (Less Sweet / Less Ice / Strong)") }}</button>
             </div>
             <p class="muted">
-              Kasir dapat memilih beberapa penyesuaian untuk bahan yang berbeda; untuk satu bahan hanya satu opsi yang dapat dipilih.
+              {{ translate("Kasir dapat memilih beberapa penyesuaian untuk bahan yang berbeda; untuk satu bahan hanya satu opsi yang dapat dipilih.") }}
             </p>
             <div class="recipe-editor-actions">
-              <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeModifierEditor()">Batal</button>
+              <button class="secondary-button" type="button" :disabled="applying" @click="closeRecipeModifierEditor()">{{ translate("Batal") }}</button>
               <button class="primary-button" type="submit" :disabled="applying">
-                {{ applying ? "Menyimpan..." : "Simpan opsi Kasir" }}
+                {{ applying ? translate("Menyimpan...") : translate("Simpan opsi Kasir") }}
               </button>
             </div>
           </form>
@@ -3085,22 +3088,22 @@ onBeforeUnmount(() => {
 
       <div v-if="isTester()" class="summary-grid">
         <section class="card">
-          <h2>Pemakaian bahan per area inventory</h2>
+          <h2>{{ translate("Pemakaian bahan per area inventory") }}</h2>
           <ul v-if="recipeTotals.length">
             <li v-for="item in recipeTotals" :key="`${item.area}-${item.name}`">
               {{ ingredientAreaLabel(item.name, item.area) }} — {{ item.name }}:
               {{ formatAmount(item.amount) }} {{ item.unit }}
             </li>
           </ul>
-          <p v-else class="muted">Belum ada bahan yang dapat dipetakan.</p>
+          <p v-else class="muted">{{ translate("Belum ada bahan yang dapat dipetakan.") }}</p>
         </section>
         <section v-if="recipeWarnings.length" class="card warning-card">
-          <h2>Perlu ditinjau</h2>
+          <h2>{{ translate("Perlu ditinjau") }}</h2>
           <ul><li v-for="(warning, index) in recipeWarnings" :key="index">{{ warning }}</li></ul>
         </section>
       </div>
       <div v-if="isTester()" class="action-row">
-        <span class="muted">Perubahan jumlah terjual langsung memperbarui Out di area inventory bahan; resep dan jumlah tetap tersimpan saat berpindah halaman.</span>
+        <span class="muted">{{ translate("Perubahan jumlah terjual langsung memperbarui Out di area inventory bahan; resep dan jumlah tetap tersimpan saat berpindah halaman.") }}</span>
       </div>
     </template>
 
@@ -3108,45 +3111,44 @@ onBeforeUnmount(() => {
       <section class="card upload-card">
         <div class="upload-toolbar">
           <label>
-            File penjualan (.xlsx)
+            {{ translate("File penjualan (.xlsx)") }}
             <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="readSalesFile" />
           </label>
           <label>
-            Tanggal operasional
+            {{ translate("Tanggal operasional") }}
             <input v-model="salesDate" type="date" />
           </label>
           <button class="secondary-button" type="button" :disabled="loading" @click="readSalesFile()">
-            {{ loading ? "Membaca..." : "Baca Excel" }}
+            {{ loading ? translate("Membaca...") : translate("Baca Excel") }}
           </button>
         </div>
         <p class="muted">
           {{ detectedFilenameDate
-            ? "Tanggal awal diambil dari nama file (DD-MM-YYYY); Anda tetap dapat mengubahnya."
-            : "Pilih file Excel. Tanggal akan diambil dari nama file jika tersedia dan dapat dikoreksi." }}
+            ? translate("Tanggal awal diambil dari nama file (DD-MM-YYYY); Anda tetap dapat mengubahnya.")
+            : translate("Pilih file Excel. Tanggal akan diambil dari nama file jika tersedia dan dapat dikoreksi.") }}
         </p>
       </section>
 
       <section v-if="pendingImport" class="card preview-card">
         <header class="preview-heading">
           <div>
-            <h2>Preview penjualan</h2>
+            <h2>{{ translate("Preview penjualan") }}</h2>
             <p class="muted">
-              {{ salesRows.length }} item · {{ salesSummary.matchedCount }} menu cocok ·
-              Total Sold {{ formatAmount(salesSummary.sold) }} · Refund {{ formatAmount(salesSummary.refunded) }} ·
-              Bersih {{ formatAmount(salesSummary.net) }} · Tanggal {{ salesDate }}
+              {{ salesRows.length }} {{ translate("item") }} · {{ salesSummary.matchedCount }} {{ translate("menu cocok") }} ·
+              {{ translate("Total terjual") }} {{ formatAmount(salesSummary.sold) }} · {{ translate("Total refund") }} {{ formatAmount(salesSummary.refunded) }} ·
+              {{ translate("Bersih") }} {{ formatAmount(salesSummary.net) }} · {{ translate("Tanggal") }} {{ salesDate }}
             </p>
           </div>
           <button class="primary-button" type="button" :disabled="!canApplySales" @click="confirmSalesImport">
-            {{ applying ? "Menerapkan..." : "Terapkan ke draft inventory" }}
+            {{ applying ? translate("Menerapkan...") : translate("Terapkan ke draft inventory") }}
           </button>
         </header>
         <p class="notice warn">
-          Dipakai: Total Sold − Total Refunded. Hanya nama menu yang cocok persis dengan resep dihitung;
-          item lain dilewati. Impor hanya memengaruhi draft lokal akun Testing dan tidak menyimpan inventory ke Supabase.
+          {{ translate("Dipakai: Total Sold − Total Refunded. Hanya nama menu yang cocok persis dengan resep dihitung; item lain dilewati. Impor hanya memengaruhi draft lokal akun Testing dan tidak menyimpan inventory ke data bersama.") }}
         </p>
         <div class="table-scroll">
           <table>
-            <thead><tr><th>Nama item</th><th>SKU</th><th>Total Sold</th><th>Refund</th><th>Bersih</th><th>Resep</th></tr></thead>
+            <thead><tr><th>{{ translate("Nama item") }}</th><th>SKU</th><th>{{ translate("Total terjual") }}</th><th>{{ translate("Total refund") }}</th><th>{{ translate("Bersih") }}</th><th>{{ translate("Resep") }}</th></tr></thead>
             <tbody>
               <tr v-for="(row, index) in salesRows" :key="`${row.itemName}-${index}`">
                 <td>{{ row.itemName }}</td>
@@ -3155,17 +3157,17 @@ onBeforeUnmount(() => {
                 <td>{{ formatAmount(row.totalRefunded) }}</td>
                 <td>{{ formatAmount(row.netSold) }}</td>
                 <td :class="row.recipeId ? 'matched' : 'unmatched'">
-                  {{ row.recipeName || (row.netSold > 0 ? "Belum cocok — tidak dihitung" : "Tidak ada penjualan bersih") }}
+                  {{ row.recipeName || translate(row.netSold > 0 ? "Belum cocok — tidak dihitung" : "Tidak ada penjualan bersih") }}
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
         <div v-if="salesRecipeWarnings.length" class="notice warn ingredient-warnings">
-          <strong>Bahan resep yang belum dapat dihitung dan tidak akan masuk ke Out:</strong>
+          <strong>{{ translate("Bahan resep yang belum dapat dihitung dan tidak akan masuk ke Out:") }}</strong>
           <ul><li v-for="(warning, index) in salesRecipeWarnings" :key="index">{{ warning }}</li></ul>
         </div>
-        <p v-else class="notice good">Semua bahan dari menu yang cocok dapat dihitung dengan satuan katalog.</p>
+        <p v-else class="notice good">{{ translate("Semua bahan dari menu yang cocok dapat dihitung dengan satuan katalog.") }}</p>
       </section>
     </template>
   </section>

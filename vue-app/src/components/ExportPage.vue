@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import { watchForToast } from "../domain/toast.js";
 import { injectNativeCharts } from "../domain/inventoryExcelCharts.js";
 import {
@@ -63,19 +64,21 @@ function displayName(value) {
   const ownName = props.user?.user_metadata?.full_name ||
     props.user?.user_metadata?.name || "";
   if (ownEmail && name.toLowerCase() === ownEmail.toLowerCase() && ownName) return ownName;
-  return name.includes("@") ? "Pengguna" : name;
+  return name.includes("@") ? translate("Pengguna") : name;
 }
 
 function timestamp(value) {
   if (!value) return "";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("id-ID");
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleString(language.value === "en" ? "en-US" : "id-ID");
 }
 
 function dateLabel(value) {
   const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
   return Number.isNaN(date.getTime()) ? String(value).slice(0, 10) :
-    date.toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
+    date.toLocaleDateString(language.value === "en" ? "en-US" : "id-ID", { day: "2-digit", month: "long", year: "numeric" });
 }
 
 function normalizeCatalog(items, catalogArea) {
@@ -91,7 +94,7 @@ function normalizeCatalog(items, catalogArea) {
 }
 
 async function loadCatalog(catalogArea) {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const { data, error } = await supabase
     .from("inventory_catalog_items")
     .select("id, area, name, unit, sort_order")
@@ -103,7 +106,7 @@ async function loadCatalog(catalogArea) {
 }
 
 async function loadInventoryColumnLayout(catalogArea) {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const { data, error } = await supabase
     .from("inventory_area_columns")
     .select("columns")
@@ -143,7 +146,7 @@ function loadLocalRecords(catalogArea) {
 }
 
 async function loadProductionRecords(catalogArea) {
-  if (!supabase) throw new Error("Konfigurasi Supabase belum tersedia.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   let sessions = supabase
     .from("inventory_sessions")
     .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
@@ -619,12 +622,12 @@ watch(area, () => {
   <section class="export-page">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">LAPORAN INVENTORY</p>
+        <p class="eyebrow">{{ translate("LAPORAN INVENTORY") }}</p>
         <h1>Export Excel</h1>
-        <p class="intro">Unduh laporan inventory yang sudah disubmit dalam format .xlsx.</p>
+        <p class="intro">{{ translate("Unduh laporan inventory yang sudah disubmit dalam format .xlsx.") }}</p>
       </div>
       <label v-if="canSelectArea" class="area-picker">
-        <span>Area inventory</span>
+        <span>{{ translate("Area inventory") }}</span>
         <select :value="area" @change="changeArea($event.target.value)">
           <option v-for="item in areas" :key="item" :value="item">
             {{ areaLabels[item] || item }}
@@ -644,16 +647,16 @@ watch(area, () => {
           @clear="clearExportDateRange"
         />
         <button class="primary-button" type="button" :disabled="!canExport" @click="exportExcel">
-          {{ exporting ? "Menyiapkan..." : "Download Excel" }}
+          {{ exporting ? translate("Menyiapkan...") : translate("Download Excel") }}
         </button>
       </div>
       <p class="muted">
-        Area: <strong>{{ areaLabel }}</strong>
-        <template v-if="isTester"> · Mode Testing (data lokal)</template>
+        {{ translate("Area:") }} <strong>{{ areaLabel }}</strong>
+        <template v-if="isTester"> · {{ translate("Mode Testing (data lokal)") }}</template>
       </p>
     </div>
 
-    <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+    <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
   </section>
 </template>
 

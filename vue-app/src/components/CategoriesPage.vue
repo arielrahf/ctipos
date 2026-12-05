@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
+import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { normalizeKasirMenuRows } from "../domain/recipes.js";
 import { watchForToast } from "../domain/toast.js";
@@ -62,7 +63,7 @@ function categoryNameKey(name) {
 
 async function loadCategories() {
   if (!supabase) {
-    errorMessage.value = "Konfigurasi Supabase belum tersedia.";
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
     return false;
   }
 
@@ -306,8 +307,8 @@ async function deleteCategory(category) {
       `Subkategori "${category.name}" masih dipakai ${category.recipeCount} resep dan ${category.productCount} produk. Pindahkan menu terlebih dahulu.`;
     return;
   }
-  const confirmed = await requestConfirmation(`Hapus subkategori "${category.name}"?`, {
-    confirmLabel: "Hapus subkategori",
+  const confirmed = await requestConfirmation(`${translate("Hapus subkategori")} "${category.name}"?`, {
+    confirmLabel: translate("Hapus subkategori"),
     tone: "danger"
   });
   if (!confirmed) return;
@@ -351,81 +352,80 @@ onBeforeUnmount(() => {
   <section class="page-section categories-page">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">MENU KASIR</p>
-        <h1>Kelola Kategori</h1>
+        <p class="eyebrow">{{ translate("MENU KASIR") }}</p>
+        <h1>{{ translate("Kelola Kategori") }}</h1>
         <p class="muted">
-          Tambah, ubah nama, atau pindahkan subkategori antara kelompok Makanan dan Minuman.
-          Kelompok utama di Kasir tetap.
+          {{ translate("Tambah, ubah nama, atau pindahkan subkategori antara kelompok Makanan dan Minuman. Kelompok utama di Kasir tetap.") }}
         </p>
       </div>
       <button class="secondary-button" type="button" :disabled="pending || saving" @click="loadCategories">
-        {{ pending ? "Memuat..." : "Muat ulang" }}
+        {{ pending ? translate("Memuat...") : translate("Muat ulang") }}
       </button>
     </div>
 
     <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
 
     <section class="card category-create-card">
-      <h2>Tambah subkategori</h2>
+      <h2>{{ translate("Tambah subkategori") }}</h2>
       <form class="category-form" @submit.prevent="saveNewCategory">
         <label>
-          Nama subkategori
+          {{ translate("Nama subkategori") }}
           <input
             v-model="newCategory.name"
-            aria-label="Nama subkategori baru"
+            :aria-label="translate('Nama subkategori baru')"
             maxlength="40"
-            placeholder="Contoh: Hot Coffee"
+            :placeholder="translate('Contoh: Hot Coffee')"
             :disabled="saving"
             required
           />
         </label>
         <label>
-          Kelompok menu
-          <select v-model="newCategory.menu_group" aria-label="Kelompok menu subkategori baru" :disabled="saving">
-            <option v-for="group in menuGroups" :key="group" :value="group">{{ group }}</option>
+          {{ translate("Kelompok menu") }}
+          <select v-model="newCategory.menu_group" :aria-label="translate('Kelompok menu subkategori baru')" :disabled="saving">
+            <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
           </select>
         </label>
         <button class="primary-button" type="submit" :disabled="saving">
-          {{ saving ? "Menyimpan..." : "Tambah subkategori" }}
+          {{ saving ? translate("Menyimpan...") : translate("Tambah subkategori") }}
         </button>
       </form>
     </section>
 
     <section class="card category-list-card">
       <div class="category-list-heading">
-        <h2>Daftar subkategori</h2>
-        <span>{{ categories.length }} kategori</span>
+        <h2>{{ translate("Daftar subkategori") }}</h2>
+        <span>{{ categories.length }} {{ translate("kategori") }}</span>
       </div>
-      <p v-if="pending && !categories.length" class="muted">Memuat daftar kategori...</p>
-      <p v-else-if="!categories.length" class="muted">Belum ada subkategori.</p>
+      <p v-if="pending && !categories.length" class="muted">{{ translate("Memuat daftar kategori...") }}</p>
+      <p v-else-if="!categories.length" class="muted">{{ translate("Belum ada subkategori.") }}</p>
       <div v-else class="category-list">
         <article v-for="category in categories" :key="category.id" class="category-entry">
           <template v-if="editingCategoryId === category.id">
             <div class="category-edit-grid">
               <label>
-                Nama subkategori
+                {{ translate("Nama subkategori") }}
                 <input v-model="editDraft.name" maxlength="40" :disabled="saving" />
               </label>
               <label>
-                Kelompok menu
+                {{ translate("Kelompok menu") }}
                 <select v-model="editDraft.menu_group" :disabled="saving">
-                  <option v-for="group in menuGroups" :key="group" :value="group">{{ group }}</option>
+                  <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
                 </select>
               </label>
               <div class="category-actions">
                 <button class="primary-button" type="button" :disabled="saving" @click="saveCategory(category)">
-                  {{ saving ? "Menyimpan..." : "Simpan" }}
+                  {{ saving ? translate("Menyimpan...") : translate("Simpan") }}
                 </button>
                 <button class="secondary-button" type="button" :disabled="saving" @click="cancelEditing">
-                  Batal
+                  {{ translate("Batal") }}
                 </button>
               </div>
             </div>
-            <section class="category-recipe-manager" aria-label="Menu resep kategori">
+            <section class="category-recipe-manager" :aria-label="translate('Menu resep kategori')">
               <div>
-                <h3>Menu resep dalam kategori ini</h3>
+                <h3>{{ translate("Menu resep dalam kategori ini") }}</h3>
                 <p v-if="!currentCategoryRecipes.length" class="muted">
-                  Belum ada menu resep dalam kategori ini.
+                  {{ translate("Belum ada menu resep dalam kategori ini.") }}
                 </p>
                 <ul v-else class="category-recipe-current-list">
                   <li v-for="recipe in currentCategoryRecipes" :key="recipe.id">
@@ -434,17 +434,17 @@ onBeforeUnmount(() => {
                 </ul>
               </div>
               <div class="category-recipe-add">
-                <h3>Tambahkan menu dari resep</h3>
+                <h3>{{ translate("Tambahkan menu dari resep") }}</h3>
                 <p class="muted">
-                  Pilih menu {{ editDraft.menu_group.toLocaleLowerCase("id-ID") }} yang ingin dimasukkan.
-                  Menu yang dipilih akan dipindahkan dari kategori sebelumnya.
+                  {{ translate("Pilih menu") }} {{ translate(editDraft.menu_group) }} {{ translate("yang ingin dimasukkan.") }}
+                  {{ translate("Menu yang dipilih akan dipindahkan dari kategori sebelumnya.") }}
                 </p>
                 <p v-if="!canAssignRecipes(category)" class="category-recipe-save-note">
-                  Simpan perubahan nama atau kelompok kategori sebelum menambahkan menu.
+                  {{ translate("Simpan perubahan nama atau kelompok kategori sebelum menambahkan menu.") }}
                 </p>
                 <label class="category-recipe-search">
-                  Cari menu
-                  <input v-model="recipeSearch" type="search" placeholder="Ketik nama menu..." :disabled="saving" />
+                  {{ translate("Cari menu") }}
+                  <input v-model="recipeSearch" type="search" :placeholder="translate('Ketik nama menu...')" :disabled="saving" />
                 </label>
                 <div v-if="availableRecipes.length" class="category-recipe-options">
                   <label v-for="recipe in availableRecipes" :key="recipe.id" class="category-recipe-option">
@@ -459,7 +459,7 @@ onBeforeUnmount(() => {
                   </label>
                 </div>
                 <p v-else class="muted">
-                  Tidak ada menu resep lain untuk kelompok {{ editDraft.menu_group }}.
+                  {{ translate("Tidak ada menu resep lain untuk kelompok") }} {{ translate(editDraft.menu_group) }}.
                 </p>
                 <button
                   class="primary-button"
@@ -467,7 +467,7 @@ onBeforeUnmount(() => {
                   :disabled="saving || !selectedRecipeIds.length || !canAssignRecipes(category)"
                   @click="assignRecipes(category)"
                 >
-                  {{ saving ? "Menyimpan..." : `Tambahkan menu terpilih (${selectedRecipeIds.length})` }}
+                  {{ saving ? translate("Menyimpan...") : `${translate("Tambahkan menu terpilih")} (${selectedRecipeIds.length})` }}
                 </button>
               </div>
             </section>
@@ -475,11 +475,11 @@ onBeforeUnmount(() => {
           <template v-else>
             <div class="category-entry-details">
               <strong>{{ category.name }}</strong>
-              <span>{{ category.menu_group }} · {{ category.recipeCount }} resep · {{ category.productCount }} produk</span>
+              <span>{{ translate(category.menu_group) }} · {{ category.recipeCount }} {{ translate("resep") }} · {{ category.productCount }} {{ translate("produk") }}</span>
             </div>
             <div class="category-actions">
               <button class="secondary-button" type="button" :disabled="saving" @click="startEditing(category)">
-                Edit
+                {{ translate("Edit") }}
               </button>
               <button
                 class="category-delete-button"
@@ -487,11 +487,11 @@ onBeforeUnmount(() => {
                 :disabled="saving || category.recipeCount > 0 || category.productCount > 0"
                 @click="deleteCategory(category)"
               >
-                Hapus
+                {{ translate("Hapus") }}
               </button>
             </div>
             <small v-if="category.recipeCount || category.productCount" class="category-delete-note">
-              Pindahkan resep/produk terlebih dahulu untuk menghapus kategori ini.
+              {{ translate("Pindahkan resep/produk terlebih dahulu untuk menghapus kategori ini.") }}
             </small>
           </template>
         </article>

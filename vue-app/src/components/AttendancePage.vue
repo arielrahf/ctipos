@@ -6,6 +6,7 @@ import markerIconUrl from "leaflet/dist/images/marker-icon.png";
 import markerIconRetinaUrl from "leaflet/dist/images/marker-icon-2x.png";
 import markerShadowUrl from "leaflet/dist/images/marker-shadow.png";
 import { supabase } from "../supabase";
+import { language, translate } from "../domain/language.js";
 import { formatAttendanceTime, getJakartaDate } from "../domain/attendance.js";
 import {
   getDistanceBetweenCoordinatesMeters,
@@ -241,7 +242,7 @@ async function loadAttendanceLocation() {
   locationLoading.value = true;
   locationError.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { data, error } = await supabase
       .from("attendance_location_settings")
       .select("id, latitude, longitude, radius_m, updated_at")
@@ -272,7 +273,7 @@ async function loadAttendanceLocation() {
 }
 
 async function persistAttendanceLocation(coordinates) {
-  if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+  if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
   const { error } = await supabase.rpc("set_attendance_location", {
     p_latitude: coordinates.latitude,
     p_longitude: coordinates.longitude,
@@ -333,7 +334,7 @@ async function saveAttendanceRadius() {
   locationError.value = "";
   statusMessage.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { error } = await supabase.rpc("set_attendance_location", {
       p_latitude: Number(attendanceLocation.value.latitude),
       p_longitude: Number(attendanceLocation.value.longitude),
@@ -370,7 +371,7 @@ function formatDate(value) {
   if (!value) return "—";
   const date = new Date(`${value}T12:00:00+07:00`);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     timeZone: "Asia/Jakarta",
     day: "2-digit",
     month: "short",
@@ -382,7 +383,7 @@ function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     timeZone: "Asia/Jakarta",
     dateStyle: "medium",
     timeStyle: "short"
@@ -399,7 +400,7 @@ async function loadRecords() {
 
   loadingRecords.value = true;
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     let request = supabase
       .from("attendance_records")
       .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
@@ -431,7 +432,7 @@ async function loadCurrentAttendance() {
   loadingToday.value = true;
   todayError.value = "";
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const [todayResult, openResult] = await Promise.all([
       supabase
         .from("attendance_records")
@@ -737,7 +738,7 @@ async function saveAttendancePhoto(photoBlob, action) {
   statusMessage.value = "";
   const photoPath = `${props.user.id}/${crypto.randomUUID()}-${action === "clock_in" ? "clock-in" : "clock-out"}.jpg`;
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const coordinates = await getDeviceCoordinates();
     assertWithinAttendanceLocation(coordinates);
     const storage = supabase.storage.from(ATTENDANCE_PHOTO_BUCKET);
@@ -803,7 +804,7 @@ async function openDetails(record) {
   detailError.value = "";
   detailLoading.value = true;
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const photoEntries = [
       ["Clock In", record.clock_in_photo_path],
       ["Clock Out", record.clock_out_photo_path]
@@ -853,7 +854,7 @@ async function confirmDeleteRecord() {
   statusMessage.value = "";
   let attendanceDeleted = false;
   try {
-    if (!supabase) throw new Error("Supabase belum dikonfigurasi.");
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     const { data, error } = await supabase
       .from("attendance_records")
       .delete()
@@ -920,21 +921,21 @@ onUnmounted(() => {
   <section class="page-section attendance-page">
     <header class="section-heading">
       <div>
-        <p class="eyebrow">KEHADIRAN KARYAWAN</p>
-        <h1>Absensi</h1>
-        <p class="muted">Tanggal dan waktu mengikuti zona Asia/Jakarta.</p>
+        <p class="eyebrow">{{ translate("KEHADIRAN KARYAWAN") }}</p>
+        <h1>{{ translate("Absensi") }}</h1>
+        <p class="muted">{{ translate("Tanggal dan waktu mengikuti zona Asia/Jakarta.") }}</p>
       </div>
     </header>
 
     <section v-if="canManageAttendanceLocation" class="card attendance-location-card">
       <div>
-        <h2>Lokasi Absensi</h2>
+        <h2>{{ translate("Lokasi Absensi") }}</h2>
         <p v-if="attendanceLocation">
-          Area absen aktif dengan radius {{ attendanceLocation.radius_m }} meter.
-          Terakhir diatur {{ formatTimestamp(attendanceLocation.updated_at) }}.
+          {{ translate("Area absen aktif dengan radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }}.
+          {{ translate("Terakhir diatur") }} {{ formatTimestamp(attendanceLocation.updated_at) }}.
         </p>
-        <p v-else-if="!locationLoading && !locationError">Lokasi kerja belum diatur.</p>
-        <p v-else-if="locationLoading">Memeriksa pengaturan lokasi...</p>
+        <p v-else-if="!locationLoading && !locationError">{{ translate("Lokasi kerja belum diatur.") }}</p>
+        <p v-else-if="locationLoading">{{ translate("Memeriksa pengaturan lokasi...") }}</p>
       </div>
       <button
         class="secondary-button"
@@ -942,10 +943,10 @@ onUnmounted(() => {
         :disabled="locationPending || locationLoading || mapLocationChecking"
         @click="setAttendanceLocation"
       >
-        {{ locationPending ? "Menyimpan..." : "Simpan lokasi perangkat saat ini" }}
+        {{ locationPending ? translate("Menyimpan...") : translate("Simpan lokasi perangkat saat ini") }}
       </button>
       <label class="attendance-radius-control">
-        Radius absensi
+        {{ translate("Radius absensi") }}
         <select
           v-model.number="attendanceRadiusDraft"
           :disabled="locationPending || locationLoading"
@@ -956,7 +957,7 @@ onUnmounted(() => {
             :key="radius"
             :value="radius"
           >
-            {{ radius }} meter
+            {{ radius }} {{ translate("meter") }}
           </option>
         </select>
       </label>
@@ -967,15 +968,15 @@ onUnmounted(() => {
         :disabled="locationPending || locationLoading"
         @click="saveAttendanceRadius"
       >
-        {{ locationPending ? "Menyimpan..." : "Simpan radius" }}
+        {{ locationPending ? translate("Menyimpan...") : translate("Simpan radius") }}
       </button>
       <p class="attendance-radius-help">
-        Titik dapat dipilih di peta atau memakai lokasi perangkat. Lingkaran menunjukkan radius absensi.
+        {{ translate("Titik dapat dipilih di peta atau memakai lokasi perangkat. Lingkaran menunjukkan radius absensi.") }}
       </p>
       <div class="attendance-map-picker">
         <div>
-          <h3>Pilih titik kerja di peta</h3>
-          <p>Klik peta atau geser penanda; jika titik berubah, simpan titik dan radius bersama-sama.</p>
+          <h3>{{ translate("Pilih titik kerja di peta") }}</h3>
+          <p>{{ translate("Klik peta atau geser penanda; jika titik berubah, simpan titik dan radius bersama-sama.") }}</p>
         </div>
         <div class="attendance-map-actions">
           <button
@@ -984,7 +985,7 @@ onUnmounted(() => {
             :disabled="mapLocationChecking || locationLoading || locationPending"
             @click="centerAttendanceMapOnDevice"
           >
-            {{ mapLocationChecking ? "Mencari lokasi..." : "Pusatkan ke lokasi perangkat" }}
+            {{ mapLocationChecking ? translate("Mencari lokasi...") : translate("Pusatkan ke lokasi perangkat") }}
           </button>
           <button
             class="secondary-button"
@@ -992,7 +993,7 @@ onUnmounted(() => {
             :disabled="!canSaveAttendanceMapLocation"
             @click="saveAttendanceMapLocation"
           >
-            {{ locationPending ? "Menyimpan..." : "Simpan titik pilihan" }}
+            {{ locationPending ? translate("Menyimpan...") : translate("Simpan titik pilihan") }}
           </button>
         </div>
       </div>
@@ -1000,34 +1001,34 @@ onUnmounted(() => {
         ref="attendanceMapElement"
         class="attendance-location-map"
         role="application"
-        aria-label="Peta untuk memilih titik lokasi kerja"
+        :aria-label="translate('Peta untuk memilih titik lokasi kerja')"
       ></div>
       <p v-if="attendanceMapDraft" class="attendance-map-coordinates">
-        Titik terpilih: {{ formatMapCoordinates(attendanceMapDraft) }}
+        {{ translate("Titik terpilih:") }} {{ formatMapCoordinates(attendanceMapDraft) }}
       </p>
       <p v-if="locationError" class="attendance-error" role="alert">{{ locationError }}</p>
     </section>
 
     <section class="card attendance-clock-card">
       <div class="attendance-clock-status">
-        <span>Absensi hari ini</span>
-        <strong v-if="loadingToday">Memeriksa status...</strong>
-        <strong v-else-if="todayError" class="attendance-error">Status belum dapat diperiksa.</strong>
+        <span>{{ translate("Absensi hari ini") }}</span>
+        <strong v-if="loadingToday">{{ translate("Memeriksa status...") }}</strong>
+        <strong v-else-if="todayError" class="attendance-error">{{ translate("Status belum dapat diperiksa.") }}</strong>
         <strong v-else :class="currentRecord ? 'attendance-present' : 'attendance-absent'">
-          {{ currentRecord ? "Kamu sudah absen!" : "Kamu belum absen!" }}
+          {{ currentRecord ? translate("Kamu sudah absen!") : translate("Kamu belum absen!") }}
         </strong>
         <small v-if="todayError">{{ todayError }}</small>
       </div>
 
       <p v-if="openRecord" class="attendance-pending-note">
-        Clock In tanggal {{ formatDate(openRecord.attendance_date) }} masih belum di-Clock Out.
-        Selesaikan Clock Out sebelum memulai absensi hari ini.
+        Clock In {{ translate("tanggal") }} {{ formatDate(openRecord.attendance_date) }} {{ translate("masih belum di-Clock Out.") }}
+        {{ translate("Selesaikan Clock Out sebelum memulai absensi hari ini.") }}
       </p>
       <p v-if="!attendanceLocation && !locationLoading && !locationError" class="attendance-pending-note">
-        Absensi belum tersedia karena lokasi kerja belum diatur oleh Superadmin.
+        {{ translate("Absensi belum tersedia karena lokasi kerja belum diatur oleh Superadmin.") }}
       </p>
       <p v-else-if="attendanceLocation" class="attendance-location-note">
-        Clock In dan Clock Out hanya bisa dilakukan dalam radius {{ attendanceLocation.radius_m }} meter dari lokasi kerja.
+        {{ translate("Clock In dan Clock Out hanya bisa dilakukan dalam radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }} {{ translate("dari lokasi kerja.") }}
       </p>
       <p v-if="locationError && !canManageAttendanceLocation" class="attendance-error" role="alert">
         {{ locationError }}
@@ -1040,7 +1041,7 @@ onUnmounted(() => {
           :disabled="!canClockIn || loadingToday || locationPending"
           @click="choosePhoto('clock_in')"
         >
-          {{ locationChecking && !photoAction ? "Memeriksa lokasi..." : actionPending === "clock_in" ? "Menyimpan..." : "Clock In" }}
+          {{ locationChecking && !photoAction ? translate("Memeriksa lokasi...") : actionPending === "clock_in" ? translate("Menyimpan...") : "Clock In" }}
         </button>
         <button
           class="secondary-button"
@@ -1048,15 +1049,15 @@ onUnmounted(() => {
           :disabled="!canClockOut || loadingToday || locationPending"
           @click="choosePhoto('clock_out')"
         >
-          {{ locationChecking && !photoAction ? "Memeriksa lokasi..." : actionPending === "clock_out" ? "Menyimpan..." : "Clock Out" }}
+          {{ locationChecking && !photoAction ? translate("Memeriksa lokasi...") : actionPending === "clock_out" ? translate("Menyimpan...") : "Clock Out" }}
         </button>
         <button class="attendance-refresh" type="button" :disabled="loadingRecords" @click="reloadAttendance">
-          {{ loadingRecords ? "Memuat..." : "Muat ulang" }}
+          {{ loadingRecords ? translate("Memuat...") : translate("Muat ulang") }}
         </button>
       </div>
-      <p class="attendance-camera-note">Setiap Clock In dan Clock Out harus memakai foto yang diambil langsung dari kamera. Pemilihan foto dari file atau galeri tidak tersedia.</p>
+      <p class="attendance-camera-note">{{ translate("Setiap Clock In dan Clock Out harus memakai foto yang diambil langsung dari kamera. Pemilihan foto dari file atau galeri tidak tersedia.") }}</p>
       <p v-if="openRecord" class="attendance-open-time">
-        Clock In aktif: {{ formatTimestamp(openRecord.clock_in_at) }}
+        {{ translate("Clock In aktif:") }} {{ formatTimestamp(openRecord.clock_in_at) }}
       </p>
       <p v-if="statusMessage" class="attendance-success" role="status">{{ statusMessage }}</p>
       <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
@@ -1065,9 +1066,9 @@ onUnmounted(() => {
     <section class="card attendance-history-card">
       <div class="attendance-history-heading">
         <div>
-          <h2>{{ isAdmin ? "Absensi karyawan" : "Riwayat absensi saya" }}</h2>
+          <h2>{{ translate(isAdmin ? "Absensi karyawan" : "Riwayat absensi saya") }}</h2>
           <p class="muted">
-            {{ isAdmin ? "Admin dapat melihat waktu dan foto absensi seluruh karyawan." : "Foto detail hanya dapat dilihat oleh kamu dan Admin." }}
+            {{ translate(isAdmin ? "Admin dapat melihat waktu dan foto absensi seluruh karyawan." : "Foto detail hanya dapat dilihat oleh kamu dan Admin.") }}
           </p>
         </div>
         <div class="attendance-date-filter">
@@ -1081,17 +1082,21 @@ onUnmounted(() => {
       </div>
 
       <p v-if="recordsError" class="attendance-error" role="alert">{{ recordsError }}</p>
-      <p v-else-if="loadingRecords" class="muted">Memuat riwayat absensi...</p>
-      <div v-else class="attendance-table-wrap">
+      <p v-else-if="loadingRecords" class="muted">{{ translate("Memuat riwayat absensi...") }}</p>
+      <div
+        v-else
+        class="attendance-table-wrap"
+        :class="{ 'attendance-table-wrap--scroll': records.length > 10 }"
+      >
         <table class="attendance-table">
           <thead>
             <tr>
-              <th v-if="isAdmin">Karyawan</th>
-              <th>Tanggal</th>
+              <th v-if="isAdmin">{{ translate("Karyawan") }}</th>
+              <th>{{ translate("Tanggal") }}</th>
               <th>Clock In</th>
               <th>Clock Out</th>
-              <th>Detail</th>
-              <th v-if="isAdmin">Aksi</th>
+              <th>{{ translate("Detail") }}</th>
+              <th v-if="isAdmin">{{ translate("Aksi") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -1099,10 +1104,10 @@ onUnmounted(() => {
               <td v-if="isAdmin">{{ record.employee_name }}</td>
               <td>{{ formatDate(record.attendance_date) }}</td>
               <td>{{ formatTimestamp(record.clock_in_at) }}</td>
-              <td>{{ record.clock_out_at ? formatTimestamp(record.clock_out_at) : "Belum Clock Out" }}</td>
+              <td>{{ record.clock_out_at ? formatTimestamp(record.clock_out_at) : translate("Belum Clock Out") }}</td>
               <td>
                 <button class="attendance-detail-button" type="button" @click="openDetails(record)">
-                  Lihat foto
+                  {{ translate("Lihat foto") }}
                 </button>
               </td>
               <td v-if="isAdmin">
@@ -1112,13 +1117,13 @@ onUnmounted(() => {
                   :disabled="deletePending || loadingRecords"
                   @click="startDeleteRecord(record)"
                 >
-                  {{ deletePending && deletingRecord?.id === record.id ? "Menghapus..." : "Hapus" }}
+                  {{ deletePending && deletingRecord?.id === record.id ? translate("Menghapus...") : translate("Hapus") }}
                 </button>
               </td>
             </tr>
             <tr v-if="!records.length">
               <td :colspan="isAdmin ? 6 : 4" class="attendance-empty">
-                Tidak ada data absensi pada rentang tanggal ini.
+                {{ translate("Tidak ada data absensi pada rentang tanggal ini.") }}
               </td>
             </tr>
           </tbody>
@@ -1131,8 +1136,8 @@ onUnmounted(() => {
         <section class="attendance-modal attendance-camera-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-camera-title">
           <header class="attendance-modal-heading">
             <div>
-              <h2 id="attendance-camera-title">{{ photoAction === "clock_in" ? "Foto Clock In" : "Foto Clock Out" }}</h2>
-              <p>Ambil foto, periksa hasilnya, lalu kirim absensi. Kamu bisa mengambil ulang foto.</p>
+              <h2 id="attendance-camera-title">{{ translate(photoAction === "clock_in" ? "Foto Clock In" : "Foto Clock Out") }}</h2>
+              <p>{{ translate("Ambil foto, periksa hasilnya, lalu kirim absensi. Kamu bisa mengambil ulang foto.") }}</p>
             </div>
           </header>
           <p v-if="cameraStatus" class="muted">{{ cameraStatus }}</p>
@@ -1143,13 +1148,13 @@ onUnmounted(() => {
             autoplay
             playsinline
             muted
-            aria-label="Pratinjau kamera absensi"
+            :aria-label="translate('Pratinjau kamera absensi')"
           ></video>
           <img
             v-if="capturedPhotoUrl"
             class="attendance-camera-preview attendance-camera-captured"
             :src="capturedPhotoUrl"
-            alt="Foto absensi yang akan dikirim"
+            :alt="translate('Foto absensi yang akan dikirim')"
           />
           <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
           <div class="attendance-camera-actions">
@@ -1159,9 +1164,9 @@ onUnmounted(() => {
               :disabled="Boolean(actionPending) || cameraStarting"
               @click="capturedPhoto ? retakeAttendancePhoto() : captureAttendancePhoto()"
             >
-              {{ capturedPhoto ? "Ambil ulang" : "Ambil foto" }}
+              {{ capturedPhoto ? translate("Ambil ulang") : translate("Ambil foto") }}
             </button>
-            <button class="attendance-refresh" type="button" @click="closeCamera">Batal</button>
+            <button class="attendance-refresh" type="button" @click="closeCamera">{{ translate("Batal") }}</button>
             <button
               class="primary-button"
               type="button"
@@ -1177,12 +1182,12 @@ onUnmounted(() => {
         <section class="attendance-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-detail-title">
           <header class="attendance-modal-heading">
             <div>
-              <h2 id="attendance-detail-title">Detail absensi</h2>
+              <h2 id="attendance-detail-title">{{ translate("Detail absensi") }}</h2>
               <p>{{ formatDate(selectedRecord.attendance_date) }}<span v-if="isAdmin"> · {{ selectedRecord.employee_name }}</span></p>
             </div>
-            <button type="button" class="attendance-modal-close" aria-label="Tutup detail" @click="closeDetails">×</button>
+            <button type="button" class="attendance-modal-close" :aria-label="translate('Tutup detail')" @click="closeDetails">×</button>
           </header>
-          <p v-if="detailLoading" class="muted">Memuat foto dengan akses terbatas...</p>
+          <p v-if="detailLoading" class="muted">{{ translate("Memuat foto dengan akses terbatas...") }}</p>
           <p v-else-if="detailError" class="attendance-error" role="alert">{{ detailError }}</p>
           <div v-else class="attendance-photo-grid">
             <article v-for="photo in detailPhotos" :key="photo.label" class="attendance-photo-card">
@@ -1202,12 +1207,12 @@ onUnmounted(() => {
         >
           <header class="attendance-modal-heading">
             <div>
-              <h2 id="attendance-delete-title">Hapus riwayat absensi?</h2>
+              <h2 id="attendance-delete-title">{{ translate("Hapus riwayat absensi?") }}</h2>
               <p>{{ deletingRecord.employee_name }} · {{ formatDate(deletingRecord.attendance_date) }}</p>
             </div>
           </header>
           <p>
-            Data Clock In/Clock Out dan foto terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.
+            {{ translate("Data Clock In/Clock Out dan foto terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.") }}
           </p>
           <p v-if="deleteError" class="attendance-error" role="alert">{{ deleteError }}</p>
           <div class="attendance-camera-actions">
@@ -1217,7 +1222,7 @@ onUnmounted(() => {
               :disabled="deletePending"
               @click="cancelDeleteRecord"
             >
-              Batal
+              {{ translate("Batal") }}
             </button>
             <button
               type="button"
@@ -1225,7 +1230,7 @@ onUnmounted(() => {
               :disabled="deletePending"
               @click="confirmDeleteRecord"
             >
-              {{ deletePending ? "Menghapus..." : "Hapus permanen" }}
+              {{ deletePending ? translate("Menghapus...") : translate("Hapus permanen") }}
             </button>
           </div>
         </section>
@@ -1272,9 +1277,10 @@ onUnmounted(() => {
 .attendance-date-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
 .attendance-date-filter .date-range-picker { width: min(100%, 320px); }
 .attendance-table-wrap { overflow-x: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
+.attendance-table-wrap--scroll { max-height: 440px; overflow-y: auto; }
 .attendance-table { width: 100%; min-width: 640px; border-collapse: collapse; }
 .attendance-table th, .attendance-table td { padding: 11px 12px; border-bottom: 1px solid #edf1f0; text-align: left; vertical-align: middle; }
-.attendance-table th { background: #f7faf9; color: #53656c; font-size: 12px; }
+.attendance-table th { position: sticky; top: 0; z-index: 1; background: #f7faf9; color: #53656c; font-size: 12px; }
 .attendance-table td { color: #33464d; font-size: 13px; }
 .attendance-table tbody tr:last-child td { border-bottom: 0; }
 .attendance-detail-button { min-height: 34px; padding: 6px 10px; color: #155a4b; }

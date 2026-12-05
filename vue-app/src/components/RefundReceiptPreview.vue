@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import logoUrl from "../../../logo nota.webp";
+import { translate } from "../domain/language.js";
 import {
   CUSTOMER_RECEIPT_ADDRESS,
   formatReceiptCustomerName,
@@ -51,15 +52,15 @@ const refundDate = computed(() => items.value
       <span>{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
       <span>+62 815-1842-000</span>
       <b>REFUND</b>
-      <strong>Nomor Pesanan: #{{ props.order.displayOrderNumber ?? props.order.id }}</strong>
+      <strong>{{ translate("Nomor Pesanan:") }} #{{ props.order.displayOrderNumber ?? props.order.id }}</strong>
     </header>
     <section class="kasir-refund-receipt-meta">
-      <div><span>Tanggal</span><strong>{{ formatReceiptDate(refundDate) }}</strong></div>
-      <div><span>Waktu</span><strong>{{ formatReceiptTime(refundDate) }}</strong></div>
-      <div><span>Pelanggan</span><strong>{{ formatReceiptCustomerName(props.order) || "—" }}</strong></div>
-      <div><span>Jenis pesanan</span><strong>{{ props.order.order_type || "—" }}</strong></div>
+      <div><span>{{ translate("Tanggal") }}</span><strong>{{ formatReceiptDate(refundDate) }}</strong></div>
+      <div><span>{{ translate("Waktu") }}</span><strong>{{ formatReceiptTime(refundDate) }}</strong></div>
+      <div><span>{{ translate("Pelanggan") }}</span><strong>{{ formatReceiptCustomerName(props.order) || "—" }}</strong></div>
+      <div><span>{{ translate("Jenis pesanan") }}</span><strong>{{ props.order.order_type || "—" }}</strong></div>
       <div v-if="reason" class="kasir-refund-receipt-reason">
-        <span>Alasan</span>
+        <span>{{ translate("Alasan") }}</span>
         <strong>{{ reason }}</strong>
       </div>
     </section>
@@ -78,11 +79,11 @@ const refundDate = computed(() => items.value
       </div>
     </section>
     <footer>
-      <strong>Total Refund</strong>
+      <strong>{{ translate("Total Refund") }}</strong>
       <strong>{{ props.formatRupiah(totalRefund) }}</strong>
     </footer>
     <p v-if="depositCreditRestored > 0" class="kasir-refund-deposit-credit">
-      DP kembali ke saldo reservasi: {{ props.formatRupiah(depositCreditRestored) }}
+      {{ translate("DP kembali ke saldo reservasi:") }} {{ props.formatRupiah(depositCreditRestored) }}
     </p>
   </article>
 </template>

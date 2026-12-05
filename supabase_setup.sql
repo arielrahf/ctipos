@@ -3989,6 +3989,67 @@ as $$
   end;
 $$;
 
+create or replace function public.get_inventory_recipe_used_items(p_area text)
+returns table(item_name text)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with recipe_entries as (
+    select
+      recipe.recipe_area,
+      entry.value as ingredient
+    from public.barista_recipes_shared as recipe
+    cross join lateral jsonb_array_elements(recipe.ingredients) as entry(value)
+    where recipe.is_active is distinct from false
+  ),
+  ingredient_names as (
+    select
+      coalesce(
+        nullif(lower(trim(ingredient ->> 3)), ''),
+        lower(trim(recipe_area))
+      ) as area,
+      public.kasir_recipe_inventory_name(ingredient ->> 0) as ingredient_name
+    from recipe_entries
+    where jsonb_typeof(ingredient) = 'array'
+
+    union all
+
+    select
+      coalesce(
+        nullif(lower(trim(recipe_option.value ->> 'area')), ''),
+        nullif(lower(trim(recipe_option.value ->> 3)), ''),
+        lower(trim(recipe_area))
+      ) as area,
+      public.kasir_recipe_inventory_name(
+        coalesce(recipe_option.value ->> 'name', recipe_option.value ->> 0)
+      ) as ingredient_name
+    from recipe_entries
+    cross join lateral jsonb_array_elements(
+      case
+        when jsonb_typeof(ingredient -> 'options') = 'array'
+          then ingredient -> 'options'
+        else '[]'::jsonb
+      end
+    ) as recipe_option(value)
+    where ingredient ->> 'type' = 'choice'
+  )
+  select distinct catalog_item.name as item_name
+  from public.inventory_catalog_items as catalog_item
+  join ingredient_names
+    on ingredient_names.area = lower(trim(catalog_item.area))
+    and public.normalize_kasir_recipe_name(ingredient_names.ingredient_name) =
+      public.normalize_kasir_recipe_name(catalog_item.name)
+  where auth.uid() is not null
+    and lower(trim(p_area)) in ('waiter', 'barista', 'kitchen')
+    and lower(trim(catalog_item.area)) = lower(trim(p_area));
+$$;
+
+alter function public.get_inventory_recipe_used_items(text) owner to postgres;
+revoke all on function public.get_inventory_recipe_used_items(text) from public, anon;
+grant execute on function public.get_inventory_recipe_used_items(text) to authenticated;
+
 create or replace function public.normalize_kasir_recipe_unit(p_unit text)
 returns text
 language sql
