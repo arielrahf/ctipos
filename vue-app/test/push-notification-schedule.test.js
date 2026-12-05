@@ -55,12 +55,13 @@ test("inventory completion follows each role's required entries", () => {
   ]), true);
 });
 
-test("repeating notifications advance every thirty minutes", () => {
+test("repeating notifications advance every ninety minutes", () => {
   const start = Date.parse("2026-11-26T02:30:00Z");
 
   assert.equal(getReminderBucket(start, start), 0);
-  assert.equal(getReminderBucket(start + 29 * 60_000, start), 0);
-  assert.equal(getReminderBucket(start + 30 * 60_000, start), 1);
+  assert.equal(getReminderBucket(start + 89 * 60_000, start), 0);
+  assert.equal(getReminderBucket(start + 90 * 60_000, start), 1);
+  assert.equal(getReminderBucket(start + 180 * 60_000, start), 2);
   assert.equal(getReminderBucket(start - 1, start), -1);
 });
 

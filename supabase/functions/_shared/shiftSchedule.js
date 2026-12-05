@@ -100,7 +100,7 @@ export function isInventoryComplete(role, shiftCode, date, sessions, movements) 
   return true;
 }
 
-export function getReminderBucket(now, startsAt, intervalMs = 30 * 60_000) {
+export function getReminderBucket(now, startsAt, intervalMs = 90 * 60_000) {
   const elapsed = Number(now) - Number(startsAt);
   if (!Number.isFinite(elapsed) || elapsed < 0 || !Number.isFinite(intervalMs) || intervalMs <= 0) {
     return -1;

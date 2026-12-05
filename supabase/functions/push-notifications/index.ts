@@ -9,7 +9,7 @@ import {
 } from "../_shared/shiftSchedule.js";
 
 const PUSH_CHANNEL_ID = "kopinisihub_updates";
-const REMINDER_INTERVAL_MS = 30 * 60_000;
+const REMINDER_INTERVAL_MS = 90 * 60_000;
 const MAX_OUTBOX_ATTEMPTS = 5;
 
 type JsonObject = Record<string, unknown>;
