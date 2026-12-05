@@ -711,6 +711,18 @@ test("shared menu recipes may omit a subcategory while prep recipes still requir
   );
 });
 
+test("dessert menu group is not forced to food when group is omitted", () => {
+  const [recipe] = normalizeSharedRecipes([{
+    id: "dessert-group-default",
+    name: "Seasonal Cake",
+    category: "Dessert",
+    ingredients: []
+  }]);
+
+  assert.equal(recipe.menu_group, "Minuman");
+  assert.equal(normalizeKasirMenuRows([recipe])[0].menu_group, "Minuman");
+});
+
 test("shared recipe source names survive normalization and partitioning", () => {
   const { recipes } = partitionSharedRecipes([{
     id: "shared-renamed-menu",
@@ -1145,7 +1157,7 @@ test("Kasir menu rows keep Kitchen recipes separate from Barista titles", () => 
   );
 });
 
-test("Kasir menu rows preserve food groups and infer Dessert as food", () => {
+test("Kasir menu rows preserve explicit food groups without inferring from category names", () => {
   assert.deepEqual(
     normalizeKasirMenuRows([
       { name: "Roti", category: "Bakery", menu_group: "Makanan" },
@@ -1153,7 +1165,7 @@ test("Kasir menu rows preserve food groups and infer Dessert as food", () => {
     ]),
     [
       { name: "Roti", category: "Bakery", recipe_area: "barista", menu_group: "Makanan" },
-      { name: "Cake", category: "Dessert", recipe_area: "barista", menu_group: "Makanan" }
+      { name: "Cake", category: "Dessert", recipe_area: "barista", menu_group: "Minuman" }
     ]
   );
 });

@@ -181,6 +181,9 @@ const visibleRecipes = computed(() => {
     (!query || recipeKey(recipe.name).includes(query))
   );
 });
+const visibleMenuCount = computed(() =>
+  visibleRecipes.value.filter(recipe => !recipe.is_prep_recipe).length
+);
 const changedKasirProducts = computed(() =>
   kasirProducts.value.filter(product =>
     String(kasirPriceDrafts.value[String(product.id)] ?? "") !== String(product.price)
@@ -2332,6 +2335,13 @@ onBeforeUnmount(() => {
         </label>
         <div v-if="isTester()" class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>{{ translate("porsi") }}</span></div>
       </div>
+      <p class="muted recipe-count" role="status" aria-live="polite">
+        {{ visibleMenuCount }} {{ translate("menu ditampilkan") }}
+        <span v-if="category">
+          · {{ translate("Kategori") }}:
+          {{ category === UNCATEGORIZED_FILTER ? translate("Tanpa kategori") : category }}
+        </span>
+      </p>
 
       <div
         v-if="!editingRecipe && !isCreatingRecipe && !modifierEditorRecipe"
@@ -3185,6 +3195,7 @@ onBeforeUnmount(() => {
 .toolbar { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(180px, 1fr) auto; align-items: end; gap: 12px; }
 .toolbar-barista { grid-template-columns: minmax(180px, .8fr) minmax(220px, 1fr); }
 .toolbar-admin { grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(220px, 1fr); }
+.recipe-count { margin: -8px 0 0; font-size: .9rem; }
 .recipes-sales-page label { display: grid; gap: 6px; color: #334155; font-size: .9rem; font-weight: 600; }
 .recipes-sales-page input, .recipes-sales-page select { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font: inherit; }
 .sale-total { display: flex; align-items: baseline; gap: 6px; min-height: 42px; color: #475569; }

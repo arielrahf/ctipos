@@ -388,11 +388,6 @@ alter table public.barista_recipes_shared
   add constraint barista_recipes_shared_category_check
   check (length(trim(category)) <= 40);
 
-update public.barista_recipes_shared
-set menu_group = 'Makanan'
-where lower(trim(category)) = 'dessert'
-  and menu_group = 'Minuman';
-
 do $$
 begin
   if not exists (
@@ -436,84 +431,6 @@ $$;
 
 alter table public.barista_recipes_shared
   add column if not exists source_name text;
-
--- Seed resep Barista; edit, arsip, dan nama menu yang sudah ada tetap dipertahankan.
-insert into public.barista_recipes_shared as existing (
-  id, recipe_area, menu_group, name, category, ingredients,
-  is_prep_recipe, yield_quantity, yield_unit, source_name
-)
-select seed.id, 'barista',
-  case when lower(trim(seed.category)) = 'dessert' then 'Makanan' else 'Minuman' end,
-  seed.name, seed.category, seed.ingredients, false, 1, 'porsi', seed.source_name
-from jsonb_to_recordset($barista_recipes$
-[
-  {"id":"coffee-mocha","name":"Coffee Mocha","category":"Hot Coffee","source_name":"Coffee Mocha","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["CHOCO CREAM POWDER",5,"gr"],["Fresh Milk",200,"ml"],["Sugar Sachet",1,"pcs"]]},
-  {"id":"caramel-macchiato","name":"Caramel Macchiato","category":"Hot Coffee","source_name":"Caramel Macchiato","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"],["Caramel Syrup",15,"ml"],["MORIN SAUCE",5,"ml"]]},
-  {"id":"v60","name":"V60","category":"Hot Coffee","source_name":"V60","ingredients":[["Single Origin",12,"gr"],["Paper Filter",1,"pcs"],["Hot Water",180,"ml"]]},
-  {"id":"vietnam-drip","name":"Vietnam Drip","category":"Hot Coffee","source_name":"Vietnam Drip","ingredients":[["MIDELLO HOUSE BLEND",20,"gr"],["SKM",45,"ml"],["Hot Water",220,"ml"]]},
-  {"id":"hot-butterscotch-latte","name":"Hot Butterscotch Latte","category":"Hot Coffee","source_name":"Hot Butterscotch Latte","ingredients":[["BUTTERSCOTCH SYRUP",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"]]},
-  {"id":"hot-caramel-latte","name":"Hot Caramel Latte","category":"Hot Coffee","source_name":"Hot Caramel Latte","ingredients":[["Caramel Syrup",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"]]},
-  {"id":"hot-ginger-latte","name":"Hot Ginger Latte","category":"Hot Coffee","source_name":"Hot Ginger Latte","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"],["Intra Jahe Wangi",1,"pcs"]]},
-  {"id":"americano","name":"Americano","category":"Hot Coffee","source_name":"Americano","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Air Mineral",150,"ml"],["Gula Sachet",1,"pcs"]]},
-  {"id":"hot-hazelnut-latte","name":"Hot Hazelnut Latte","category":"Hot Coffee","source_name":"Hot Hazelnut Latte","ingredients":[["Hazelnut Syrup",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Fresh Milk",200,"ml"]]},
-  {"id":"ice-americano","name":"Ice Americano","category":"Ice Coffee","source_name":"Ice Americano","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",10,"ml"],["Mineral Water",100,"ml"],["Ice Crush",200,"ml"]]},
-  {"id":"ice-caffe-latte","name":"Ice Caffe Latte","category":"Ice Coffee","source_name":"Ice Caffe Latte","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",10,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["EVAPORATED",30,"ml"]]},
-  {"id":"ice-flavoured-latte","name":"Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte","category":"Ice Coffee","source_name":"Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Flavour Syrup",20,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["SKM",5,"ml"],["EVAPORATED",30,"ml"]]},
-  {"id":"ice-palm-sugar-latte","name":"Ice Palm Sugar Latte","category":"Ice Coffee","source_name":"Ice Palm Sugar Latte","ingredients":[["PALM SUGAR SAUCE",20,"ml"],["SKM",10,"ml"],["Ice Crush",200,"ml"],["EVAPORATED",30,"ml"],["UHT",70,"ml"],["MIDELLO HOUSE BLEND",18,"gr"]]},
-  {"id":"affogato","name":"Affogato","category":"Ice Coffee","source_name":"Affogato","ingredients":[["Vanilla Ice Cream",110,"gr"],["MIDELLO HOUSE BLEND",18,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"ice-coconut-coffee","name":"Ice Coconut Coffee","category":"Ice Coffee","source_name":"Ice Coconut Coffee","ingredients":[["Hydro Coco",110,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["Ice Crush",200,"gr"],["Nata De Coco",50,"gr"]]},
-  {"id":"orange-americano","name":"Orange Americano","category":"Ice Coffee","source_name":"Orange Americano","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Jeruk Siam",2,"pcs"],["Simple Syrup",20,"ml"],["Mineral Water",50,"ml"],["Ice Crush",200,"ml"],["Sunkist",20,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"matcha-espresso","name":"Matcha Espresso","category":"Ice Coffee","source_name":"Matcha Espresso","ingredients":[["MATCHA POWDER",10,"gr"],["Hazelnut Syrup",15,"ml"],["MIDELLO HOUSE BLEND",18,"gr"],["EVAPORATED",30,"ml"],["UHT",50,"ml"]]},
-  {"id":"ice-cappuccino","name":"Ice Cappuccino","category":"Ice Coffee","source_name":"Ice Cappuccino","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",10,"ml"],["UHT",80,"ml"],["Ice Crush",200,"ml"],["EVAPORATED",30,"ml"]]},
-  {"id":"kopinisi-ice-coffee","name":"Kopinisi Ice Coffee","category":"Ice Coffee","source_name":"Kopinisi Ice Coffee","ingredients":[["SKM",20,"ml"],["Simple Syrup",10,"ml"],["EVAPORATED",30,"ml"],["Ice Crush",200,"ml"],["UHT",70,"ml"],["MIDELLO HOUSE BLEND",18,"gr"]]},
-  {"id":"japanese-ice-drip","name":"Japanese Ice Drip","category":"Ice Coffee","source_name":"Japanese Ice Drip","ingredients":[["Single Origin",12,"gr"],["Paper Filter",1,"pcs"],["Hot Water",90,"ml"],["Ice Crush",90,"gr"]]},
-  {"id":"kopinisi-frappe","name":"Kopinisi Frappe","category":"Coffee Blended","source_name":"Kopinisi Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["REGAL BISCUIT",3,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"cookies-coffee-frappe","name":"Cookies Coffee Frappe","category":"Coffee Blended","source_name":"Cookies Coffee Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["OREO",3,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"mocha-dome","name":"Mocha Dome","category":"Coffee Blended","source_name":"Mocha Dome","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["CHOCO CREAM POWDER",5,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["CHOCOLATE ICE CREAM",30,"gr"],["Choco Sauce",2,"ml"]]},
-  {"id":"vanilla-frappe","name":"Vanilla Frappe","category":"Coffee Blended","source_name":"Vanilla Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"banana-coffee-frappe","name":"Banana Coffee Frappe","category":"Coffee Blended","source_name":"Banana Coffee Frappe","ingredients":[["MIDELLO HOUSE BLEND",18,"gr"],["SKM",35,"ml"],["MORIN SAUCE",10,"ml"],["MONALISA",10,"ml"],["Pisang",1,"gr"],["UHT",50,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"],["Choco Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"mocha-float","name":"Mocha Float","category":"Coffee Blended","source_name":"Mocha Float","ingredients":[["CHOCO CREAM POWDER",5,"gr"],["MIDELLO HOUSE BLEND",18,"gr"],["UHT",50,"ml"],["Simple Syrup",15,"ml"],["SKM",25,"ml"],["EVAPORATED",30,"ml"],["Ice Crush",200,"ml"],["CHOCOLATE ICE CREAM",50,"gr"],["Choco Sauce",2,"ml"]]},
-  {"id":"hot-black-tea","name":"Hot Black Tea","category":"Non Coffee","source_name":"Hot Black Tea","ingredients":[["Tea",150,"ml"],["Hot Water",null,"","Full"],["Sugar Sachet",1,"pcs"]]},
-  {"id":"hot-lemon-tea","name":"Hot Lemon Tea","category":"Non Coffee","source_name":"Hot Lemon Tea","ingredients":[["KOTSAM LEMON",15,"ml"],["Tea",80,"ml"],["Lime Juice",5,"ml"],["Hot Water",null,"","Full"],["Sugar Sachet",1,"pcs"]]},
-  {"id":"hot-chocolate","name":"Hot Chocolate","category":"Non Coffee","source_name":"Hot Chocolate","ingredients":[["CHOCO CREAM POWDER",10,"gr"],["Simple Syrup",15,"ml"],["SKM",20,"ml"],["UHT",160,"ml"]]},
-  {"id":"hot-ginger","name":"Hot Ginger","category":"Non Coffee","source_name":"Hot Ginger","ingredients":[["Ginger Singabera",1,"pcs"],["Hot Water",220,"ml"]]},
-  {"id":"ice-chocolate","name":"Ice Chocolate","category":"Non Coffee","source_name":"Ice Chocolate","ingredients":[["CHOCO CREAM POWDER",8,"gr"],["UHT",70,"ml"],["Simple Syrup",15,"ml"],["SKM",20,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"chocolate-float","name":"Chocolate Float","category":"Non Coffee","source_name":"Chocolate Float","ingredients":[["CHOCO CREAM POWDER",8,"gr"],["UHT",50,"ml"],["Simple Syrup",15,"ml"],["SKM",20,"ml"],["Ice Crush",200,"ml"],["CHOCOLATE ICE CREAM",50,"gr"],["Chocolate Sauce",2,"ml"]]},
-  {"id":"ice-black-tea","name":"Ice Black Tea","category":"Non Coffee","source_name":"Ice Black Tea","ingredients":[["Tea",200,"ml"],["Simple Syrup",30,"ml"],["Ice Crush",200,"ml"]]},
-  {"id":"ice-lychee-tea","name":"Ice Lychee Tea","category":"Non Coffee","source_name":"Ice Lychee Tea","ingredients":[["LYCHEE SYRUP",40,"ml"],["Tea",50,"ml"],["Mineral Water",100,"ml"],["Ice Crush",200,"ml"],["Buah Leci",2,"pcs"],["Daun Mint",2,"gr"]]},
-  {"id":"ice-lemon-tea","name":"Ice Lemon Tea","category":"Non Coffee","source_name":"Ice Lemon Tea","ingredients":[["KOTSAM LEMON",20,"ml"],["Lime Juice",7,"ml"],["Simple Syrup",40,"ml"],["Tea",50,"ml"],["Air Mineral",100,"ml"],["LEMON IMPORT",20,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"ice-apple-tea","name":"Ice Apple Tea","category":"Non Coffee","source_name":"Ice Apple Tea","ingredients":[["Apple Syrup",40,"ml"],["Tea",50,"ml"],["Mineral Water",100,"ml"],["Ice Crush",200,"ml"],["Buah Apel",15,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"matcha-latte","name":"Matcha Latte","category":"Non Coffee","source_name":"Matcha Latte","ingredients":[["MATCHA POWDER",20,"gr"],["UHT",100,"ml"],["Simple Syrup",10,"ml"],["Ice Crush",200,"ml"]]},
-  {"id":"green-tea-float","name":"Green Tea Float","category":"Non Coffee","source_name":"Green Tea Float","ingredients":[["MATCHA POWDER",20,"gr"],["UHT",50,"ml"],["Simple Syrup",10,"ml"],["Ice Crush",200,"ml"],["Vanilla Ice Cream",50,"gr"]]},
-  {"id":"milky-orange","name":"Milky Orange","category":"Non Coffee Blended","source_name":"Milky Orange","ingredients":[["Sunquick Orange",30,"ml"],["UHT",30,"ml"],["SKM",20,"ml"],["Simple Syrup",15,"ml"],["Ice Crush",200,"ml"],["Orange Slice",20,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"chocolate-frappe","name":"Chocolate Frappe","category":"Non Coffee Blended","source_name":"Chocolate Frappe","ingredients":[["CHOCO CREAM POWDER",20,"gr"],["Vanilla Ice Cream",50,"gr"],["UHT",40,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"gr"],["OREO",2,"gr"]]},
-  {"id":"vanilla-greentea","name":"Vanilla Greentea","category":"Non Coffee Blended","source_name":"Vanilla Greentea","ingredients":[["MATCHA POWDER",20,"gr"],["Vanilla Ice Cream",50,"gr"],["UHT",40,"ml"],["Ice Crush",200,"ml"],["Vanilla Ice Cream",30,"gr"]]},
-  {"id":"red-velvet-milkshake","name":"Red Velvet Milkshake","category":"Non Coffee Blended","source_name":"Red Velvet Milkshake","ingredients":[["REDVELVET POWDER",20,"gr"],["SKM",20,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"green-tea-frappe","name":"Green Tea Frappe","category":"Non Coffee Blended","source_name":"Green Tea Frappe","ingredients":[["MATCHA POWDER",20,"gr"],["Simple Syrup",10,"ml"],["UHT",30,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"ml"]]},
-  {"id":"cookies-chocolate-frappe","name":"Cookies Chocolate Frappe","category":"Non Coffee Blended","source_name":"Cookies Chocolate Frappe","ingredients":[["CHOCO CREAM POWDER",8,"gr"],["SKM",25,"ml"],["Simple Syrup",15,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["OREO",3,"gr"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"cookies-and-cream","name":"Cookies and Cream","category":"Non Coffee Blended","source_name":"Cookies and Cream","ingredients":[["SKM",20,"ml"],["Vanilla Ice Cream",50,"gr"],["Monalisa",10,"ml"],["Oreo",3,"gr"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Choco Sauce",2,"ml"],["Oreo",2,"gr"],["Morin Sauce",10,"ml"]]},
-  {"id":"chocolate-milkshake","name":"Chocolate Milkshake","category":"Non Coffee Blended","source_name":"Chocolate Milkshake","ingredients":[["Ice Cream Chocolate",125,"gr"],["Simple Syrup",10,"ml"],["UHT",70,"ml"],["Ice Crush",100,"ml"],["MONALISA",15,"gr"],["Choco Sauce",2,"ml"],["Oreo",2,"gr"]]},
-  {"id":"taro-milkshake","name":"Taro Milkshake","category":"Non Coffee Blended","source_name":"Taro Milkshake","ingredients":[["Taro Powder",20,"gr"],["SKM",20,"ml"],["UHT",70,"ml"],["Ice Crush",200,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"vanilla-milkshake","name":"Vanilla Milkshake","category":"Non Coffee Blended","source_name":"Vanilla Milkshake","ingredients":[["Vanilla Ice Cream",125,"gr"],["Simple Syrup",10,"ml"],["UHT",70,"ml"],["Ice Crush",100,"ml"],["MONALISA",15,"gr"],["Chocolate Sauce",2,"ml"],["OREO",2,"gr"]]},
-  {"id":"kiwi-mojito","name":"Kiwi Mojito","category":"Mocktail","source_name":"Kiwi Mojito","ingredients":[["Daun Mint",2,"gr"],["Mojito Syrup",10,"ml"],["Lime Juice",5,"ml"],["Kiwi Syrup",40,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["LEMON IMPORT",20,"gr"]]},
-  {"id":"lychee-yakult","name":"Lychee Yakult","category":"Mocktail","source_name":"Lychee Yakult","ingredients":[["Lychee Syrup",40,"ml"],["Soda Water",70,"ml"],["Ice Crush",200,"ml"],["Yakult",1,"pcs"],["Buah Leci",2,"pcs"],["Daun Mint",2,"gr"]]},
-  {"id":"lychee-mojito","name":"Lychee Mojito","category":"Mocktail","source_name":"Lychee Mojito","ingredients":[["Daun Mint",2,"gr"],["Mojito Syrup",10,"ml"],["Lime Juice",5,"ml"],["Lychee Syrup",20,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["Buah Leci",2,"pcs"]]},
-  {"id":"strawberry-mojito","name":"Strawberry Mojito","category":"Mocktail","source_name":"Strawberry Mojito","ingredients":[["Daun Mint",2,"gr"],["Mojito Syrup",10,"ml"],["Lime Juice",6,"ml"],["Strawberry Syrup",20,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["Fresh Strawberry",25,"gr"]]},
-  {"id":"black-lemonade","name":"Black Lemonade","category":"Mocktail","source_name":"Black Lemonade","ingredients":[["Lime Juice",5,"gr"],["MIDELLO HOUSE BLEND",18,"gr"],["Simple Syrup",30,"ml"],["Ice Crush",200,"ml"],["Soda Water",95,"ml"],["LEMON IMPORT",20,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"kiwi-yakult","name":"Kiwi Yakult","category":"Mocktail","source_name":"Kiwi Yakult","ingredients":[["Kiwi Syrup",40,"ml"],["Soda Water",70,"ml"],["Ice Crush",200,"ml"],["Yakult",1,"pcs"],["Sunkist Slice",13,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"watermelon-frost","name":"Watermelon Frost","category":"Fresh Fruit","source_name":"Watermelon Frost","ingredients":[["BUAH SEMANGKA",300,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
-  {"id":"strawberry-frost","name":"Strawberry Frost","category":"Fresh Fruit","source_name":"Strawberry Frost","ingredients":[["FRESH STRAWBERRY",100,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
-  {"id":"honeydew-frost","name":"Honeydew Frost","category":"Fresh Fruit","source_name":"Honeydew Frost","ingredients":[["BUAH MELON",200,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
-  {"id":"orange-frost","name":"Orange Frost","category":"Fresh Fruit","source_name":"Orange Frost","ingredients":[["Jeruk Siam",3,"pcs"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Sunkist Slce",20,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"avocado-juice","name":"Avocado Juice","category":"Fresh Fruit","source_name":"Avocado Juice","ingredients":[["ALPUKAT",100,"gr"],["Simple Syrup",50,"gr"],["SKM",30,"ml"],["UHT",30,"ml"],["Ice Crush",200,"ml"],["Choco Sauce",2,"ml"],["Daun Mint",2,"gr"]]},
-  {"id":"manggo-juice","name":"Manggo Juice","category":"Fresh Fruit","source_name":"Manggo Juice","ingredients":[["MANGGA",100,"gr"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Daun Mint",2,"gr"]]},
-  {"id":"fresh-orange-juice","name":"Fresh Orange Juice","category":"Fresh Fruit","source_name":"Fresh Orange Juice","ingredients":[["Jeruk Siam",3,"pcs"],["Simple Syrup",50,"ml"],["Ice Crush",200,"ml"],["Sunkist",20,"gr"],["Daun Mint",2,"gr"]]},
-  {"id":"fruit-salad-sundae","name":"Fruit Salad Sundae","category":"Dessert","source_name":"Fruit Salad Sundae","ingredients":[["VANILLA ICE CREAM",150,"gr"],["FRUIT COCKTAIL",80,"gr"],["MONALISA",8,"gr"],["Daun Mint",2,"gr"]]}
-]
-$barista_recipes$::jsonb)
-  as seed(id text, name text, category text, source_name text, ingredients jsonb)
-on conflict (id) do update
-set source_name = coalesce(existing.source_name, excluded.source_name);
 
 -- Migrasi tabel dari versi waiter satu-area.
 alter table public.inventory_sessions
@@ -2081,11 +1998,6 @@ create table if not exists public.categories (
 alter table public.categories
   add column if not exists menu_group text not null default 'Minuman';
 
-update public.categories
-set menu_group = 'Makanan'
-where lower(trim(name)) = 'dessert'
-  and menu_group = 'Minuman';
-
 do $$
 begin
   if not exists (
@@ -2157,22 +2069,6 @@ update public.products as product
 set menu_group = category.menu_group
 from public.categories as category
 where category.id = product.category_id;
-
-update public.barista_recipes_shared
-set is_active = false,
-    updated_at = now()
-where id = 'ice-flavoured-latte'
-  and recipe_area = 'barista';
-
-update public.products
-set is_active = false,
-    updated_at = now()
-where recipe_area = 'barista'
-  and (
-    shared_recipe_id = 'ice-flavoured-latte'
-    or lower(trim(name)) =
-      lower('Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte')
-  );
 
 do $$
 begin
@@ -2854,98 +2750,23 @@ alter function public.get_admin_sales_summary(date, date) owner to postgres;
 revoke all on function public.get_admin_sales_summary(date, date) from public, anon;
 grant execute on function public.get_admin_sales_summary(date, date) to authenticated;
 
--- Seed judul menu Kasir; harga harus diatur sebelum dijual.
-do $$
-declare
-  recipe_menus jsonb := $menus$
-    [
-      ["Coffee Mocha", "Hot Coffee"],
-      ["Caramel Macchiato", "Hot Coffee"],
-      ["V60", "Hot Coffee"],
-      ["Vietnam Drip", "Hot Coffee"],
-      ["Hot Butterscotch Latte", "Hot Coffee"],
-      ["Hot Caramel Latte", "Hot Coffee"],
-      ["Hot Ginger Latte", "Hot Coffee"],
-      ["Americano", "Hot Coffee"],
-      ["Hot Hazelnut Latte", "Hot Coffee"],
-      ["Ice Americano", "Ice Coffee"],
-      ["Ice Caffe Latte", "Ice Coffee"],
-      ["Ice Hazelnut / Vanilla / Tiramisu / Butterscotch Latte", "Ice Coffee"],
-      ["Ice Palm Sugar Latte", "Ice Coffee"],
-      ["Affogato", "Ice Coffee"],
-      ["Ice Coconut Coffee", "Ice Coffee"],
-      ["Orange Americano", "Ice Coffee"],
-      ["Matcha Espresso", "Ice Coffee"],
-      ["Ice Cappuccino", "Ice Coffee"],
-      ["Kopinisi Ice Coffee", "Ice Coffee"],
-      ["Japanese Ice Drip", "Ice Coffee"],
-      ["Kopinisi Frappe", "Coffee Blended"],
-      ["Cookies Coffee Frappe", "Coffee Blended"],
-      ["Mocha Dome", "Coffee Blended"],
-      ["Vanilla Frappe", "Coffee Blended"],
-      ["Banana Coffee Frappe", "Coffee Blended"],
-      ["Mocha Float", "Coffee Blended"],
-      ["Hot Black Tea", "Non Coffee"],
-      ["Hot Lemon Tea", "Non Coffee"],
-      ["Hot Chocolate", "Non Coffee"],
-      ["Hot Ginger", "Non Coffee"],
-      ["Ice Chocolate", "Non Coffee"],
-      ["Chocolate Float", "Non Coffee"],
-      ["Ice Black Tea", "Non Coffee"],
-      ["Ice Lychee Tea", "Non Coffee"],
-      ["Ice Lemon Tea", "Non Coffee"],
-      ["Ice Apple Tea", "Non Coffee"],
-      ["Matcha Latte", "Non Coffee"],
-      ["Green Tea Float", "Non Coffee"],
-      ["Milky Orange", "Non Coffee Blended"],
-      ["Chocolate Frappe", "Non Coffee Blended"],
-      ["Vanilla Greentea", "Non Coffee Blended"],
-      ["Red Velvet Milkshake", "Non Coffee Blended"],
-      ["Green Tea Frappe", "Non Coffee Blended"],
-      ["Cookies Chocolate Frappe", "Non Coffee Blended"],
-      ["Cookies and Cream", "Non Coffee Blended"],
-      ["Chocolate Milkshake", "Non Coffee Blended"],
-      ["Taro Milkshake", "Non Coffee Blended"],
-      ["Vanilla Milkshake", "Non Coffee Blended"],
-      ["Kiwi Mojito", "Mocktail"],
-      ["Lychee Yakult", "Mocktail"],
-      ["Lychee Mojito", "Mocktail"],
-      ["Strawberry Mojito", "Mocktail"],
-      ["Black Lemonade", "Mocktail"],
-      ["Kiwi Yakult", "Mocktail"],
-      ["Watermelon Frost", "Fresh Fruit"],
-      ["Strawberry Frost", "Fresh Fruit"],
-      ["Honeydew Frost", "Fresh Fruit"],
-      ["Orange Frost", "Fresh Fruit"],
-      ["Avocado Juice", "Fresh Fruit"],
-      ["Manggo Juice", "Fresh Fruit"],
-      ["Fresh Orange Juice", "Fresh Fruit"],
-      ["Fruit Salad Sundae", "Dessert"]
-    ]$menus$::jsonb;
-begin
-  insert into public.categories (name, menu_group)
-  select distinct trim(menu.value ->> 1),
-    case when lower(trim(menu.value ->> 1)) = 'dessert'
-      then 'Makanan' else 'Minuman' end
-  from jsonb_array_elements(recipe_menus) as menu(value)
-  where length(trim(menu.value ->> 1)) > 0
-  on conflict (name) do nothing;
-
-  insert into public.products (
-    name, description, price, category_id
-  )
-  select trim(menu.value ->> 0), null, 0, category.id
-  from jsonb_array_elements(recipe_menus) as menu(value)
-  join public.categories as category
-    on category.name = trim(menu.value ->> 1)
-  where not exists (
+insert into public.products (
+  name, description, price, category_id, recipe_area, menu_group, shared_recipe_id
+)
+select recipe.name, null, 0, null, recipe.recipe_area, recipe.menu_group, recipe.id
+from public.barista_recipes_shared as recipe
+where recipe.is_active
+  and not recipe.is_prep_recipe
+  and not exists (
     select 1
     from public.products as product
-    where lower(regexp_replace(trim(product.name), '[[:space:]]+', ' ', 'g'))
-      = lower(regexp_replace(trim(menu.value ->> 0), '[[:space:]]+', ' ', 'g'))
+    where product.recipe_area = recipe.recipe_area
+      and (
+        product.shared_recipe_id = recipe.id
+        or lower(regexp_replace(trim(product.name), '[[:space:]]+', ' ', 'g'))
+          = lower(regexp_replace(trim(recipe.name), '[[:space:]]+', ' ', 'g'))
+      )
   );
-end;
-$$;
 
 do $$
 declare
@@ -3421,10 +3242,7 @@ as $$
   select case lower(trim(coalesce(p_value, '')))
     when 'makanan' then 'Makanan'
     when 'minuman' then 'Minuman'
-    when '' then case
-      when lower(trim(coalesce(p_category, ''))) = 'dessert' then 'Makanan'
-      else 'Minuman'
-    end
+    when '' then 'Minuman'
     else null
   end;
 $$;
@@ -3839,6 +3657,7 @@ begin
             )
     )
     and product.is_active is distinct from false;
+
   return inserted_products;
 end;
 $$;
@@ -3854,6 +3673,31 @@ $$;
 
 alter function public.sync_kasir_products_from_barista_recipes(jsonb, text) owner to postgres;
 alter function public.sync_kasir_products_from_barista_recipes(jsonb) owner to postgres;
+
+delete from public.products as product
+where product.recipe_area = 'barista'
+  and lower(trim(product.name)) = 'americano'
+  and not exists (
+    select 1
+    from public.order_items as item
+    where item.product_id = product.id
+  )
+  and not exists (
+    select 1
+    from public.kasir_promotions as promotion
+    where product.id = any(promotion.qualifying_product_ids)
+      or product.id = any(promotion.reward_product_ids)
+  )
+  and not exists (
+    select 1
+    from public.barista_recipes_shared as recipe
+    where recipe.recipe_area = product.recipe_area
+      and recipe.is_active
+      and not recipe.is_prep_recipe
+      and public.normalize_kasir_recipe_name(recipe.name)
+        = public.normalize_kasir_recipe_name(product.name)
+  );
+
 revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb, text) from public, anon;
 revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb) from public, anon;
 grant execute on function public.sync_kasir_products_from_barista_recipes(jsonb, text) to authenticated;
@@ -3954,6 +3798,60 @@ $$;
 alter function public.manage_kasir_category(text, bigint, text, text) owner to postgres;
 revoke all on function public.manage_kasir_category(text, bigint, text, text) from public, anon;
 grant execute on function public.manage_kasir_category(text, bigint, text, text) to authenticated;
+
+create or replace function public.remove_kasir_products_from_category(
+  p_category_id bigint,
+  p_product_ids bigint[]
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  requested_count integer;
+  updated_count integer;
+begin
+  if actor_role not in ('admin', 'superadmin') then
+    raise exception 'Hanya Admin yang dapat mengelola produk kategori Kasir.';
+  end if;
+  if p_category_id is null
+    or p_product_ids is null
+    or cardinality(p_product_ids) not between 1 and 500
+    or exists (
+      select 1
+      from unnest(p_product_ids) as requested(product_id)
+      where requested.product_id is null
+    )
+  then
+    raise exception 'Daftar produk kategori tidak valid.';
+  end if;
+
+  select count(distinct requested.product_id) into requested_count
+  from unnest(p_product_ids) as requested(product_id);
+  if requested_count <> cardinality(p_product_ids) then
+    raise exception 'Daftar produk kategori berisi ID duplikat.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('kopinisihub.kasir_recipe_product_sync'), 0);
+
+  update public.products
+  set category_id = null,
+      updated_at = now()
+  where category_id = p_category_id
+    and id = any(p_product_ids);
+  get diagnostics updated_count = row_count;
+  if updated_count <> requested_count then
+    raise exception 'Sebagian produk tidak ditemukan atau sudah berpindah kategori.';
+  end if;
+  return updated_count;
+end;
+$$;
+
+alter function public.remove_kasir_products_from_category(bigint, bigint[]) owner to postgres;
+revoke all on function public.remove_kasir_products_from_category(bigint, bigint[]) from public, anon;
+grant execute on function public.remove_kasir_products_from_category(bigint, bigint[]) to authenticated;
 
 create or replace function public.kasir_recipe_inventory_name(p_name text)
 returns text

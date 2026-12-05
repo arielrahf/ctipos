@@ -13,10 +13,13 @@ const props = defineProps({
 const menuGroups = ["Makanan", "Minuman"];
 const categories = ref([]);
 const sharedRecipes = ref([]);
+const kasirProducts = ref([]);
 const newCategory = ref({ name: "", menu_group: "Minuman" });
 const editingCategoryId = ref(null);
 const editDraft = ref({ name: "", menu_group: "Minuman" });
 const selectedRecipeIds = ref([]);
+const keptCategoryRecipeIds = ref([]);
+const keptCategoryProductIds = ref([]);
 const recipeSearch = ref("");
 const pending = ref(false);
 const saving = ref(false);
@@ -30,6 +33,23 @@ const currentCategoryRecipes = computed(() => {
     categoryNameKey(recipe.category) === categoryNameKey(category.name) &&
     !recipe.is_prep_recipe
   );
+});
+const currentCategoryProducts = computed(() => {
+  const category = categories.value.find(item => item.id === editingCategoryId.value);
+  if (!category) return [];
+  const categoryRecipeIds = new Set(currentCategoryRecipes.value.map(recipe => String(recipe.id)));
+  return kasirProducts.value.filter(product =>
+    String(product.category_id) === String(category.id) &&
+    !categoryRecipeIds.has(String(product.shared_recipe_id || ""))
+  );
+});
+const hasCategoryRecipeChanges = computed(() => {
+  const keptIds = new Set(keptCategoryRecipeIds.value.map(String));
+  return currentCategoryRecipes.value.some(recipe => !keptIds.has(String(recipe.id)));
+});
+const hasCategoryProductChanges = computed(() => {
+  const keptIds = new Set(keptCategoryProductIds.value.map(String));
+  return currentCategoryProducts.value.some(product => !keptIds.has(String(product.id)));
 });
 const availableRecipes = computed(() => {
   const category = categories.value.find(item => item.id === editingCategoryId.value);
@@ -82,20 +102,20 @@ async function loadCategories() {
         .eq("is_active", true),
       supabase
         .from("products")
-        .select("category_id")
-        .eq("is_active", true)
+        .select("id, name, category_id, recipe_area, shared_recipe_id, is_active")
     ]);
     const queryError = categoriesResult.error || recipesResult.error || productsResult.error;
     if (queryError) throw queryError;
 
     sharedRecipes.value = recipesResult.data || [];
+    kasirProducts.value = productsResult.data || [];
     const recipeCounts = new Map();
     for (const recipe of sharedRecipes.value) {
       const key = categoryNameKey(recipe.category);
       if (key) recipeCounts.set(key, (recipeCounts.get(key) || 0) + 1);
     }
     const productCounts = new Map();
-    for (const product of productsResult.data || []) {
+    for (const product of kasirProducts.value.filter(item => item.is_active)) {
       const key = String(product.category_id ?? "");
       if (key) productCounts.set(key, (productCounts.get(key) || 0) + 1);
     }
@@ -159,6 +179,8 @@ function startEditing(category) {
   editingCategoryId.value = category.id;
   editDraft.value = { name: category.name, menu_group: category.menu_group };
   selectedRecipeIds.value = [];
+  keptCategoryRecipeIds.value = currentCategoryRecipes.value.map(recipe => String(recipe.id));
+  keptCategoryProductIds.value = currentCategoryProducts.value.map(product => String(product.id));
   recipeSearch.value = "";
   errorMessage.value = "";
   statusMessage.value = "";
@@ -168,6 +190,8 @@ function cancelEditing() {
   editingCategoryId.value = null;
   editDraft.value = { name: "", menu_group: "Minuman" };
   selectedRecipeIds.value = [];
+  keptCategoryRecipeIds.value = [];
+  keptCategoryProductIds.value = [];
   recipeSearch.value = "";
 }
 
@@ -295,6 +319,135 @@ async function assignRecipes(category) {
       : productsSynced
         ? `Menu sudah dipindahkan dan disinkronkan ke Kasir, tetapi daftar kategori gagal dimuat ulang: ${describeError(error)}`
         : `Menu sudah dipindahkan ke kategori, tetapi sinkronisasi Kasir gagal: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function saveCategoryRecipes(category) {
+  if (saving.value) return;
+  const keptIds = new Set(keptCategoryRecipeIds.value.map(String));
+  const removedRecipes = currentCategoryRecipes.value.filter(recipe =>
+    !keptIds.has(String(recipe.id))
+  );
+  if (!removedRecipes.length) return;
+  if (!props.user?.id) {
+    errorMessage.value = "Akun pengguna tidak tersedia untuk memperbarui menu.";
+    return;
+  }
+
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  let removedRecipeIds = [];
+  let removalComplete = false;
+  let productsSynced = false;
+  try {
+    const removedIds = removedRecipes.map(recipe => String(recipe.id));
+    const { data, error } = await supabase
+      .from("barista_recipes_shared")
+      .update({
+        category: "",
+        menu_group: category.menu_group,
+        updated_by: props.user.id,
+        updated_at: new Date().toISOString()
+      })
+      .in("id", removedIds)
+      .eq("is_active", true)
+      .select("id");
+    if (error) throw error;
+    removedRecipeIds = (data || []).map(recipe => String(recipe.id));
+    if (removedRecipeIds.length !== removedIds.length) {
+      throw new Error("Sebagian menu tidak berhasil dikeluarkan. Muat ulang data sebelum mencoba kembali.");
+    }
+    removalComplete = true;
+
+    const removedIdSet = new Set(removedRecipeIds);
+    sharedRecipes.value = sharedRecipes.value.map(recipe =>
+      removedIdSet.has(String(recipe.id))
+        ? { ...recipe, category: "", menu_group: category.menu_group }
+        : recipe
+    );
+    keptCategoryRecipeIds.value = currentCategoryRecipes.value.map(recipe => String(recipe.id));
+
+    const affectedAreas = [...new Set(removedRecipes.map(recipe => recipe.recipe_area))];
+    for (const recipeArea of affectedAreas) {
+      const menus = normalizeKasirMenuRows(
+        sharedRecipes.value.filter(recipe =>
+          recipe.recipe_area === recipeArea && recipe.is_active !== false
+        ),
+        recipeArea
+      );
+      const { error: syncError } = await supabase.rpc(
+        "sync_kasir_products_from_barista_recipes",
+        { p_menus: menus, p_recipe_area: recipeArea }
+      );
+      if (syncError) throw syncError;
+    }
+    productsSynced = true;
+
+    if (!await loadCategories()) {
+      throw new Error("Perubahan tersimpan, tetapi daftar kategori gagal dimuat ulang.");
+    }
+    statusMessage.value =
+      `${removedRecipes.length} menu berhasil dikeluarkan dari kategori "${category.name}" dan disinkronkan ke Kasir.`;
+  } catch (error) {
+    console.error("Gagal mengeluarkan menu resep dari kategori:", error);
+    if (removedRecipeIds.length && !productsSynced) await loadCategories();
+    errorMessage.value = !removalComplete
+      ? removedRecipeIds.length
+        ? `Sebagian menu mungkin sudah dikeluarkan. Muat ulang data: ${describeError(error)}`
+        : `Menu gagal dikeluarkan dari kategori: ${describeError(error)}`
+      : productsSynced
+        ? `Menu sudah dikeluarkan dan disinkronkan ke Kasir, tetapi daftar kategori gagal dimuat ulang: ${describeError(error)}`
+        : `Menu sudah dikeluarkan dari kategori, tetapi sinkronisasi Kasir gagal: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function saveCategoryProducts(category) {
+  if (saving.value) return;
+  const keptIds = new Set(keptCategoryProductIds.value.map(String));
+  const removedProducts = currentCategoryProducts.value.filter(product =>
+    !keptIds.has(String(product.id))
+  );
+  if (!removedProducts.length) return;
+
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  let removalComplete = false;
+  try {
+    const removedIds = removedProducts.map(product => String(product.id));
+    const { data, error } = await supabase.rpc("remove_kasir_products_from_category", {
+      p_category_id: category.id,
+      p_product_ids: removedIds
+    });
+    if (error) throw error;
+    if (Number(data) !== removedIds.length) {
+      throw new Error("Sebagian produk tidak berhasil dikeluarkan. Muat ulang data sebelum mencoba kembali.");
+    }
+    removalComplete = true;
+
+    const removedIdSet = new Set(removedIds);
+    kasirProducts.value = kasirProducts.value.map(product =>
+      removedIdSet.has(String(product.id))
+        ? { ...product, category_id: null }
+        : product
+    );
+    keptCategoryProductIds.value = currentCategoryProducts.value.map(product => String(product.id));
+    if (!await loadCategories()) {
+      throw new Error("Perubahan tersimpan, tetapi daftar kategori gagal dimuat ulang.");
+    }
+    statusMessage.value =
+      `${removedProducts.length} produk berhasil dikeluarkan dari kategori "${category.name}".`;
+  } catch (error) {
+    console.error("Gagal mengeluarkan produk dari kategori:", error);
+    if (!removalComplete && removedProducts.length) await loadCategories();
+    errorMessage.value = removalComplete
+      ? `Produk sudah dikeluarkan dari kategori, tetapi daftar kategori gagal dimuat ulang: ${describeError(error)}`
+      : `Produk gagal dikeluarkan dari kategori: ${describeError(error)}`;
   } finally {
     saving.value = false;
   }
@@ -429,9 +582,59 @@ onBeforeUnmount(() => {
                 </p>
                 <ul v-else class="category-recipe-current-list">
                   <li v-for="recipe in currentCategoryRecipes" :key="recipe.id">
-                    {{ recipe.name }} <span>{{ recipe.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}</span>
+                    <label class="category-recipe-current-option">
+                      <input
+                        v-model="keptCategoryRecipeIds"
+                        type="checkbox"
+                        :value="String(recipe.id)"
+                        :disabled="saving"
+                      />
+                      <span>{{ recipe.name }}</span>
+                      <small>{{ recipe.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}</small>
+                    </label>
                   </li>
                 </ul>
+                <button
+                  v-if="currentCategoryRecipes.length"
+                  class="primary-button"
+                  type="button"
+                  :disabled="saving || !hasCategoryRecipeChanges"
+                  @click="saveCategoryRecipes(category)"
+                >
+                  {{ saving ? translate("Menyimpan...") : translate("Simpan perubahan menu") }}
+                </button>
+              </div>
+              <div class="category-product-manager">
+                <h3>{{ translate("Produk Kasir dalam kategori ini") }}</h3>
+                <p v-if="!currentCategoryProducts.length" class="muted">
+                  {{ translate("Belum ada produk Kasir dalam kategori ini.") }}
+                </p>
+                <ul v-else class="category-recipe-current-list">
+                  <li v-for="product in currentCategoryProducts" :key="product.id">
+                    <label class="category-recipe-current-option">
+                      <input
+                        v-model="keptCategoryProductIds"
+                        type="checkbox"
+                        :value="String(product.id)"
+                        :disabled="saving"
+                      />
+                      <span>{{ product.name }}</span>
+                      <small>
+                        {{ product.is_active ? translate("Aktif") : translate("Diarsipkan") }}
+                        · {{ product.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}
+                      </small>
+                    </label>
+                  </li>
+                </ul>
+                <button
+                  v-if="currentCategoryProducts.length"
+                  class="primary-button"
+                  type="button"
+                  :disabled="saving || !hasCategoryProductChanges"
+                  @click="saveCategoryProducts(category)"
+                >
+                  {{ saving ? translate("Menyimpan...") : translate("Simpan perubahan produk") }}
+                </button>
               </div>
               <div class="category-recipe-add">
                 <h3>{{ translate("Tambahkan menu dari resep") }}</h3>
@@ -552,17 +755,20 @@ onBeforeUnmount(() => {
   padding-top: 14px;
   border-top: 1px solid #edf1f0;
 }
-.category-recipe-manager h3 { margin: 0 0 6px; font-size: 14px; }
+.category-recipe-manager h3, .category-product-manager h3 { margin: 0 0 6px; font-size: 14px; }
 .category-recipe-manager p { margin: 0; }
-.category-recipe-current-list { display: grid; gap: 5px; margin: 8px 0 0; padding-left: 20px; }
-.category-recipe-current-list span, .category-recipe-option small { color: #6b7b82; font-size: 11px; }
+.category-product-manager { display: grid; gap: 8px; }
+.category-recipe-current-list { display: grid; gap: 5px; margin: 8px 0; padding: 0; list-style: none; }
+.category-recipe-current-option { display: flex; min-height: 30px; align-items: center; gap: 9px; cursor: pointer; }
+.category-recipe-current-option input, .category-recipe-option input { width: 18px; min-width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; accent-color: #087e72; }
+.category-recipe-current-option > span, .category-recipe-option small, .category-recipe-current-option small { color: #6b7b82; font-size: 11px; }
+.category-recipe-current-option > span { flex: 1; color: inherit; font-size: inherit; }
 .category-recipe-add { display: grid; gap: 9px; }
 .category-recipe-save-note { color: #7d5b19; font-size: 12px; }
 .category-recipe-search { display: grid; gap: 6px; color: #53656c; font-size: 12px; font-weight: 650; }
 .category-recipe-search input { min-height: 38px; padding: 8px 10px; }
 .category-recipe-options { display: grid; max-height: 240px; gap: 4px; overflow-y: auto; padding: 6px 10px; border: 1px solid #edf1f0; border-radius: 9px; }
 .category-recipe-option { display: flex; min-height: 36px; align-items: center; gap: 9px; cursor: pointer; }
-.category-recipe-option input { width: 18px; min-width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; accent-color: #087e72; }
 .category-recipe-option span { flex: 1; }
 .category-recipe-add > button { justify-self: start; }
 @media (max-width: 720px) {

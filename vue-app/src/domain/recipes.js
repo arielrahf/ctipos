@@ -212,10 +212,8 @@ export function normalizeCustomRecipes(value) {
   return normalizeRecipeRecords(value, true);
 }
 
-export function inferMenuGroup(category) {
-  return String(category || "").trim().toLocaleLowerCase("id-ID") === "dessert"
-    ? "Makanan"
-    : "Minuman";
+export function inferMenuGroup() {
+  return "Minuman";
 }
 
 export function normalizeSharedRecipes(value) {

@@ -39,6 +39,8 @@ test("language selection supports Indonesian and English with Indonesian fallbac
   assert.equal(translate("RINGKASAN PENJUALAN"), "SALES SUMMARY");
   assert.equal(translate("Hari ini"), "Today");
   assert.equal(translate("Bulan ini"), "This month");
+  assert.equal(translate("menu ditampilkan"), "menu items shown");
+  assert.equal(translate("Tanpa kategori"), "Uncategorized");
   assert.equal(translate("Penjualan setelah refund per bulan"), "Sales after refunds per month");
   assert.equal(translate("Grafik penjualan gagal dimuat: Timeout"), "Failed to load sales chart: Timeout");
   assert.equal(translate("KATALOG INVENTORY"), "INVENTORY CATALOG");
