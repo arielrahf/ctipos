@@ -189,6 +189,8 @@ const translations = {
     "Simpan pesanan sementara atau lanjutkan bill yang sudah ada.": "Save a temporary order or continue an existing bill.",
     "Tutup daftar order": "Close open orders",
     "Simpan keranjang sebagai order berjalan": "Save cart as an open order",
+    "Pesanan Baru": "New Order",
+    "Pesanan baru dimulai. Keranjang dan nama pelanggan sudah dikosongkan.": "New order started. The cart and customer name have been cleared.",
     "Belum ada order berjalan di perangkat ini.": "There are no open orders on this device.",
     "baris": "items",
     "Kode Diskon/Promo": "Discount/Promotion code",

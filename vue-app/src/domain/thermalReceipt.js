@@ -255,6 +255,9 @@ export function getRefundReceiptItems(order) {
           quantity: Number(refund.quantity) || 0,
           amount,
           baseAmount,
+          unitPrice: Number(refund.quantity) > 0
+            ? baseAmount / Number(refund.quantity)
+            : null,
           refundCharges: refundChargeBreakdown(order, amount, baseAmount),
           reason: String(refund.reason || "").trim(),
           createdAt: refund.created_at || ""
@@ -326,8 +329,11 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
   lines.push("-".repeat(columns));
 
   for (const item of items) {
-    addWrapped(lines, `${Number(item.quantity) || 0} x ${itemName(item)}`, columns);
+    const quantity = Number(item.quantity) || 0;
+    addWrapped(lines, `${quantity} x ${itemName(item)}`, columns);
     addWrapped(lines, `  ${formatCurrency(itemSubtotal(item))}`, columns);
+    const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
+    addWrapped(lines, `  @${formatCurrency(unitPrice)}`, columns);
     const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
     if (freeQuantity > 0) addWrapped(lines, `  ${freeQuantity} item gratis`, columns);
     const note = formatOrderItemNote(item.notes);
@@ -377,6 +383,21 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
   return lines.join("\n");
 }
 
+export function getCrewTicketItemGroups(items) {
+  const groups = [
+    { title: "Minuman", items: [] },
+    { title: "Makanan", items: [] }
+  ];
+  for (const item of Array.isArray(items) ? items : []) {
+    const menuGroup = String(item.menuGroup ?? item.menu_group ?? "")
+      .trim()
+      .toLocaleLowerCase("id-ID");
+    const group = menuGroup === "makanan" ? groups[1] : groups[0];
+    group.items.push(item);
+  }
+  return groups.filter(group => group.items.length);
+}
+
 export function formatCrewTicket(order, paperWidthMm = 58) {
   const columns = getThermalPaperFormat(paperWidthMm).columns;
   const items = Array.isArray(order?.items) ? order.items : [];
@@ -391,9 +412,12 @@ export function formatCrewTicket(order, paperWidthMm = 58) {
     "-".repeat(columns)
   ];
 
-  for (const item of items) {
-    lines.push(...crewItemLines(item, wrapText, columns));
-    if (item.notes) addWrapped(lines, crewNote(item.notes), columns);
+  for (const group of getCrewTicketItemGroups(items)) {
+    lines.push(`${group.title}:`);
+    for (const item of group.items) {
+      lines.push(...crewItemLines(item, wrapText, columns));
+      if (item.notes) addWrapped(lines, crewNote(item.notes), columns);
+    }
   }
   lines.push("", "");
   lines.push(centerText("**INI BUKAN STRUK**", columns));
@@ -530,7 +554,7 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
   if (withPrice) {
     builder.pair(quantityAndName, formatPreviewCurrency(itemSubtotal(item)));
     const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
-    builder.line(`${formatPreviewCurrency(unitPrice)} / item`, { font: 1 });
+    builder.line(`@${formatPreviewCurrency(unitPrice)}`, { font: 1 });
     const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
     if (freeQuantity > 0) builder.line(`${freeQuantity} item gratis`, { font: 1 });
   } else {
@@ -717,6 +741,9 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) 
       `${item.productName} x ${item.quantity}`,
       formatPreviewCurrency(item.baseAmount)
     );
+    if (item.unitPrice !== null) {
+      builder.line(`@${formatPreviewCurrency(item.unitPrice)}`, { font: 1 });
+    }
     for (const charge of item.refundCharges) {
       builder.pair(
         refundChargeLabel(charge),
@@ -755,9 +782,12 @@ export function formatCrewTicketEscPos(order, paperWidthMm = 58) {
   builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   builder.divider();
 
-  for (const item of items) {
-    builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });
-    if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes), columns));
+  for (const group of getCrewTicketItemGroups(items)) {
+    builder.lines(wrapThermalText(`${group.title}:`, columns), { bold: true });
+    for (const item of group.items) {
+      builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });
+      if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes), columns));
+    }
   }
 
   builder.line();
@@ -837,7 +867,7 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
         : Number(item.unitPrice);
       builder.lines(wrapThermalText(`${item.name} x ${quantity}`, columns), { bold: true });
       if (unitPrice !== null && Number.isFinite(unitPrice)) {
-        builder.lines(wrapThermalText(`${formatPreviewCurrency(unitPrice)} / item`, columns));
+        builder.lines(wrapThermalText(`@${formatPreviewCurrency(unitPrice)}`, columns));
       }
       if (quantity > 1 && Number.isFinite(amount)) {
         builder.lines(wrapThermalText(`Total ${formatPreviewCurrency(amount)}`, columns));

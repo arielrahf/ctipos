@@ -63,6 +63,7 @@ import {
   formatCustomerReceiptEscPos,
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
+  getCrewTicketItemGroups,
   formatReceiptCustomerName,
   formatOrderItemNote,
   normalizeOrderItemNote,
@@ -141,6 +142,7 @@ const paymentMethodsLoaded = ref(false);
 const selectedPaymentMethodId = ref(null);
 const cashReceivedInput = ref("");
 const cart = ref([]);
+const cartSummaryExpanded = ref(false);
 const editingCartItem = ref(null);
 const editingCartProduct = ref(null);
 const isAddingCartItem = ref(false);
@@ -2218,6 +2220,17 @@ function parkCurrentOrder() {
   statusMessage.value = `Order ${draft.customerName || "berjalan"} disimpan.`;
 }
 
+function startNewOrder() {
+  if (checkingOut.value) return;
+  clearCurrentOrder();
+  customerNameDraft.value = "";
+  customerDialogError.value = "";
+  customerDialogStep.value = "";
+  showOpenOrders.value = false;
+  errorMessage.value = "";
+  statusMessage.value = translate("Pesanan baru dimulai. Keranjang dan nama pelanggan sudah dikosongkan.");
+}
+
 async function removeOpenOrder(orderId) {
   const confirmed = await requestConfirmation("Hapus order berjalan ini?", {
     confirmLabel: "Hapus order",
@@ -3419,6 +3432,9 @@ async function printCrewOrder() {
     items: itemsToPrint.map(item => ({
       name: item.name,
       quantity: item.quantity,
+      menuGroup: item.menuGroup || item.menu_group ||
+        products.value.find(product => String(product.id) === String(item.id))?.menu_group ||
+        "Minuman",
       notes: cartItemNotes(item)
     }))
   };
@@ -4067,22 +4083,28 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </button>
         </div>
         <div class="kasir-summary">
-          <div class="kasir-summary-row"><span>Subtotal</span><span>{{ formatRupiah(subtotal) }}</span></div>
-          <div
-            v-if="appliedPromotion && promotionCalculation.valid && promotionDiscountAmount > 0"
-            class="kasir-summary-row kasir-promo-summary"
-          >
-            <span>Diskon/Promo · {{ appliedPromotion.code }}</span>
-            <span>−{{ formatRupiah(promotionDiscountAmount) }}</span>
-          </div>
-          <div v-for="charge in taxCharges" :key="`tax-${charge.id}`" class="kasir-summary-row">
-            <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
-            <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
-          </div>
-          <div v-for="charge in additionalFeeCharges" :key="`fee-${charge.id}`" class="kasir-summary-row">
-            <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
-            <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
-          </div>
+          <Transition name="kasir-summary-breakdown">
+            <div v-show="cartSummaryExpanded" id="kasir-cart-summary-details" class="kasir-summary-breakdown">
+              <div class="kasir-summary-breakdown-inner">
+                <div class="kasir-summary-row"><span>Subtotal</span><span>{{ formatRupiah(subtotal) }}</span></div>
+                <div
+                  v-if="appliedPromotion && promotionCalculation.valid && promotionDiscountAmount > 0"
+                  class="kasir-summary-row kasir-promo-summary"
+                >
+                  <span>Diskon/Promo · {{ appliedPromotion.code }}</span>
+                  <span>−{{ formatRupiah(promotionDiscountAmount) }}</span>
+                </div>
+                <div v-for="charge in taxCharges" :key="`tax-${charge.id}`" class="kasir-summary-row">
+                  <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
+                  <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
+                </div>
+                <div v-for="charge in additionalFeeCharges" :key="`fee-${charge.id}`" class="kasir-summary-row">
+                  <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
+                  <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
+                </div>
+              </div>
+            </div>
+          </Transition>
           <div v-if="chargesError" class="kasir-charge-error">
             <button class="kasir-charge-retry" type="button" :disabled="chargesLoading" @click="loadKasirCharges">
               {{ translate("Coba lagi") }}
@@ -4090,7 +4112,23 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </div>
           <p v-else-if="chargesLoading" class="kasir-charge-loading">{{ translate("Memuat tarif...") }}</p>
           <div class="kasir-summary-row total">
-            <strong>Total</strong>
+            <button
+              class="kasir-summary-toggle"
+              type="button"
+              :aria-expanded="cartSummaryExpanded"
+              aria-controls="kasir-cart-summary-details"
+              @click="cartSummaryExpanded = !cartSummaryExpanded"
+            >
+              <span>{{ translate("Total") }}</span>
+              <svg
+                class="kasir-summary-toggle-caret"
+                :class="{ expanded: cartSummaryExpanded }"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+              >
+                <path d="M3 10 8 5l5 5" />
+              </svg>
+            </button>
             <strong>{{ formatRupiah(grandTotal) }}</strong>
           </div>
           <button
@@ -4655,7 +4693,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                             <span>{{ item.name }} × {{ item.quantity }}</span>
                             <strong>{{ formatRupiah(item.subtotal) }}</strong>
                           </div>
-                          <small>{{ formatRupiah(item.price) }} / item</small>
+                          <small>@{{ formatRupiah(item.price) }}</small>
                           <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
                         </template>
                         <template v-else>
@@ -4921,9 +4959,24 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </div>
               <button type="button" :aria-label="translate('Tutup daftar order')" @click="showOpenOrders = false">×</button>
             </header>
-            <button type="button" class="kasir-checkout" :disabled="!cart.length" @click="parkCurrentOrder">
-              {{ translate("Simpan keranjang sebagai order berjalan") }}
-            </button>
+            <div class="kasir-open-orders-primary-actions">
+              <button
+                type="button"
+                class="kasir-checkout"
+                :disabled="!cart.length || checkingOut"
+                @click="parkCurrentOrder"
+              >
+                {{ translate("Simpan keranjang sebagai order berjalan") }}
+              </button>
+              <button
+                type="button"
+                class="kasir-new-order"
+                :disabled="checkingOut"
+                @click="startNewOrder"
+              >
+                {{ translate("Pesanan Baru") }}
+              </button>
+            </div>
             <p v-if="!openOrders.length" class="kasir-empty">{{ translate("Belum ada order berjalan di perangkat ini.") }}</p>
             <article v-for="order in openOrders" :key="order.id" class="kasir-open-order">
               <div>
@@ -4954,12 +5007,19 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewOrderForPrint.orderType || translate("Jenis belum dipilih") }}</dd></div>
         </dl>
         <hr />
-        <div v-for="(item, index) in crewOrderForPrint.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
-          <div class="kasir-crew-print-item-line">
-            <strong>{{ item.name }}</strong>
-            <strong>x {{ item.quantity }}</strong>
+        <div
+          v-for="group in getCrewTicketItemGroups(crewOrderForPrint.items)"
+          :key="group.title"
+          class="kasir-crew-print-group"
+        >
+          <h2>{{ group.title }}:</h2>
+          <div v-for="(item, index) in group.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
+            <div class="kasir-crew-print-item-line">
+              <strong>{{ item.name }}</strong>
+              <strong>x {{ item.quantity }}</strong>
+            </div>
+            <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
           </div>
-          <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
         </div>
         <p class="kasir-crew-print-footer">**{{ translate("INI BUKAN STRUK") }}**</p>
       </article>
@@ -5430,6 +5490,14 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-summary-row > span:last-child { flex: 0 0 auto; white-space: nowrap; }
 .kasir-summary-row.kasir-promo-summary { color: #17684f; font-weight: 800; }
 .kasir-summary-row.total { margin: 0 0 15px; padding-top: 13px; border-top: 1px solid var(--kasir-border); color: var(--kasir-ink); font-size: 15px; }
+.kasir-summary-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 800; }
+.kasir-summary-toggle:hover { color: var(--kasir-primary-dark); }
+.kasir-summary-toggle:focus-visible { border-radius: 3px; outline: 2px solid var(--kasir-primary); outline-offset: 3px; }
+.kasir-summary-toggle-caret { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s ease; }
+.kasir-summary-toggle-caret.expanded { transform: rotate(180deg); }
+.kasir-summary-breakdown { display: grid; grid-template-rows: 1fr; opacity: 1; transform: translateY(0); transition: grid-template-rows .24s ease, opacity .2s ease, transform .24s ease; }
+.kasir-summary-breakdown-enter-from, .kasir-summary-breakdown-leave-to { grid-template-rows: 0fr; opacity: 0; transform: translateY(8px); }
+.kasir-summary-breakdown-inner { min-height: 0; overflow: hidden; }
 .kasir-summary .kasir-checkout { width: 100%; }
 .kasir-charge-error, .kasir-charge-loading { margin: 0 0 10px; font-size: 11px; }
 .kasir-charge-error { color: #9f3430; }
@@ -5607,6 +5675,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; }
 .kasir-open-orders-heading p { margin-top: 5px; }
 .kasir-open-orders-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; }
+.kasir-open-orders-primary-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.kasir-new-order { min-height: 40px; padding: 9px 13px; border: 1px solid var(--kasir-border); border-radius: 22px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font-weight: 700; }
+.kasir-new-order:hover:not(:disabled) { background: var(--kasir-soft); }
+.kasir-new-order:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-open-order { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; }
 .kasir-open-order > div:first-child { display: grid; gap: 4px; }
 .kasir-open-order small { color: var(--kasir-muted); }
@@ -5615,6 +5687,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-crew-print { display: none; }
 .kasir-crew-print-copy { width: 72mm; padding: 3mm; color: #111; background: #fff; font: 10pt/1.35 Arial, sans-serif; }
 .kasir-crew-print-copy h1 { margin: 0 0 6px; font-size: 14pt; text-align: center; }
+.kasir-crew-print-group h2 { margin: 8px 0 4px; font-size: 10pt; }
 .kasir-crew-print-meta { display: grid; gap: 3px; margin: 3px 0; font-size: 9pt; }
 .kasir-crew-print-meta > div { display: flex; justify-content: space-between; gap: 10px; }
 .kasir-crew-print-meta dd { margin: 0; text-align: right; }
@@ -5806,6 +5879,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-page.kasir-menu-view .kasir-product-info strong {
     font-size: 11px;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kasir-summary-toggle-caret, .kasir-summary-breakdown { transition: none; }
 }
 
 @media (min-width: 761px) and (max-width: 900px) {

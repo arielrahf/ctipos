@@ -58,7 +58,7 @@ const props = defineProps({
         class="kasir-shift-receipt-item"
       >
         <strong>{{ item.name }} x {{ item.quantity }}</strong>
-        <small>{{ item.unitPrice === null || item.unitPrice === undefined ? "—" : props.formatRupiah(item.unitPrice) }} / item</small>
+        <small>{{ item.unitPrice === null || item.unitPrice === undefined ? "—" : `@${props.formatRupiah(item.unitPrice)}` }}</small>
         <small v-if="item.quantity > 1 && item.amount !== undefined">Total {{ props.formatRupiah(item.amount) }}</small>
         <template v-if="item.refundedQuantity || item.refundedAmount">
           <small>{{ translate("refund") }} {{ Number(item.refundedQuantity) || 0 }} {{ Number(item.refundedQuantity) === 1 ? "item" : translate("item") }}</small>

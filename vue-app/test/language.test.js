@@ -30,6 +30,11 @@ test("language selection supports Indonesian and English with Indonesian fallbac
   assert.equal(translate("Selesai"), "Completed");
   assert.equal(translate("Selesai (kolom)"), "Ended");
   assert.equal(translate("Kembali ke menu Kasir"), "Back to Cashier Menu");
+  assert.equal(translate("Pesanan Baru"), "New Order");
+  assert.equal(
+    translate("Pesanan baru dimulai. Keranjang dan nama pelanggan sudah dikosongkan."),
+    "New order started. The cart and customer name have been cleared."
+  );
   assert.equal(translate("Nama Barang"), "Item Name");
   assert.equal(translate("Nama kustom"), "Nama kustom");
   assert.equal(translate("Kopi Arabika"), "Kopi Arabika");

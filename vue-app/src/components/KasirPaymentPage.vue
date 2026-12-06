@@ -81,7 +81,7 @@ const cashShortfall = computed(() =>
               <span>{{ item.name }} × {{ item.quantity }}</span>
               <strong>{{ formatRupiah(item.subtotal) }}</strong>
             </div>
-            <small>{{ formatRupiah(item.price) }} / item</small>
+            <small>@{{ formatRupiah(item.price) }}</small>
             <small v-if="item.promoFreeQuantity" class="kasir-payment-item-promo">
               {{ item.promoFreeQuantity }} {{ translate("item gratis") }}
             </small>

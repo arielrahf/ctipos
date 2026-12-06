@@ -70,6 +70,7 @@ const refundDate = computed(() => items.value
           <strong>{{ item.productName }} × {{ item.quantity }}</strong>
           <strong>{{ props.formatRupiah(item.baseAmount) }}</strong>
         </div>
+        <small v-if="item.unitPrice !== null">@{{ props.formatRupiah(item.unitPrice) }}</small>
         <div v-if="props.showItemCharges && item.refundCharges.length" class="kasir-refund-receipt-item-charges">
           <small v-for="charge in item.refundCharges" :key="`${charge.title}-${charge.percentage}`">
             {{ charge.title }}<template v-if="formatReceiptChargePercentage(charge.percentage)"> ({{ formatReceiptChargePercentage(charge.percentage) }})</template>:

@@ -449,15 +449,15 @@ async function loadCashierShifts() {
     const buildQuery = () => {
       let query = supabase
         .from("kasir_shifts")
-        .select("id, cashier_id, employee_name, opening_cash, closing_cash, started_at, ended_at")
-        .not("ended_at", "is", null);
+        .select("id, cashier_id, employee_name, opening_cash, closing_cash, started_at, ended_at");
       if (dateRange) {
-        query = query
-          .gte("ended_at", dateRange.start)
-          .lt("ended_at", dateRange.end);
+        query = query.or(
+          `and(ended_at.gte.${dateRange.start},ended_at.lt.${dateRange.end}),and(ended_at.is.null,started_at.gte.${dateRange.start},started_at.lt.${dateRange.end})`
+        );
       }
       return query
-        .order("ended_at", { ascending: false })
+        .order("ended_at", { ascending: false, nullsFirst: true })
+        .order("started_at", { ascending: false })
         .order("id", { ascending: false });
     };
     const shifts = await fetchCashierHistoryRows(buildQuery, dateRange);
@@ -1642,6 +1642,7 @@ onUnmounted(() => {
             <thead>
               <tr>
                 <th>{{ translate("Kasir") }}</th>
+                <th>{{ translate("Status") }}</th>
                 <th>{{ translate("Mulai") }}</th>
                 <th>{{ translate("Selesai (kolom)") }}</th>
                 <th>{{ translate("Kas awal") }}</th>
@@ -1652,12 +1653,21 @@ onUnmounted(() => {
             <tbody>
               <tr v-for="shift in cashierHistoryPageRows" :key="shift.id">
                 <td>{{ shift.employee_name || translate("Kasir") }}</td>
+                <td>
+                  <span
+                    class="cashier-shift-status"
+                    :class="shift.ended_at ? 'completed' : 'active'"
+                  >
+                    {{ translate(shift.ended_at ? "Selesai" : "Aktif") }}
+                  </span>
+                </td>
                 <td>{{ formatTimestamp(shift.started_at) }}</td>
-                <td>{{ formatTimestamp(shift.ended_at) }}</td>
+                <td>{{ shift.ended_at ? formatTimestamp(shift.ended_at) : "—" }}</td>
                 <td>{{ formatRupiah(shift.opening_cash) }}</td>
                 <td>{{ shift.closing_cash === null ? "—" : formatRupiah(shift.closing_cash) }}</td>
                 <td>
                   <button
+                    v-if="shift.ended_at"
                     type="button"
                     class="delete-button"
                     :disabled="cashierShiftDeletePending"
@@ -1666,6 +1676,7 @@ onUnmounted(() => {
                   >
                     {{ translate("Hapus") }}
                   </button>
+                  <span v-else>—</span>
                 </td>
               </tr>
             </tbody>
@@ -2219,7 +2230,29 @@ onUnmounted(() => {
 }
 
 .cashier-shifts-table {
-  min-width: 720px;
+  min-width: 800px;
+}
+
+.cashier-shift-status {
+  display: inline-flex;
+  min-width: 4.5rem;
+  justify-content: center;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 750;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.cashier-shift-status.active {
+  background: #fff1bd;
+  color: #775600;
+}
+
+.cashier-shift-status.completed {
+  background: #dff3e5;
+  color: #17613a;
 }
 
 .cashier-refunds-table {

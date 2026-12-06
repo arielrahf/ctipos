@@ -293,7 +293,7 @@ test("customer ESC/POS receipt includes a raster logo, feedback QR, and styled p
   assert.match(text, /NOTA PEMBAYARAN/);
   assert.match(text, /Nomor Pesanan: #7/);
   assert.match(text, /Kopi Susu Gula Aren x 2/);
-  assert.match(text, /Rp 12\.000 \/ item/);
+  assert.match(text, /@Rp 12\.000/);
   assert.match(text, /Subtotal\s+Rp 24\.000/);
   assert.ok(text.indexOf("Metode") > text.indexOf("Total"));
   assert.match(text, /Uang diterima\s+Rp 30\.000/);
@@ -343,6 +343,7 @@ test("refund receipt prints only refunded items and omits customer payment detai
   assert.match(text, /Nomor Pesanan: #14/);
   assert.match(text, /Americano x 1/);
   assert.match(text, /Kopi Susu x 1/);
+  assert.match(text, /@Rp 18\.000/);
   assert.match(text, /Alasan\s+Pesanan salah/);
   assert.equal(text.match(/Pesanan salah/g)?.length, 1);
   assert.match(text, /Total Refund\s+Rp 30\.000/);
@@ -384,6 +385,7 @@ test("refund preview allocates each refunded item's taxes from the order charges
     { title: "Tax Service", percentage: 5, amount: 900 }
   ]);
   assert.equal(items[0].baseAmount, 18000);
+  assert.equal(items[0].unitPrice, 18000);
   assert.deepEqual(items[1].refundCharges, [
     { title: "PPN", percentage: 10, amount: 2000 },
     { title: "Tax Service", percentage: 5, amount: 1000 }
@@ -507,12 +509,38 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   assert.equal(orderNumberLine.length, 32);
   assert.match(orderNumberLine, /^Nomor Pesanan\s+#8$/);
   assert.match(text, /Pelanggan\s+Rina/);
+  assert.match(text, /Minuman:/);
   assert.match(text, /Kopi Susu\s+x 1/);
   assert.match(text, /Catatan: Less ice/);
   assert.match(text, /Catatan: Less ice\n\n\n\n\*\*INI BUKAN STRUK\*\*/);
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
   assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
+});
+
+test("crew tickets group drinks before food regardless of cart order", () => {
+  const order = {
+    items: [
+      { name: "Sop Ubi", quantity: 1, menu_group: "Makanan" },
+      { name: "Ice Chocolate", quantity: 1, menu_group: "Minuman" }
+    ]
+  };
+  const ticketFormats = [
+    formatCrewTicket(order),
+    printableText(formatCrewTicketEscPos(order))
+  ];
+
+  for (const ticket of ticketFormats) {
+    const drinksHeading = ticket.indexOf("Minuman:");
+    const drinkItem = ticket.indexOf("Ice Chocolate");
+    const foodHeading = ticket.indexOf("Makanan:");
+    const foodItem = ticket.indexOf("Sop Ubi");
+
+    assert.ok(drinksHeading >= 0);
+    assert.ok(drinksHeading < drinkItem);
+    assert.ok(drinkItem < foodHeading);
+    assert.ok(foodHeading < foodItem);
+  }
 });
 
 test("shift receipt separates pre-tax sales, tax, payment details, and final total", () => {
@@ -644,13 +672,13 @@ test("shift receipt separates sold items, adds spacing, and omits the total for 
 
   assert.ok(americanoIndex >= 0);
   assert.ok(bananaIndex > americanoIndex);
-  assert.match(text, /Ice Americano x 1\nRp 25\.000 \/ item\nRefund 1 item\nPPN: Rp 2\.625\nTax Service: Rp 1\.250\nTotal Refund: Rp 28\.875\n\nBanana Coffee Frappe x 1\nRp 35\.000 \/ item/);
+  assert.match(text, /Ice Americano x 1\n@Rp 25\.000\nRefund 1 item\nPPN: Rp 2\.625\nTax Service: Rp 1\.250\nTotal Refund: Rp 28\.875\n\nBanana Coffee Frappe x 1\n@Rp 35\.000/);
   const itemSection = text.slice(
     text.indexOf("ITEM TERJUAL PER PRODUK"),
     text.indexOf("RINCIAN PAJAK")
   );
   assert.doesNotMatch(itemSection, /Bersih/);
-  assert.doesNotMatch(text, /Banana Coffee Frappe x 1\nRp 35\.000 \/ item\nTotal/);
+  assert.doesNotMatch(text, /Banana Coffee Frappe x 1\n@Rp 35\.000\nTotal/);
 });
 
 test("receipt layouts adapt to the selected paper width", () => {
