@@ -149,6 +149,7 @@ const translations = {
     "Filter pesanan": "Order filter",
     "Rincian resep": "Recipe details",
     "Takaran sudah disesuaikan dengan jumlah pesanan.": "Amounts are scaled to the order quantity.",
+    "Takaran sesuai resep per menu.": "Amounts follow the recipe per menu item.",
     "Penyesuaian:": "Adjustments:",
     "Rincian resep tidak tersimpan untuk pesanan ini.": "Recipe details were not saved for this order.",
     "Masuk:": "Received:",

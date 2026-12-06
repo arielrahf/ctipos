@@ -5609,11 +5609,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; }
 .kasir-setting-card label { display: grid; width: min(100%, 360px); gap: 6px; font-size: 13px; font-weight: 700; }
 .kasir-setting-card .kasir-preparation-setting { display: flex; width: auto; align-items: center; gap: 9px; color: var(--kasir-ink); cursor: pointer; }
-.kasir-preparation-setting input { position: relative; width: 40px; height: 22px; flex: 0 0 auto; margin: 0; appearance: none; border: 1px solid var(--kasir-border); border-radius: 999px; background: #d7dfdb; cursor: pointer; transition: background .18s ease, border-color .18s ease; }
-.kasir-preparation-setting input::before { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; content: ""; transition: transform .18s ease; }
+.kasir-preparation-setting input { display: block; box-sizing: border-box; position: relative; width: 44px; min-width: 44px; height: 26px; min-height: 26px; flex: 0 0 44px; margin: 0; padding: 0; appearance: none; border: 1px solid var(--kasir-border); border-radius: 999px; background: #d7dfdb; cursor: pointer; transition: background .18s ease, border-color .18s ease; }
+.kasir-preparation-setting input::before { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; content: ""; transition: transform .18s ease; }
 .kasir-preparation-setting input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); }
 .kasir-preparation-setting input:checked::before { transform: translateX(18px); }
 .kasir-preparation-setting input:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 3px; }
+.kasir-preparation-setting input + span { min-width: 24px; color: var(--kasir-muted); font-weight: 700; }
+.kasir-preparation-setting input:checked + span { color: var(--kasir-primary); }
 .kasir-setting-card select { min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
 .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
 .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }

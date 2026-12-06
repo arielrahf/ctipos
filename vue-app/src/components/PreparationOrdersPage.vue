@@ -22,6 +22,16 @@ function recipeIngredients(item) {
   return Array.isArray(item?.recipe?.ingredients) ? item.recipe.ingredients : [];
 }
 
+function selectedRecipeOptions(item, choice) {
+  const selection = (item?.recipe_choices || []).find(entry =>
+    String(entry.choice_id) === String(choice.id)
+  );
+  const selectedOption = choice.options?.find(option =>
+    String(option.id) === String(selection?.option_id)
+  );
+  return selectedOption ? [selectedOption] : (choice.options || []);
+}
+
 function formatRecipeAmount(amount) {
   const numericAmount = Number(amount);
   if (!Number.isFinite(numericAmount)) return String(amount ?? "");
@@ -194,7 +204,7 @@ onUnmounted(() => {
                 {{ translate("Rincian resep") }}
                 <span v-if="item.recipe.name">· {{ item.recipe.name }}</span>
               </strong>
-              <small>{{ translate("Takaran sudah disesuaikan dengan jumlah pesanan.") }}</small>
+              <small>{{ translate("Takaran sesuai resep per menu.") }}</small>
               <small v-if="item.recipe.options?.length">
                 {{ translate("Penyesuaian:") }} {{ item.recipe.options.join(", ") }}
               </small>
@@ -203,8 +213,25 @@ onUnmounted(() => {
                   v-for="(ingredient, ingredientIndex) in recipeIngredients(item)"
                   :key="`${ingredient.name}-${ingredientIndex}`"
                 >
-                  <span>{{ ingredient.name }}</span>
-                  <span>{{ formatRecipeAmount(ingredient.amount) }} {{ ingredient.unit }}</span>
+                  <template v-if="ingredient?.type === 'choice'">
+                    <span>
+                      {{ ingredient.name }}:
+                      <span
+                        v-for="(option, optionIndex) in selectedRecipeOptions(item, ingredient)"
+                        :key="option.id"
+                      >
+                        {{ optionIndex ? " / " : "" }}{{ option.name }}
+                        {{ formatRecipeAmount(option.amount) }} {{ option.unit }}
+                      </span>
+                      <small>· {{ translate("pilihan Kasir") }}</small>
+                    </span>
+                  </template>
+                  <template v-else-if="ingredient?.type === 'component'">
+                    <span>{{ ingredient.name }}: {{ formatRecipeAmount(ingredient.amount) }} {{ ingredient.unit }} · {{ translate("racikan") }}</span>
+                  </template>
+                  <template v-else>
+                    <span>{{ ingredient[0] }}: {{ formatRecipeAmount(ingredient[1]) }} {{ ingredient[2] }}</span>
+                  </template>
                 </li>
               </ul>
             </section>

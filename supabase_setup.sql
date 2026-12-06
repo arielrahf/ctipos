@@ -6849,7 +6849,6 @@ declare
   item_data jsonb;
   recipe_row public.barista_recipes_shared%rowtype;
   recipe_match_count integer;
-  recipe_ingredients jsonb;
   recipe_options jsonb;
   recipe_snapshot jsonb;
   order_label text;
@@ -6909,21 +6908,6 @@ begin
     limit 1;
 
     select coalesce(
-      jsonb_agg(jsonb_build_object(
-        'name', expanded.result_name,
-        'amount', expanded.result_amount,
-        'unit', expanded.result_unit
-      )),
-      '[]'::jsonb
-    )
-    into recipe_ingredients
-    from public.expand_kasir_recipe_ingredients(
-      recipe_row.id,
-      new.quantity,
-      new.recipe_choices
-    ) as expanded;
-
-    select coalesce(
       jsonb_agg(modifier.value ->> 'name'),
       '[]'::jsonb
     )
@@ -6935,7 +6919,7 @@ begin
 
     recipe_snapshot := jsonb_build_object(
       'name', recipe_row.name,
-      'ingredients', recipe_ingredients,
+      'ingredients', recipe_row.ingredients,
       'options', recipe_options
     );
   end if;
