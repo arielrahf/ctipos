@@ -18,6 +18,18 @@ function ticketItems(ticket) {
   return Array.isArray(ticket.items) ? ticket.items : [];
 }
 
+function recipeIngredients(item) {
+  return Array.isArray(item?.recipe?.ingredients) ? item.recipe.ingredients : [];
+}
+
+function formatRecipeAmount(amount) {
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount)) return String(amount ?? "");
+  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
+    maximumFractionDigits: 3
+  }).format(numericAmount);
+}
+
 function ticketNumber(ticket) {
   return ticket.display_order_number || ticket.order_id;
 }
@@ -174,6 +186,31 @@ onUnmounted(() => {
             <span>{{ item.name }}</span>
             <strong>× {{ item.quantity }}</strong>
             <small v-if="item.notes">{{ item.notes }}</small>
+            <section
+              v-if="activeTab === 'active' && recipeIngredients(item).length"
+              class="preparation-order-recipe"
+            >
+              <strong>
+                {{ translate("Rincian resep") }}
+                <span v-if="item.recipe.name">· {{ item.recipe.name }}</span>
+              </strong>
+              <small>{{ translate("Takaran sudah disesuaikan dengan jumlah pesanan.") }}</small>
+              <small v-if="item.recipe.options?.length">
+                {{ translate("Penyesuaian:") }} {{ item.recipe.options.join(", ") }}
+              </small>
+              <ul>
+                <li
+                  v-for="(ingredient, ingredientIndex) in recipeIngredients(item)"
+                  :key="`${ingredient.name}-${ingredientIndex}`"
+                >
+                  <span>{{ ingredient.name }}</span>
+                  <span>{{ formatRecipeAmount(ingredient.amount) }} {{ ingredient.unit }}</span>
+                </li>
+              </ul>
+            </section>
+            <small v-else-if="activeTab === 'active'">
+              {{ translate("Rincian resep tidak tersimpan untuk pesanan ini.") }}
+            </small>
           </li>
         </ul>
 
@@ -321,6 +358,51 @@ onUnmounted(() => {
   grid-column: 1 / -1;
   color: #64736d;
   overflow-wrap: anywhere;
+}
+
+.preparation-order-recipe {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px solid #e1ebe4;
+  border-radius: 8px;
+  background: #f6faf7;
+}
+
+.preparation-order-recipe > strong {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.preparation-order-recipe > small {
+  color: #64736d;
+  font-size: 11px;
+}
+
+.preparation-order-recipe ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  color: #47574f;
+  font-size: 12px;
+  list-style: none;
+}
+
+.preparation-order-recipe li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+}
+
+.preparation-order-recipe li span:last-child {
+  flex: 0 0 auto;
+  text-align: right;
 }
 
 .preparation-order-complete {

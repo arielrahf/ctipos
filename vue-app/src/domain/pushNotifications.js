@@ -68,6 +68,39 @@ export function getWebPushPermission() {
     : "unsupported";
 }
 
+export async function dismissPreparationOrderNotification(ticketId, previousNotificationTag = "") {
+  const normalizedTicketId = String(ticketId || "");
+  const notificationTag = `preparation-order:${normalizedTicketId}`;
+  if (!normalizedTicketId) return;
+
+  if (Capacitor.getPlatform() === "android") {
+    const { notifications } = await PushNotifications.getDeliveredNotifications();
+    const matchingNotifications = notifications.filter(
+      notification =>
+        notification.tag === notificationTag ||
+        notification.tag === previousNotificationTag
+    );
+    if (matchingNotifications.length) {
+      await PushNotifications.removeDeliveredNotifications({
+        notifications: matchingNotifications
+      });
+    }
+    return;
+  }
+
+  if (Capacitor.getPlatform() === "web" && "serviceWorker" in navigator) {
+    const registration = await getWebServiceWorker();
+    const notifications = await registration.getNotifications();
+    notifications
+      .filter(notification =>
+        notification.tag === notificationTag ||
+        notification.tag === previousNotificationTag ||
+        notification.data?.preparation_order_id === normalizedTicketId
+      )
+      .forEach(notification => notification.close());
+  }
+}
+
 function isIosDevice() {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);

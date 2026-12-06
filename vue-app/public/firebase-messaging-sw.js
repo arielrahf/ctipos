@@ -14,13 +14,27 @@ const messaging = firebase.messaging();
 messaging.onBackgroundMessage(payload => {
   const data = payload.data || {};
   const notification = payload.notification || {};
+  if (data.action === "cancel_preparation_order" && data.preparation_order_id) {
+    return self.registration.getNotifications().then(notifications => {
+      notifications
+        .filter(item =>
+          item.tag === `preparation-order:${data.preparation_order_id}` ||
+          item.tag === data.previous_notification_tag ||
+          item.data?.preparation_order_id === data.preparation_order_id
+        )
+        .forEach(item => item.close());
+    });
+  }
+
+  const ticketId = data.page === "orders" ? data.preparation_order_id : "";
   return self.registration.showNotification(
     notification.title || data.title || "KoPinisi Hub",
     {
       body: notification.body || data.body || "",
       icon: "/favicon.webp",
       badge: "/favicon.webp",
-      data
+      data,
+      ...(ticketId ? { tag: `preparation-order:${ticketId}`, renotify: false } : {})
     }
   );
 });

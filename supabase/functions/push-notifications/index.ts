@@ -323,16 +323,29 @@ async function sendFcmMessage(
       ? { ...data, title: String(event.title), body: String(event.body) }
       : data
   };
+  const isPreparationOrderCancellation =
+    data.action === "cancel_preparation_order";
   if (isWeb) {
     message.webpush = {
       headers: { Urgency: "high", TTL: "86400" }
     };
   } else {
-    message.notification = { title: event.title, body: event.body };
     message.android = {
       priority: "HIGH",
-      notification: { channel_id: PUSH_CHANNEL_ID, tag: event.id }
+      ...(isPreparationOrderCancellation
+        ? { ttl: "86400s" }
+        : {
+            notification: {
+              channel_id: PUSH_CHANNEL_ID,
+              tag: data.preparation_order_id
+                ? `preparation-order:${String(data.preparation_order_id)}`
+                : event.id
+            }
+          })
     };
+    if (!isPreparationOrderCancellation) {
+      message.notification = { title: event.title, body: event.body };
+    }
   }
   const response = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,

@@ -6847,6 +6847,11 @@ declare
   ticket_id uuid;
   recipient record;
   item_data jsonb;
+  recipe_row public.barista_recipes_shared%rowtype;
+  recipe_match_count integer;
+  recipe_ingredients jsonb;
+  recipe_options jsonb;
+  recipe_snapshot jsonb;
   order_label text;
 begin
   select * into order_row
@@ -6864,11 +6869,83 @@ begin
     return new;
   end if;
 
+  select count(*) into recipe_match_count
+  from public.barista_recipes_shared as recipe
+  join public.products as product on product.id = new.product_id
+  where recipe.is_active
+    and not recipe.is_prep_recipe
+    and recipe.recipe_area = station_name
+    and (
+      (
+        product.shared_recipe_id is not null
+        and recipe.id = product.shared_recipe_id
+      )
+      or (
+        product.shared_recipe_id is null
+        and public.normalize_kasir_recipe_name(recipe.name)
+          = public.normalize_kasir_recipe_name(product.name)
+      )
+    );
+
+  recipe_snapshot := null;
+  if recipe_match_count = 1 then
+    select recipe.* into recipe_row
+    from public.barista_recipes_shared as recipe
+    join public.products as product on product.id = new.product_id
+    where recipe.is_active
+      and not recipe.is_prep_recipe
+      and recipe.recipe_area = station_name
+      and (
+        (
+          product.shared_recipe_id is not null
+          and recipe.id = product.shared_recipe_id
+        )
+        or (
+          product.shared_recipe_id is null
+          and public.normalize_kasir_recipe_name(recipe.name)
+            = public.normalize_kasir_recipe_name(product.name)
+        )
+      )
+    limit 1;
+
+    select coalesce(
+      jsonb_agg(jsonb_build_object(
+        'name', expanded.result_name,
+        'amount', expanded.result_amount,
+        'unit', expanded.result_unit
+      )),
+      '[]'::jsonb
+    )
+    into recipe_ingredients
+    from public.expand_kasir_recipe_ingredients(
+      recipe_row.id,
+      new.quantity,
+      new.recipe_choices
+    ) as expanded;
+
+    select coalesce(
+      jsonb_agg(modifier.value ->> 'name'),
+      '[]'::jsonb
+    )
+    into recipe_options
+    from jsonb_array_elements(new.recipe_choices) as selection(value)
+    join jsonb_array_elements(recipe_row.kasir_modifiers) as modifier(value)
+      on modifier.value ->> 'id' = selection.value ->> 'modifier_id'
+    where modifier.value ->> 'area' in ('text', 'choice');
+
+    recipe_snapshot := jsonb_build_object(
+      'name', recipe_row.name,
+      'ingredients', recipe_ingredients,
+      'options', recipe_options
+    );
+  end if;
+
   item_data := jsonb_build_object(
     'name', new.product_name,
     'quantity', new.quantity,
     'notes', new.notes,
-    'recipe_choices', new.recipe_choices
+    'recipe_choices', new.recipe_choices,
+    'recipe', recipe_snapshot
   );
   insert into public.kasir_preparation_orders (
     order_id, station, display_order_number, customer_name, order_type, items
@@ -6938,6 +7015,7 @@ declare
   actor_id uuid := auth.uid();
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
   ticket_row public.kasir_preparation_orders%rowtype;
+  recipient record;
 begin
   if actor_id is null or actor_role not in ('barista', 'kitchen') then
     raise exception 'Hanya role Barista atau Kitchen yang dapat menyelesaikan pesanan.';
@@ -6961,6 +7039,26 @@ begin
         completed_by = actor_id
     where id = ticket_row.id
     returning * into ticket_row;
+
+    for recipient in
+      select distinct recipient_user_id, id as previous_notification_tag
+      from public.push_notification_outbox
+      where data ->> 'page' = 'orders'
+        and data ->> 'preparation_order_id' = ticket_row.id::text
+    loop
+      perform public.enqueue_push_notification(
+        'kasir-preparation-cancel:' || ticket_row.id::text || ':' || recipient.recipient_user_id::text,
+        recipient.recipient_user_id,
+        'Pesanan selesai',
+        'Pesanan #' || coalesce(ticket_row.display_order_number::text, ticket_row.order_id::text) || ' sudah selesai dibuat.',
+        jsonb_build_object(
+          'page', 'orders',
+          'action', 'cancel_preparation_order',
+          'preparation_order_id', ticket_row.id::text,
+          'previous_notification_tag', recipient.previous_notification_tag::text
+        )
+      );
+    end loop;
   end if;
 
   return to_jsonb(ticket_row);

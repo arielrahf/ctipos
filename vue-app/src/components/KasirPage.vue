@@ -4586,10 +4586,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <label class="kasir-preparation-setting">
           <input
             type="checkbox"
+            role="switch"
             :checked="deviceSettings.preparationQueueEnabled"
+            :aria-checked="deviceSettings.preparationQueueEnabled"
+            :aria-label="translate('Antrean pesanan digital')"
             @change="updatePreparationQueueSetting"
           />
-          <span>{{ translate("Aktifkan antrean pesanan digital") }}</span>
+          <span>{{ deviceSettings.preparationQueueEnabled ? "On" : "Off" }}</span>
         </label>
       </section>
       <section class="kasir-setting-card">
@@ -5606,7 +5609,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; }
 .kasir-setting-card label { display: grid; width: min(100%, 360px); gap: 6px; font-size: 13px; font-weight: 700; }
 .kasir-setting-card .kasir-preparation-setting { display: flex; width: auto; align-items: center; gap: 9px; color: var(--kasir-ink); cursor: pointer; }
-.kasir-preparation-setting input { width: 18px; height: 18px; margin: 0; accent-color: var(--kasir-primary); }
+.kasir-preparation-setting input { position: relative; width: 40px; height: 22px; flex: 0 0 auto; margin: 0; appearance: none; border: 1px solid var(--kasir-border); border-radius: 999px; background: #d7dfdb; cursor: pointer; transition: background .18s ease, border-color .18s ease; }
+.kasir-preparation-setting input::before { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; content: ""; transition: transform .18s ease; }
+.kasir-preparation-setting input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); }
+.kasir-preparation-setting input:checked::before { transform: translateX(18px); }
+.kasir-preparation-setting input:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 3px; }
 .kasir-setting-card select { min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
 .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
 .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }

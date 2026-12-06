@@ -29,6 +29,7 @@ import {
   canOfferWebPush,
   connectPushNotifications,
   disableWebPushNotifications,
+  dismissPreparationOrderNotification,
   disconnectPushNotifications,
   enableWebPushNotifications,
   getWebPushPermission,
@@ -1208,11 +1209,34 @@ async function showPreparationOrderNoticeIfClockedIn(data) {
 function onPushNotificationReceived(event) {
   const notification = event.detail || {};
   const data = notification.data || notification;
+  if (
+    data.action === "cancel_preparation_order" &&
+    data.preparation_order_id
+  ) {
+    dismissCompletedPreparationOrder(
+      data.preparation_order_id,
+      data.previous_notification_tag
+    );
+    return;
+  }
   if (data.page === "orders") {
     showPreparationOrderNotice(data);
     return;
   }
   if (notification.body) showToast(notification.body);
+}
+
+function dismissCompletedPreparationOrder(ticketId, previousNotificationTag = "") {
+  const normalizedTicketId = String(ticketId);
+  if (activePreparationNotice.value?.ticketId === normalizedTicketId) {
+    activePreparationNotice.value = null;
+  }
+  void dismissPreparationOrderNotification(
+    normalizedTicketId,
+    String(previousNotificationTag || "")
+  ).catch(error => {
+    console.error("Gagal menghapus notifikasi pesanan yang selesai:", error);
+  });
 }
 
 function openPreparationOrders() {
@@ -1708,6 +1732,9 @@ function startRealtime() {
           page: "orders",
           preparation_order_id: payload.new.id
         });
+      }
+      if (payload.eventType === "UPDATE" && payload.new?.status === "completed") {
+        dismissCompletedPreparationOrder(payload.new.id);
       }
       dispatchRealtimeDataUpdated("kasir_preparation_orders");
     });
