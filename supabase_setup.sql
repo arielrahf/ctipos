@@ -6850,6 +6850,7 @@ declare
   recipe_row public.barista_recipes_shared%rowtype;
   recipe_match_count integer;
   recipe_options jsonb;
+  recipe_modifiers jsonb;
   recipe_snapshot jsonb;
   order_label text;
 begin
@@ -6907,20 +6908,20 @@ begin
       )
     limit 1;
 
-    select coalesce(
-      jsonb_agg(modifier.value ->> 'name'),
-      '[]'::jsonb
-    )
-    into recipe_options
+    select
+      coalesce(jsonb_agg(modifier.value ->> 'name'), '[]'::jsonb),
+      coalesce(jsonb_agg(modifier.value), '[]'::jsonb)
+    into recipe_options, recipe_modifiers
     from jsonb_array_elements(new.recipe_choices) as selection(value)
     join jsonb_array_elements(recipe_row.kasir_modifiers) as modifier(value)
-      on modifier.value ->> 'id' = selection.value ->> 'modifier_id'
-    where modifier.value ->> 'area' in ('text', 'choice');
+      on modifier.value ->> 'id' = selection.value ->> 'modifier_id';
 
     recipe_snapshot := jsonb_build_object(
       'name', recipe_row.name,
+      'area', station_name,
       'ingredients', recipe_row.ingredients,
-      'options', recipe_options
+      'options', recipe_options,
+      'modifiers', recipe_modifiers
     );
   end if;
 
