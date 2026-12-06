@@ -41,7 +41,14 @@ self.addEventListener("notificationclick", event => {
     }
 
     const target = new URL("/", self.location.origin);
-    for (const key of ["page", "request_type", "request_id", "operational_date", "reminder_type"]) {
+    for (const key of [
+      "page",
+      "request_type",
+      "request_id",
+      "operational_date",
+      "reminder_type",
+      "preparation_order_id"
+    ]) {
       const value = data[key];
       if (typeof value === "string" && value) target.searchParams.set(`push_${key}`, value);
     }

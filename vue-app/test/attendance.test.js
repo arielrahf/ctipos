@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getAttendanceCompletion, getJakartaDate } from "../src/domain/attendance.js";
+import {
+  getAttendanceCompletion,
+  getJakartaDate,
+  isAttendanceActive
+} from "../src/domain/attendance.js";
 import {
   getDistanceBetweenCoordinatesMeters,
   isWithinAttendanceGeofence
@@ -20,6 +24,19 @@ test("attendance completion tracks clock-in and clock-out independently", () => 
     { clockIn: true, clockOut: true }
   );
   assert.deepEqual(getAttendanceCompletion(null), { clockIn: false, clockOut: false });
+});
+
+test("attendance is active only after Clock In and before Clock Out", () => {
+  assert.equal(isAttendanceActive(null), false);
+  assert.equal(isAttendanceActive({ clock_in_at: null, clock_out_at: null }), false);
+  assert.equal(isAttendanceActive({
+    clock_in_at: "2026-11-22T01:00:00.000Z",
+    clock_out_at: null
+  }), true);
+  assert.equal(isAttendanceActive({
+    clock_in_at: "2026-11-22T01:00:00.000Z",
+    clock_out_at: "2026-11-22T09:00:00.000Z"
+  }), false);
 });
 
 test("attendance geofence accepts coordinates inside 100 meters and rejects those outside", () => {

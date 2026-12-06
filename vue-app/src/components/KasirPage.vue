@@ -185,6 +185,7 @@ const deviceSettings = ref({
   customerPrinterName: "",
   crewPrinterAddress: "",
   crewPrinterName: "",
+  preparationQueueEnabled: false,
   printerAliases: {},
   printerConfigs: {}
 });
@@ -1124,6 +1125,7 @@ async function loadDeviceData() {
       crewPrinterName: typeof savedSettings.crewPrinterName === "string"
         ? savedSettings.crewPrinterName
         : "",
+      preparationQueueEnabled: savedSettings.preparationQueueEnabled === true,
       printerAliases: normalizePrinterAliases(savedSettings.printerAliases),
       printerConfigs: normalizePrinterConfigurations(savedSettings)
     };
@@ -1239,6 +1241,20 @@ function saveDeviceData(key, value, label) {
     console.error(`Gagal menyimpan ${label}:`, error);
     errorMessage.value = `${label} gagal disimpan di perangkat: ${error.message}`;
     return false;
+  }
+}
+
+function updatePreparationQueueSetting(event) {
+  const nextSettings = {
+    ...deviceSettings.value,
+    preparationQueueEnabled: event.target.checked
+  };
+  if (saveDeviceData(
+    KASIR_DEVICE_SETTINGS_KEY,
+    nextSettings,
+    "Pengaturan antrean pesanan digital"
+  )) {
+    deviceSettings.value = nextSettings;
   }
 }
 
@@ -3050,7 +3066,8 @@ async function confirmPayment() {
       p_cash_received: reservationPayment.value.amountDue > 0 && isCashSelected.value
         ? cashReceivedAmount.value
         : null,
-      p_promo_code: appliedPromotion.value?.code || null
+      p_promo_code: appliedPromotion.value?.code || null,
+      p_preparation_queue_enabled: deviceSettings.value.preparationQueueEnabled === true
     };
     const { data: result, error } = activeReservation.value
       ? await supabase.rpc("checkout_kasir_reservation_order", {
@@ -4564,6 +4581,18 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         </template>
       </section>
       <section class="kasir-setting-card">
+        <h3>{{ translate("Antrean pesanan digital") }}</h3>
+        <p>{{ translate("Kirim pesanan ke Barista dan Kitchen saat checkout. Cetak struk karyawan tetap tersedia.") }}</p>
+        <label class="kasir-preparation-setting">
+          <input
+            type="checkbox"
+            :checked="deviceSettings.preparationQueueEnabled"
+            @change="updatePreparationQueueSetting"
+          />
+          <span>{{ translate("Aktifkan antrean pesanan digital") }}</span>
+        </label>
+      </section>
+      <section class="kasir-setting-card">
         <h3>{{ translate("Sinkronisasi") }}</h3>
         <p>{{ translate("Status jaringan:") }} <strong>{{ isOnline ? "Online" : "Offline" }}</strong></p>
         <p v-if="lastSyncAt">{{ translate("Sinkron terakhir:") }} {{ formatTimestamp(lastSyncAt) }}</p>
@@ -5576,6 +5605,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-setting-card h3, .kasir-setting-card p { margin: 0; }
 .kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; }
 .kasir-setting-card label { display: grid; width: min(100%, 360px); gap: 6px; font-size: 13px; font-weight: 700; }
+.kasir-setting-card .kasir-preparation-setting { display: flex; width: auto; align-items: center; gap: 9px; color: var(--kasir-ink); cursor: pointer; }
+.kasir-preparation-setting input { width: 18px; height: 18px; margin: 0; accent-color: var(--kasir-primary); }
 .kasir-setting-card select { min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; }
 .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
 .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; }

@@ -3,7 +3,10 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import packageMetadata from "../package.json";
 import logoUrl from "../../Kopinis Hub trans.webp";
 import { supabase, supabaseConfigMissing } from "./supabase";
-import { getAttendanceCompletion } from "./domain/attendance.js";
+import {
+  getAttendanceCompletion,
+  isAttendanceActive
+} from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
 import { formatRupiah } from "./domain/currency.js";
 import {
@@ -17,6 +20,7 @@ import {
   translate
 } from "./domain/language.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
+import { claimPreparationOrderNotice } from "./domain/preparationOrders.js";
 import {
   createInventoryRecipeUsageSet,
   isInventoryRecipeUsed
@@ -49,6 +53,9 @@ const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"
 const AttendancePage = defineAsyncComponent(() => import("./components/AttendancePage.vue"));
 const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"));
 const BookkeepingPage = defineAsyncComponent(() => import("./components/BookkeepingPage.vue"));
+const PreparationOrdersPage = defineAsyncComponent(() =>
+  import("./components/PreparationOrdersPage.vue")
+);
 
 const managementPageIds = new Set(["categories", "catalog", "users"]);
 const appVersion = packageMetadata.version;
@@ -83,6 +90,7 @@ const pages = [
   { id: "inventory", label: "Daily Inventory" },
   { id: "requestOrder", label: "Request Order" },
   { id: "recipes", label: "Resep", roles: ["admin", "tester", "barista", "kitchen"] },
+  { id: "orders", label: "Pesanan", roles: ["barista", "kitchen"] },
   { id: "categories", label: "Kelola Kategori", roles: ["admin"] },
   { id: "tax", label: "Tax", roles: ["admin"] },
   { id: "additionalFee", label: "Additional Fee", roles: ["admin"] },
@@ -106,6 +114,8 @@ const languageSaving = ref(false);
 const webPushActive = ref(false);
 const webPushPending = ref(false);
 const activePage = ref("dashboard");
+const activePreparationNotice = ref(null);
+const seenPreparationNotificationIds = new Set();
 const loginPending = ref(false);
 const sessionPending = ref(true);
 const pagePending = ref(false);
@@ -277,6 +287,11 @@ watch(role, (nextRole, previousRole) => {
     console.error("Gagal mengatur orientasi Kasir:", error);
     showToast(`Orientasi landscape gagal diterapkan: ${error.message}`);
   });
+});
+watch(user, nextUser => {
+  if (nextUser) return;
+  activePreparationNotice.value = null;
+  seenPreparationNotificationIds.clear();
 });
 const displayName = computed(() =>
   user.value?.user_metadata?.full_name ||
@@ -1071,6 +1086,8 @@ async function logout() {
   resetLoginForm();
   user.value = null;
   webPushActive.value = false;
+  activePreparationNotice.value = null;
+  seenPreparationNotificationIds.clear();
 }
 
 async function toggleWebPushNotifications() {
@@ -1143,12 +1160,64 @@ function onPushNotificationOpen(event) {
     navigateTo("schedule");
   } else if (data.page === "attendance" || data.page === "inventory") {
     navigateTo(data.page);
+  } else if (data.page === "orders") {
+    if (
+      data.preparation_order_id &&
+      ["barista", "kitchen"].includes(role.value)
+    ) {
+      activePreparationNotice.value = {
+        ticketId: String(data.preparation_order_id)
+      };
+    } else {
+      navigateTo("orders");
+    }
+  }
+}
+
+function showPreparationOrderNotice(data) {
+  const ticketId = claimPreparationOrderNotice(
+    seenPreparationNotificationIds,
+    role.value,
+    data
+  );
+  if (!ticketId) return false;
+  activePreparationNotice.value = { ticketId };
+  return true;
+}
+
+async function showPreparationOrderNoticeIfClockedIn(data) {
+  if (!supabase || !user.value?.id) return false;
+  try {
+    const { data: attendance, error } = await supabase
+      .from("attendance_records")
+      .select("clock_in_at, clock_out_at")
+      .eq("user_id", user.value.id)
+      .is("clock_out_at", null)
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    if (!isAttendanceActive(attendance)) return false;
+    return showPreparationOrderNotice(data);
+  } catch (error) {
+    console.error("Gagal memeriksa Clock In untuk notifikasi pesanan:", error);
+    pageError.value = `${translate("Status Clock In gagal diverifikasi:")} ${error.message}`;
+    return false;
   }
 }
 
 function onPushNotificationReceived(event) {
   const notification = event.detail || {};
+  const data = notification.data || notification;
+  if (data.page === "orders") {
+    showPreparationOrderNotice(data);
+    return;
+  }
   if (notification.body) showToast(notification.body);
+}
+
+function openPreparationOrders() {
+  activePreparationNotice.value = null;
+  navigateTo("orders");
 }
 
 function onPushNotificationError(event) {
@@ -1239,6 +1308,8 @@ function handleLoggedOut() {
   user.value = null;
   setLanguage("id");
   activePage.value = "dashboard";
+  activePreparationNotice.value = null;
+  seenPreparationNotificationIds.clear();
   pendingShiftSwapNotices.value = [];
   shiftSwapFocusRequestId.value = "";
   shiftSwapNotificationSuppressed.value = false;
@@ -1435,6 +1506,9 @@ function refreshAfterRealtimeReconnect() {
   if (role.value === "Kasir") {
     tables.push("kasir_shifts");
   }
+  if (role.value === "barista" || role.value === "kitchen") {
+    tables.push("kasir_preparation_orders");
+  }
   if (isAdmin.value) {
     tables.push("orders");
     tables.push("kasir_shifts");
@@ -1512,6 +1586,13 @@ function startRealtime() {
 
   if (role.value !== "Kasir") {
     channel = channel
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "attendance_location_settings"
+      }, () => {
+        dispatchRealtimeDataUpdated("attendance_location_settings");
+      })
       .on("postgres_changes", {
         event: "*",
         schema: "public",
@@ -1613,6 +1694,22 @@ function startRealtime() {
       table: "kasir_reservation_pending_orders"
     }, () => {
       dispatchRealtimeDataUpdated("kasir_reservation_pending_orders");
+    });
+  }
+
+  if (role.value === "barista" || role.value === "kitchen") {
+    channel = channel.on("postgres_changes", {
+      event: "*",
+      schema: "public",
+      table: "kasir_preparation_orders"
+    }, payload => {
+      if (payload.eventType === "INSERT" && payload.new?.station === role.value) {
+        void showPreparationOrderNoticeIfClockedIn({
+          page: "orders",
+          preparation_order_id: payload.new.id
+        });
+      }
+      dispatchRealtimeDataUpdated("kasir_preparation_orders");
     });
   }
 
@@ -1857,7 +1954,14 @@ onMounted(async () => {
   document.addEventListener("visibilitychange", onLoginVisibilityChange);
   const pushParams = new URLSearchParams(window.location.search);
   const pushData = {};
-  for (const key of ["page", "request_type", "request_id", "operational_date", "reminder_type"]) {
+  for (const key of [
+    "page",
+    "request_type",
+    "request_id",
+    "operational_date",
+    "reminder_type",
+    "preparation_order_id"
+  ]) {
     const value = pushParams.get(`push_${key}`);
     if (value) {
       pushData[key] = value;
@@ -1969,6 +2073,36 @@ onUnmounted(() => {
           </button>
           <button class="primary-button" type="button" @click="openScheduleNotice">
             {{ activeScheduleNotice.type === "swap" ? "Cek Jadwal Shift" : "Review Pengajuan Izin" }}
+          </button>
+        </div>
+      </section>
+    </div>
+  </Transition>
+  <Transition name="swap-notice">
+    <div
+      v-if="user && activePreparationNotice && !activeScheduleNotice"
+      class="shift-swap-notification-overlay"
+      role="presentation"
+    >
+      <section
+        class="shift-swap-notification"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="preparation-notification-title"
+      >
+        <p class="eyebrow">{{ translate(role === "barista" ? "BARISTA" : "KITCHEN") }}</p>
+        <h2 id="preparation-notification-title">{{ translate("Ada pesanan baru!") }}</h2>
+        <p>{{ translate("Pesanan baru sudah masuk. Buka halaman Pesanan untuk melihat detailnya.") }}</p>
+        <div class="shift-swap-notification-actions">
+          <button
+            class="secondary-button"
+            type="button"
+            @click="activePreparationNotice = null"
+          >
+            {{ translate("Nanti") }}
+          </button>
+          <button class="primary-button" type="button" @click="openPreparationOrders">
+            {{ translate("Ke halaman Pesanan") }}
           </button>
         </div>
       </section>
@@ -2478,6 +2612,11 @@ onUnmounted(() => {
           :user="user"
           :role="role"
           mode="recipes"
+        />
+
+        <PreparationOrdersPage
+          v-else-if="activePage === 'orders'"
+          :role="role"
         />
 
         <CategoriesPage

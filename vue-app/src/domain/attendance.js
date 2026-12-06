@@ -28,3 +28,8 @@ export function getAttendanceCompletion(record) {
     clockOut: Boolean(record?.clock_out_at)
   };
 }
+
+export function isAttendanceActive(record) {
+  const completion = getAttendanceCompletion(record);
+  return completion.clockIn && !completion.clockOut;
+}

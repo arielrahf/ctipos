@@ -8,6 +8,7 @@ import markerShadowUrl from "leaflet/dist/images/marker-shadow.png";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { formatAttendanceTime, getJakartaDate } from "../domain/attendance.js";
+import { requestConfirmation } from "../domain/confirmation.js";
 import {
   getDistanceBetweenCoordinatesMeters,
   isWithinAttendanceGeofence
@@ -93,8 +94,8 @@ const attendanceMapMarkerIcon = L.icon({
 });
 
 const canClockIn = computed(() =>
-  Boolean(attendanceLocation.value) &&
   !locationLoading.value &&
+  !locationError.value &&
   !locationChecking.value &&
   !currentRecord.value &&
   !openRecord.value &&
@@ -103,8 +104,8 @@ const canClockIn = computed(() =>
   !todayError.value
 );
 const canClockOut = computed(() =>
-  Boolean(attendanceLocation.value) &&
   !locationLoading.value &&
+  !locationError.value &&
   !locationChecking.value &&
   Boolean(openRecord.value) &&
   !actionPending.value &&
@@ -352,10 +353,42 @@ async function saveAttendanceRadius() {
   }
 }
 
-function assertWithinAttendanceLocation(coordinates) {
-  if (!attendanceLocation.value) {
-    throw new Error("Lokasi kerja absensi belum diatur oleh Superadmin.");
+async function clearAttendanceLocation() {
+  if (
+    !canManageAttendanceLocation.value ||
+    !attendanceLocation.value ||
+    locationPending.value
+  ) return;
+  const confirmed = await requestConfirmation(
+    translate("Menghapus titik akan menonaktifkan pembatasan lokasi bagi semua akun non-Kasir sampai titik baru dipasang."),
+    {
+      title: translate("Hapus titik lokasi absensi?"),
+      confirmLabel: translate("Hapus titik"),
+      tone: "danger"
+    }
+  );
+  if (!confirmed) return;
+
+  locationPending.value = true;
+  locationError.value = "";
+  statusMessage.value = "";
+  try {
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
+    const { error } = await supabase.rpc("clear_attendance_location");
+    if (error) throw error;
+    await loadAttendanceLocation();
+    if (locationError.value) throw new Error(locationError.value);
+    statusMessage.value = translate("Titik lokasi dihapus. Semua akun non-Kasir dapat absensi dari mana saja.");
+  } catch (error) {
+    console.error("Gagal menghapus titik lokasi absensi:", error);
+    locationError.value = `Titik lokasi gagal dihapus: ${error.message}`;
+  } finally {
+    locationPending.value = false;
   }
+}
+
+function assertWithinAttendanceLocation(coordinates) {
+  if (!attendanceLocation.value) return;
   if (!isWithinAttendanceGeofence(coordinates, attendanceLocation.value)) {
     const distance = Math.round(getDistanceBetweenCoordinatesMeters(
       coordinates,
@@ -595,16 +628,18 @@ function requestCameraStream() {
 async function choosePhoto(action) {
   if ((action === "clock_in" && !canClockIn.value) ||
       (action === "clock_out" && !canClockOut.value)) return;
-  locationChecking.value = true;
   errorMessage.value = "";
-  try {
-    assertWithinAttendanceLocation(await getDeviceCoordinates());
-  } catch (error) {
-    errorMessage.value = error.message;
+  if (attendanceLocation.value) {
+    locationChecking.value = true;
+    try {
+      assertWithinAttendanceLocation(await getDeviceCoordinates());
+    } catch (error) {
+      errorMessage.value = error.message;
+      locationChecking.value = false;
+      return;
+    }
     locationChecking.value = false;
-    return;
   }
-  locationChecking.value = false;
   if (!navigator.mediaDevices?.getUserMedia) {
     errorMessage.value = "Akses kamera langsung tidak tersedia. Gunakan aplikasi atau browser yang mendukung izin kamera.";
     return;
@@ -739,8 +774,10 @@ async function saveAttendancePhoto(photoBlob, action) {
   const photoPath = `${props.user.id}/${crypto.randomUUID()}-${action === "clock_in" ? "clock-in" : "clock-out"}.jpg`;
   try {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
-    const coordinates = await getDeviceCoordinates();
-    assertWithinAttendanceLocation(coordinates);
+    const coordinates = attendanceLocation.value
+      ? await getDeviceCoordinates()
+      : { latitude: null, longitude: null };
+    if (attendanceLocation.value) assertWithinAttendanceLocation(coordinates);
     const storage = supabase.storage.from(ATTENDANCE_PHOTO_BUCKET);
     const { error: uploadError } = await storage.upload(photoPath, photoBlob, {
       cacheControl: "60",
@@ -905,12 +942,20 @@ async function confirmDeleteRecord() {
   }
 }
 
+function onAttendanceLocationUpdated(event) {
+  if (event.detail?.table === "attendance_location_settings") {
+    void loadAttendanceLocation();
+  }
+}
+
 onMounted(() => {
+  window.addEventListener("kopinisihub:data-updated", onAttendanceLocationUpdated);
   void Promise.all([reloadAttendance(), loadAttendanceLocation()]);
   void nextTick(initializeAttendanceMap);
 });
 
 onUnmounted(() => {
+  window.removeEventListener("kopinisihub:data-updated", onAttendanceLocationUpdated);
   closeCamera();
   attendanceMap?.remove();
   attendanceMap = null;
@@ -934,7 +979,9 @@ onUnmounted(() => {
           {{ translate("Area absen aktif dengan radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }}.
           {{ translate("Terakhir diatur") }} {{ formatTimestamp(attendanceLocation.updated_at) }}.
         </p>
-        <p v-else-if="!locationLoading && !locationError">{{ translate("Lokasi kerja belum diatur.") }}</p>
+        <p v-else-if="!locationLoading && !locationError">
+          {{ translate("Titik lokasi belum diatur. Pembatasan lokasi nonaktif untuk semua akun non-Kasir.") }}
+        </p>
         <p v-else-if="locationLoading">{{ translate("Memeriksa pengaturan lokasi...") }}</p>
       </div>
       <button
@@ -944,6 +991,15 @@ onUnmounted(() => {
         @click="setAttendanceLocation"
       >
         {{ locationPending ? translate("Menyimpan...") : translate("Simpan lokasi perangkat saat ini") }}
+      </button>
+      <button
+        v-if="attendanceLocation"
+        class="attendance-delete-button"
+        type="button"
+        :disabled="locationPending || locationLoading"
+        @click="clearAttendanceLocation"
+      >
+        {{ locationPending ? translate("Menyimpan...") : translate("Hapus titik lokasi") }}
       </button>
       <label class="attendance-radius-control">
         {{ translate("Radius absensi") }}
@@ -1025,7 +1081,7 @@ onUnmounted(() => {
         {{ translate("Selesaikan Clock Out sebelum memulai absensi hari ini.") }}
       </p>
       <p v-if="!attendanceLocation && !locationLoading && !locationError" class="attendance-pending-note">
-        {{ translate("Absensi belum tersedia karena lokasi kerja belum diatur oleh Superadmin.") }}
+        {{ translate("Pembatasan lokasi nonaktif. Semua akun non-Kasir dapat Clock In dan Clock Out dari mana saja.") }}
       </p>
       <p v-else-if="attendanceLocation" class="attendance-location-note">
         {{ translate("Clock In dan Clock Out hanya bisa dilakukan dalam radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }} {{ translate("dari lokasi kerja.") }}

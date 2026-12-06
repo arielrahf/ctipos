@@ -161,7 +161,10 @@ async function ensureWebListeners() {
     webMessageUnsubscribe = onMessage(messaging, payload => {
       const notification = payload.notification || payload.data || {};
       window.dispatchEvent(new CustomEvent("kopinisihub:push-received", {
-        detail: notification
+        detail: {
+          ...notification,
+          data: payload.data || {}
+        }
       }));
     });
   }
