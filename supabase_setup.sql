@@ -108,11 +108,14 @@ create table if not exists public.inventory_daily_movements (
   operational_date date not null,
   area text not null check (area in ('waiter', 'kitchen', 'barista')),
   items jsonb not null,
-  updated_by uuid not null references auth.users(id) on delete cascade,
+  updated_by uuid not null,
   updated_by_name text not null,
   updated_at timestamptz not null default now(),
   primary key (operational_date, area)
 );
+-- Keep the author UUID and snapshot as audit history after a managed account is deleted.
+alter table public.inventory_daily_movements
+  drop constraint if exists inventory_daily_movements_updated_by_fkey;
 
 create table if not exists public.inventory_catalog_items (
   id uuid primary key default gen_random_uuid(),
@@ -3718,11 +3721,12 @@ declare
   menu_group_count integer;
   menus jsonb;
 begin
-  if actor_role not in ('admin', 'superadmin') then
-    raise exception 'Hanya Admin yang dapat mengelola grup varian menu.';
-  end if;
   if p_recipe_area not in ('barista', 'kitchen') then
     raise exception 'Area resep untuk grup varian tidak valid.';
+  end if;
+  if actor_role not in ('admin', 'superadmin')
+    and actor_role <> p_recipe_area then
+    raise exception 'Barista dan Kitchen hanya dapat mengelola grup varian di area masing-masing.';
   end if;
   if old_group_key is null and new_group_name is null then
     raise exception 'Nama grup varian wajib diisi.';

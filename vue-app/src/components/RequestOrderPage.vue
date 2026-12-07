@@ -16,10 +16,10 @@ const props = defineProps({
 const emit = defineEmits(["area-change"]);
 
 const catalog = ref([]);
-const quantities = ref([]);
+const itemDetails = ref([]);
 const loading = ref(false);
 const loadError = ref("");
-const statusMessage = ref("Isi jumlah untuk barang yang perlu dipesan.");
+const statusMessage = ref("Isi keterangan untuk barang yang perlu dipesan.");
 const statusKind = ref("muted");
 
 watchForToast(loadError);
@@ -46,19 +46,18 @@ const sundayReadOnly = computed(() =>
 );
 const description = computed(() => sundayReadOnly.value
   ? translate("Hari Minggu OFF. Request Order hanya dapat dilihat.")
-  : `${translate("Pilih jumlah item yang perlu dipesan")} · ${areaLabel.value}`
+  : `${translate("Isi keterangan item yang perlu dipesan")} · ${areaLabel.value}`
 );
 
 function normalizeCatalogItems(items) {
   if (!Array.isArray(items)) return [];
   return items
     .filter(item => item && typeof item.name === "string" && item.name.trim())
-    .map((item, index) => ({
+    .map(item => ({
       id: item.id ?? null,
-      name: item.name.trim(),
-      unit: String(item.unit || "").trim(),
-      sort_order: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : index
-    }));
+      name: item.name.trim()
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name, "id-ID", { sensitivity: "base" }));
 }
 
 async function loadCatalog() {
@@ -69,18 +68,17 @@ async function loadCatalog() {
 
     const { data, error } = await supabase
       .from("inventory_catalog_items")
-      .select("id, area, name, unit, sort_order")
+      .select("id, area, name")
       .eq("area", area.value)
-      .order("sort_order", { ascending: true })
       .order("name", { ascending: true });
 
     if (error) throw error;
     catalog.value = normalizeCatalogItems(data);
-    quantities.value = catalog.value.map(() => "");
+    itemDetails.value = catalog.value.map(() => "");
   } catch (error) {
     console.error("Gagal memuat katalog Request Order:", error);
     catalog.value = [];
-    quantities.value = [];
+    itemDetails.value = [];
     loadError.value = `Katalog gagal dimuat: ${error.message}`;
   } finally {
     loading.value = false;
@@ -105,18 +103,9 @@ function submitRequest() {
     return;
   }
   const requests = [];
-  for (let index = 0; index < quantities.value.length; index += 1) {
-    const rawQuantity = String(quantities.value[index] ?? "").trim();
-    if (rawQuantity === "") continue;
-
-    const quantity = Number(rawQuantity);
-    if (!Number.isFinite(quantity) || quantity < 0) {
-      statusMessage.value = "Jumlah item harus berupa angka nol atau lebih.";
-      statusKind.value = "error";
-      document.querySelector(`[data-request-index="${index}"]`)?.focus();
-      return;
-    }
-    if (quantity === 0) continue;
+  for (let index = 0; index < itemDetails.value.length; index += 1) {
+    const detail = String(itemDetails.value[index] ?? "").trim();
+    if (!detail) continue;
 
     const item = catalog.value[index];
     if (!item) {
@@ -124,11 +113,11 @@ function submitRequest() {
       statusKind.value = "error";
       return;
     }
-    requests.push(`- ${item.name}: ${quantity}${item.unit ? ` ${item.unit}` : ""}`);
+    requests.push(`- ${item.name}: ${detail}`);
   }
 
   if (!requests.length) {
-    statusMessage.value = "Isi jumlah untuk minimal satu barang sebelum mengirim request.";
+    statusMessage.value = "Isi keterangan untuk minimal satu barang sebelum mengirim request.";
     statusKind.value = "error";
     return;
   }
@@ -156,7 +145,7 @@ function onSharedDataUpdated(event) {
 watch(area, () => {
   statusMessage.value = sundayReadOnly.value
     ? "Hari Minggu OFF. Request Order dalam mode read-only."
-    : "Isi jumlah untuk barang yang perlu dipesan.";
+    : "Isi keterangan untuk barang yang perlu dipesan.";
   statusKind.value = sundayReadOnly.value ? "warning" : "muted";
   void loadCatalog();
 });
@@ -164,7 +153,7 @@ watch(area, () => {
 watch(sundayReadOnly, readOnly => {
   statusMessage.value = readOnly
     ? "Hari Minggu OFF. Request Order dalam mode read-only."
-    : "Isi jumlah untuk barang yang perlu dipesan.";
+    : "Isi keterangan untuk barang yang perlu dipesan.";
   statusKind.value = readOnly ? "warning" : "muted";
 });
 
@@ -215,29 +204,25 @@ onUnmounted(() => {
           <thead>
             <tr>
               <th scope="col">{{ translate("Nama Barang") }}</th>
-              <th scope="col">{{ translate("Satuan") }}</th>
-              <th scope="col">{{ translate("Jumlah Item") }}</th>
+              <th scope="col">{{ translate("Keterangan") }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(item, index) in catalog" :key="item.id || `${item.name}-${index}`">
               <td>{{ item.name }}</td>
-              <td>{{ item.unit }}</td>
               <td>
                 <input
-                  v-model="quantities[index]"
-                  type="number"
-                  inputmode="decimal"
-                  min="0"
-                  step="any"
-                  :aria-label="`${translate('Jumlah item')} ${item.name}`"
-                  :data-request-index="index"
+                  v-model="itemDetails[index]"
+                  type="text"
+                  maxlength="120"
+                  :placeholder="translate('Contoh: 1 Karton')"
+                  :aria-label="`${translate('Keterangan')} ${item.name}`"
                   :disabled="sundayReadOnly || loading"
                 />
               </td>
             </tr>
             <tr v-if="!loading && !loadError && catalog.length === 0">
-              <td colspan="3" class="empty-row">{{ translate("Belum ada barang di katalog area ini.") }}</td>
+              <td colspan="2" class="empty-row">{{ translate("Belum ada barang di katalog area ini.") }}</td>
             </tr>
           </tbody>
         </table>

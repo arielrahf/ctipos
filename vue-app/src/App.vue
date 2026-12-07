@@ -101,7 +101,7 @@ const pages = [
   { id: "history", label: "History" },
   { id: "bookkeeping", label: "Pembukuan", roles: ["admin"] },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
-  { id: "users", label: "Kelola akun", roles: ["superadmin"] },
+  { id: "users", label: "Kelola akun", roles: ["admin", "superadmin"] },
   { id: "schedule", label: "Jadwal Shift" },
   { id: "export", label: "Export Excel", roles: ["admin", "tester"] },
   { id: "kasir", label: "Kasir", roles: ["Kasir"] }

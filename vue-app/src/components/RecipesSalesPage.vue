@@ -290,6 +290,10 @@ function canManageMenuAvailability() {
   return canManageSharedMenuAvailability(props.role, sharedRecipeArea.value);
 }
 
+function canManageVariantGroups() {
+  return canManageMenuAvailability();
+}
+
 function isSharedRecipeUser() {
   return isAdmin() || isBarista() || isKitchen();
 }
@@ -495,7 +499,7 @@ function kasirProductForRecipe(recipe) {
 }
 
 function openVariantGroupManager() {
-  if (!isAdmin() || applying.value) return;
+  if (!canManageVariantGroups() || applying.value) return;
   closeVariantGroupEditor();
   isManagingVariantGroups.value = true;
 }
@@ -515,7 +519,7 @@ function closeVariantGroupEditor() {
 }
 
 function editVariantGroup(group = null) {
-  if (!isAdmin() || applying.value) return;
+  if (!canManageVariantGroups() || applying.value) return;
   isEditingVariantGroup.value = true;
   variantGroupOldName.value = group?.name || "";
   variantGroupNameDraft.value = group?.name || "";
@@ -545,7 +549,7 @@ async function reloadVariantGroupData() {
 
 async function saveVariantGroup() {
   const name = String(variantGroupNameDraft.value || "").trim().replace(/\s+/g, " ");
-  if (!isAdmin() || !isEditingVariantGroup.value || applying.value || !supabase) return;
+  if (!canManageVariantGroups() || !isEditingVariantGroup.value || applying.value || !supabase) return;
   if (!name || name.length > 80) {
     setStatus("Nama grup varian wajib diisi dan maksimal 80 karakter.", "error");
     return;
@@ -575,7 +579,7 @@ async function saveVariantGroup() {
 }
 
 async function deleteVariantGroup(group) {
-  if (!isAdmin() || applying.value || !supabase) return;
+  if (!canManageVariantGroups() || applying.value || !supabase) return;
   const confirmed = await requestConfirmation(
     `Hapus grup varian "${group.name}"? Menu tetap ada dan akan tampil sendiri-sendiri di Kasir.`,
     { confirmLabel: "Hapus grup", tone: "danger" }
@@ -2491,7 +2495,7 @@ onBeforeUnmount(() => {
           {{ translate("Kembali ke Resep") }}
         </button>
         <button
-          v-else-if="isAdmin()"
+          v-else-if="canManageVariantGroups()"
           class="secondary-button"
           type="button"
           :disabled="applying"
@@ -2910,6 +2914,11 @@ onBeforeUnmount(() => {
                             ? translate("Stok bersama habis")
                             : translate("Tersedia") }}
                     </small>
+                    <small v-if="!kasirProductForRecipe(recipe).variant_group_name">
+                      {{ kasirProductForRecipe(recipe).menu_stock_limit > 0
+                        ? `${translate("Stok:")} ${kasirProductForRecipe(recipe).menu_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(recipe).menu_stock_limit}`
+                        : translate("Stok unlimited") }}
+                    </small>
                     <small v-if="kasirProductForRecipe(recipe).variant_group_name">
                       {{ translate("Stok bersama:") }} {{ kasirProductForRecipe(recipe).variant_group_name }}
                     </small>
@@ -2924,7 +2933,7 @@ onBeforeUnmount(() => {
                         : translate("Stok varian unlimited") }}
                     </small>
                     <button
-                      v-if="isAdmin() && kasirProductForRecipe(recipe).variant_group_name"
+                      v-if="canManageVariantGroups() && kasirProductForRecipe(recipe).variant_group_name"
                       class="secondary-button"
                       type="button"
                       :disabled="applying"

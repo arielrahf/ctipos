@@ -4084,7 +4084,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <small v-if="product.is_sold_out">{{ translate("Sold Out") }}</small>
               <small v-else-if="product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0">{{ translate("Stok habis") }}</small>
               <small v-else-if="Number(product.price) <= 0">{{ translate("Harga belum diatur") }}</small>
-              <small v-else-if="product.menu_stock_limit > 0">{{ translate("Stok:") }} {{ product.menu_stock_remaining }} · {{ translate("klik untuk tambah") }}</small>
+              <small
+                v-if="product.menu_stock_limit > 0"
+              >
+                {{ product.is_variant_group ? translate("Stok bersama:") : translate("Stok:") }}
+                {{ product.menu_stock_remaining }} {{ translate("dari") }} {{ product.menu_stock_limit }}
+                <template v-if="!product.is_variant_group && product.menu_stock_remaining > 0"> · {{ translate("klik untuk tambah") }}</template>
+              </small>
             </div>
           </button>
         </div>
@@ -5135,10 +5141,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   {{ translate("Stok bersama Sold Out") }}
                 </small>
                 <small v-else-if="variant.is_sold_out">{{ translate("Sold Out") }}</small>
-                <small v-if="variant.variant_stock_limit > 0">
-                  {{ translate("Stok varian:") }} {{ variant.variant_stock_remaining }}
+                <small v-if="variant.variant_stock_limit > 0" class="kasir-variant-stock">
+                  {{ translate("Stok:") }} {{ variant.variant_stock_remaining }}
                 </small>
-                <small v-if="variant.menu_stock_limit > 0">
+                <small v-if="variant.menu_stock_limit > 0" class="kasir-variant-stock">
                   {{ translate("Stok bersama:") }} {{ variant.menu_stock_remaining }}
                 </small>
                 <small v-if="variant.variant_stock_limit > 0 && variant.variant_stock_remaining <= 0">
@@ -5924,6 +5930,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-variant-group-dialog { max-height: 90vh; overflow-y: auto; }
 .kasir-variant-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; text-align: left; }
 .kasir-variant-option small { grid-column: 1 / -1; color: var(--kasir-muted); }
+.kasir-variant-option .kasir-variant-stock { font-size: 11px; line-height: 1.2; }
 .kasir-variant-option:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-variant-group-cancel { width: 100%; min-height: 42px; padding: 10px 14px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f8faf9; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; transition: background .15s ease, border-color .15s ease; }
 .kasir-variant-group-cancel:hover { border-color: var(--kasir-primary); background: #edf6f3; }
