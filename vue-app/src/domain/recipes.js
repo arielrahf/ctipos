@@ -253,10 +253,15 @@ export function normalizeSharedRecipes(value) {
     if (!menuGroup) {
       throw new Error(`Kelompok menu resep bersama pada baris ${index + 1} tidak valid.`);
     }
+    const variantGroupName = String(source?.variant_group_name || "").trim();
+    if (variantGroupName.length > 80 || (isPrepRecipe && variantGroupName)) {
+      throw new Error(`Grup varian pada baris ${index + 1} tidak valid.`);
+    }
     const legacyName = String(source?.source_name || source?.legacy_name || "").trim();
     return {
       ...recipe,
       ...(legacyName ? { legacy_name: legacyName } : {}),
+      ...(variantGroupName ? { variant_group_name: variantGroupName } : {}),
       kasir_modifiers: normalizeRecipeModifiers(
         source?.kasir_modifiers || [],
         recipe.id
@@ -306,8 +311,12 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
     const name = String(recipe?.name || "").trim();
     const category = String(recipe?.category || "").trim();
     const legacyName = String(recipe?.legacy_name || "").trim();
+    const variantGroupName = String(recipe?.variant_group_name || "").trim();
     if (!name || name.length > 80 || category.length > 40) {
       throw new Error("Judul atau kategori resep untuk menu Kasir tidak valid.");
+    }
+    if (variantGroupName.length > 80) {
+      throw new Error(`Grup varian menu "${name}" maksimal 80 karakter.`);
     }
     const key = name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
     const menuGroup = recipe?.menu_group || inferMenuGroup(category);
@@ -323,9 +332,20 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
         name,
         category,
         recipe_area: normalizedArea,
-        menu_group: menuGroup
+        menu_group: menuGroup,
+        ...(variantGroupName ? { variant_group_name: variantGroupName } : {})
       });
     }
+  }
+  const variantGroupMenuGroups = new Map();
+  for (const row of rows.values()) {
+    if (!row.variant_group_name) continue;
+    const groupKey = row.variant_group_name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+    const existingGroup = variantGroupMenuGroups.get(groupKey);
+    if (existingGroup && existingGroup !== row.menu_group) {
+      throw new Error(`Varian dalam grup "${row.variant_group_name}" harus berada pada kelompok menu yang sama.`);
+    }
+    variantGroupMenuGroups.set(groupKey, row.menu_group);
   }
   return [...rows.values()];
 }

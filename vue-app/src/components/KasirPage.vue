@@ -5,6 +5,10 @@ import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
 import {
+  getKasirStockLimitExceeded,
+  isKasirProductAvailable
+} from "../domain/kasir.js";
+import {
   buildShiftReport,
   calculateShiftCashVariance,
   createClosedShiftReportSnapshot,
@@ -146,6 +150,7 @@ const cartSummaryExpanded = ref(false);
 const editingCartItem = ref(null);
 const editingCartProduct = ref(null);
 const isAddingCartItem = ref(false);
+const variantGroupDialog = ref(null);
 const draftCustomizationOptions = ref([]);
 const draftCustomizationNote = ref("");
 const draftRecipeChoiceSelections = ref({});
@@ -450,6 +455,49 @@ const filteredProducts = computed(() => visibleMenuProducts.value.filter(product
     .includes(searchQuery.value.trim().toLocaleLowerCase("id-ID"));
   return matchesMenuGroup && matchesSubcategory && matchesSearch;
 }));
+const displayedMenuProducts = computed(() => {
+  const groupedProducts = new Map();
+  for (const product of products.value) {
+    const groupName = String(product.variant_group_name || "").trim();
+    if (!groupName) continue;
+    const key = `${String(product.recipe_area || "").toLowerCase()}|${groupName.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`;
+    if (!groupedProducts.has(key)) groupedProducts.set(key, []);
+    groupedProducts.get(key).push(product);
+  }
+
+  const emittedGroups = new Set();
+  const result = [];
+  for (const product of filteredProducts.value) {
+    const groupName = String(product.variant_group_name || "").trim();
+    const key = groupName
+      ? `${String(product.recipe_area || "").toLowerCase()}|${groupName.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+      : "";
+    const variants = groupedProducts.get(key) || [];
+    if (variants.length < 2) {
+      result.push(product);
+      continue;
+    }
+    if (emittedGroups.has(key)) continue;
+    emittedGroups.add(key);
+    result.push({
+      ...product,
+      id: `variant-group:${key}`,
+      name: groupName,
+      is_variant_group: true,
+      variant_products: variants,
+      variant_group_is_sold_out: variants.some(variant => variant.variant_group_is_sold_out),
+      is_sold_out: variants.some(variant => variant.variant_group_is_sold_out) ||
+        variants.every(variant => variant.is_sold_out),
+      menu_stock_limit: product.menu_stock_limit,
+      menu_stock_remaining: product.menu_stock_remaining,
+      bestSellerQuantity: variants.reduce(
+        (total, variant) => total + (variant.bestSellerQuantity || 0),
+        0
+      )
+    });
+  }
+  return result;
+});
 const menuTitle = computed(() => {
   if (selectedMenuGroup.value === "Semua") return translate("Menu");
   if (selectedMenuGroup.value === "Best Seller") {
@@ -2367,7 +2415,7 @@ async function loadProducts() {
     const [productsResult, categoriesResult] = await Promise.all([
       supabase
         .from("products")
-        .select("id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining")
+        .select("id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, variant_group_name, variant_group_is_sold_out, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining")
         .eq("is_active", true)
         .order("id", { ascending: true }),
       supabase
@@ -2432,8 +2480,11 @@ async function loadProducts() {
       price: Number(product.price),
       image_url: getProductImageUrl(product.image_url),
       is_sold_out: Boolean(product.is_sold_out),
+      variant_group_is_sold_out: Boolean(product.variant_group_is_sold_out),
       menu_stock_limit: Number(product.menu_stock_limit),
-      menu_stock_remaining: Number(product.menu_stock_remaining)
+      menu_stock_remaining: Number(product.menu_stock_remaining),
+      variant_stock_limit: Number(product.variant_stock_limit || 0),
+      variant_stock_remaining: Number(product.variant_stock_remaining || 0)
     }));
     products.value = loadedProducts;
     const productsById = new Map(loadedProducts.map(product => [String(product.id), product]));
@@ -2542,15 +2593,22 @@ async function loadPaymentMethods() {
 }
 
 function addToCart(product) {
-  const requestedQuantity = cart.value
-    .filter(item => item.id === product.id)
-    .reduce((total, item) => total + item.quantity, 0) + 1;
+  if (product.is_variant_group) {
+    variantGroupDialog.value = product;
+    return;
+  }
+  const requestedQuantity = cartQuantityForStockGroup(product) + 1;
   if (product.is_sold_out) {
     errorMessage.value = `${product.name} sedang Sold Out.`;
     return;
   }
-  if (product.menu_stock_limit > 0 && requestedQuantity > product.menu_stock_remaining) {
-    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersisa ${product.menu_stock_remaining}.`;
+  const stockLimit = getKasirStockLimitExceeded(
+    product,
+    cartQuantityForProduct(product) + 1,
+    requestedQuantity
+  );
+  if (stockLimit) {
+    errorMessage.value = kasirStockLimitMessage(product, stockLimit);
     return;
   }
   errorMessage.value = "";
@@ -2579,6 +2637,56 @@ function addToCart(product) {
   addProductToCart(product);
 }
 
+function kasirStockLimitMessage(product, stockLimit) {
+  const limitName = stockLimit === "variant" ? "Stok varian" : "Stok bersama";
+  const remaining = stockLimit === "variant"
+    ? product.variant_stock_remaining
+    : product.menu_stock_remaining;
+  return `${limitName} ${product.name} tidak mencukupi. Tersisa ${remaining}.`;
+}
+
+function cartQuantityForProduct(product) {
+  return cart.value.reduce((total, item) =>
+    String(item.id) === String(product.id) ? total + item.quantity : total,
+  0);
+}
+
+function cartQuantityForStockGroup(product) {
+  const groupName = String(product.variant_group_name || "").trim();
+  const groupKey = groupName
+    ? `${String(product.recipe_area || "").toLowerCase()}|${groupName.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+    : "";
+  if (!groupKey) return cartQuantityForProduct(product);
+  return cart.value.reduce((total, item) => {
+    const cartProduct = products.value.find(candidate =>
+      String(candidate.id) === String(item.id)
+    );
+    if (!cartProduct) return total;
+    const cartGroupName = String(cartProduct.variant_group_name || "").trim();
+    const cartGroupKey = cartGroupName
+      ? `${String(cartProduct.recipe_area || "").toLowerCase()}|${cartGroupName.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+      : "";
+    return cartGroupKey === groupKey ? total + item.quantity : total;
+  }, 0);
+}
+
+function variantGroupPriceLabel(product) {
+  const prices = (product.variant_products || [])
+    .map(variant => Number(variant.price))
+    .filter(price => price > 0);
+  if (!prices.length) return translate("Harga belum diatur");
+  const minimum = Math.min(...prices);
+  const maximum = Math.max(...prices);
+  return minimum === maximum
+    ? formatRupiah(minimum)
+    : `${formatRupiah(minimum)} - ${formatRupiah(maximum)}`;
+}
+
+function selectVariantProduct(product) {
+  variantGroupDialog.value = null;
+  addToCart(product);
+}
+
 function addProductToCart(
   product,
   recipeChoices = [],
@@ -2586,15 +2694,18 @@ function addProductToCart(
   customizationOptions = [],
   customizationNote = ""
 ) {
-  const requestedQuantity = cart.value
-    .filter(item => item.id === product.id)
-    .reduce((total, item) => total + item.quantity, 0) + 1;
+  const requestedQuantity = cartQuantityForStockGroup(product) + 1;
   if (product.is_sold_out) {
     errorMessage.value = `${product.name} sedang Sold Out.`;
     return false;
   }
-  if (product.menu_stock_limit > 0 && requestedQuantity > product.menu_stock_remaining) {
-    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersisa ${product.menu_stock_remaining}.`;
+  const stockLimit = getKasirStockLimitExceeded(
+    product,
+    cartQuantityForProduct(product) + 1,
+    requestedQuantity
+  );
+  if (stockLimit) {
+    errorMessage.value = kasirStockLimitMessage(product, stockLimit);
     return false;
   }
   errorMessage.value = "";
@@ -2762,15 +2873,15 @@ function changeQuantity(cartItemId, amount) {
     errorMessage.value = `${product.name} sedang Sold Out.`;
     return;
   }
-  if (
-    nextQuantity > item.quantity &&
-    product?.menu_stock_limit > 0 &&
-    cart.value
-      .filter(cartItem => cartItem.id === product.id)
-      .reduce((total, cartItem) => total + cartItem.quantity, 0) + amount >
-      product.menu_stock_remaining
-  ) {
-    errorMessage.value = `Stok ${product.name} tidak mencukupi. Tersisa ${product.menu_stock_remaining}.`;
+  const stockLimit = product && nextQuantity > item.quantity
+    ? getKasirStockLimitExceeded(
+        product,
+        cartQuantityForProduct(product) + amount,
+        cartQuantityForStockGroup(product) + amount
+      )
+    : null;
+  if (stockLimit) {
+    errorMessage.value = kasirStockLimitMessage(product, stockLimit);
     return;
   }
   errorMessage.value = "";
@@ -3932,12 +4043,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <p v-else-if="!filteredProducts.length" class="kasir-empty">{{ translate("Menu tidak ditemukan.") }}</p>
         <div v-else class="kasir-products">
           <button
-            v-for="product in filteredProducts"
+            v-for="product in displayedMenuProducts"
             :key="product.id"
             class="kasir-product"
             type="button"
-            :disabled="Number(product.price) <= 0 || product.is_sold_out || (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0)"
-            :aria-label="`${translate('Tambah')} ${product.name} ${translate('ke keranjang')}`"
+            :disabled="product.is_variant_group
+              ? !product.variant_products.some(isKasirProductAvailable)
+            : !isKasirProductAvailable(product)"
+            :aria-label="product.is_variant_group
+              ? `${translate('Pilih varian')} ${product.name}`
+              : `${translate('Tambah')} ${product.name} ${translate('ke keranjang')}`"
             @click="addToCart(product)"
           >
             <img
@@ -3953,8 +4068,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </div>
             <div class="kasir-product-info">
               <h3>{{ product.name }}</h3>
-              <p>{{ product.description || product.category_name || "-" }}</p>
-              <strong>{{ Number(product.price) > 0 ? formatRupiah(product.price) : translate("Harga belum diatur") }}</strong>
+              <p>{{ product.is_variant_group ? translate("Pilih rasa/varian") : product.description || product.category_name || "-" }}</p>
+              <strong>{{ product.is_variant_group
+                ? variantGroupPriceLabel(product)
+                : Number(product.price) > 0 ? formatRupiah(product.price) : translate("Harga belum diatur") }}</strong>
+              <small v-if="product.is_variant_group">
+                {{ product.variant_products.length }} {{ translate("varian") }} · {{ translate("ketuk untuk memilih") }}
+              </small>
+              <small v-if="product.is_variant_group && !product.variant_products.some(isKasirProductAvailable)">
+                {{ translate("Tidak ada varian tersedia") }}
+              </small>
               <small v-if="selectedMenuGroup === 'Best Seller'">
                 {{ translate("Terjual bersih:") }} {{ product.bestSellerQuantity }}
               </small>
@@ -4982,6 +5105,64 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
     <Teleport to="body">
       <Transition name="kasir-popup">
+        <div
+          v-if="variantGroupDialog"
+          class="kasir-customization-overlay"
+          @click.self="variantGroupDialog = null"
+        >
+          <section
+            class="kasir-customization-dialog kasir-variant-group-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kasir-variant-group-title"
+          >
+            <h2 id="kasir-variant-group-title">{{ translate("Pilih varian") }} {{ variantGroupDialog.name }}</h2>
+            <p>{{ translate("Pilih rasa/varian. Stok grup dipakai bersama, batas tiap varian terpisah.") }}</p>
+            <div class="kasir-variant-list">
+              <button
+                v-for="variant in variantGroupDialog.variant_products"
+                :key="variant.id"
+                class="kasir-customization-option kasir-variant-option"
+                type="button"
+                :disabled="!isKasirProductAvailable(variant)"
+                @click="selectVariantProduct(variant)"
+              >
+                <span>{{ variant.name }}</span>
+                <strong>
+                  {{ Number(variant.price) > 0 ? formatRupiah(variant.price) : translate("Harga belum diatur") }}
+                </strong>
+                <small v-if="variant.variant_group_is_sold_out">
+                  {{ translate("Stok bersama Sold Out") }}
+                </small>
+                <small v-else-if="variant.is_sold_out">{{ translate("Sold Out") }}</small>
+                <small v-if="variant.variant_stock_limit > 0">
+                  {{ translate("Stok varian:") }} {{ variant.variant_stock_remaining }}
+                </small>
+                <small v-if="variant.menu_stock_limit > 0">
+                  {{ translate("Stok bersama:") }} {{ variant.menu_stock_remaining }}
+                </small>
+                <small v-if="variant.variant_stock_limit > 0 && variant.variant_stock_remaining <= 0">
+                  {{ translate("Stok varian habis") }}
+                </small>
+                <small v-if="variant.menu_stock_limit > 0 && variant.menu_stock_remaining <= 0">
+                  {{ translate("Stok bersama habis") }}
+                </small>
+              </button>
+            </div>
+            <button
+              class="kasir-variant-group-cancel"
+              type="button"
+              @click="variantGroupDialog = null"
+            >
+              {{ translate("Batal") }}
+            </button>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
         <div v-if="showOpenOrders" class="kasir-customization-overlay" @click.self="showOpenOrders = false">
           <section class="kasir-customization-dialog kasir-open-orders-dialog" role="dialog" aria-modal="true" aria-labelledby="kasir-open-orders-title">
             <header class="kasir-open-orders-heading">
@@ -5739,6 +5920,14 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-crew-print-footer { margin-top: 32px !important; font-weight: 700; text-align: center; }
 .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); }
 .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
+.kasir-variant-list { display: grid; max-height: min(55vh, 420px); gap: 8px; overflow-y: auto; }
+.kasir-variant-group-dialog { max-height: 90vh; overflow-y: auto; }
+.kasir-variant-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; text-align: left; }
+.kasir-variant-option small { grid-column: 1 / -1; color: var(--kasir-muted); }
+.kasir-variant-option:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-variant-group-cancel { width: 100%; min-height: 42px; padding: 10px 14px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f8faf9; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; transition: background .15s ease, border-color .15s ease; }
+.kasir-variant-group-cancel:hover { border-color: var(--kasir-primary); background: #edf6f3; }
+.kasir-variant-group-cancel:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; }
 .kasir-popup-enter-active, .kasir-popup-leave-active { transition: opacity .18s ease; }
 .kasir-popup-enter-active .kasir-customization-dialog, .kasir-popup-leave-active .kasir-customization-dialog { transition: opacity .18s ease, transform .18s cubic-bezier(.2, .8, .2, 1); }
 .kasir-popup-enter-from, .kasir-popup-leave-to { opacity: 0; }

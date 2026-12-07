@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  getKasirStockLimitExceeded,
+  isKasirProductAvailable
+} from "../src/domain/kasir.js";
+import {
   applyInventoryEdit,
   baristaClosingVariance,
   buildInventoryHistoryRecords,
@@ -1168,6 +1172,83 @@ test("Kasir menu rows preserve explicit food groups without inferring from categ
       { name: "Cake", category: "Dessert", recipe_area: "barista", menu_group: "Minuman" }
     ]
   );
+});
+
+test("Kasir menu rows preserve shared variant groups and reject mixed menu groups", () => {
+  const rows = normalizeKasirMenuRows([
+    {
+      id: "cheese-roll-cappuccino",
+      name: "Cheese Roll Stick Cappuccino",
+      category: "Cheese Roll Stick",
+      menu_group: "Makanan",
+      variant_group_name: " Cheese Roll Stick "
+    },
+    {
+      id: "cheese-roll-chocolate",
+      name: "Cheese Roll Stick Coklat",
+      category: "Cheese Roll Stick",
+      menu_group: "Makanan",
+      variant_group_name: "Cheese Roll Stick"
+    }
+  ]);
+  assert.deepEqual(rows.map(row => row.variant_group_name), [
+    "Cheese Roll Stick",
+    "Cheese Roll Stick"
+  ]);
+  assert.throws(
+    () => normalizeKasirMenuRows([
+      {
+        id: "cheese-roll",
+        name: "Cheese Roll",
+        category: "Cheese Roll",
+        menu_group: "Makanan",
+        variant_group_name: "Cheese Roll"
+      },
+      {
+        id: "cheese-roll-drink",
+        name: "Cheese Roll Drink",
+        category: "Cheese Roll",
+        menu_group: "Minuman",
+        variant_group_name: " cheese   roll "
+      }
+    ]),
+    /kelompok menu yang sama/
+  );
+});
+
+test("Kasir enforces per-variant and shared-group stock caps independently", () => {
+  const product = {
+    variant_stock_limit: 2,
+    variant_stock_remaining: 2,
+    menu_stock_limit: 5,
+    menu_stock_remaining: 5
+  };
+  assert.equal(getKasirStockLimitExceeded(product, 3, 3), "variant");
+  assert.equal(getKasirStockLimitExceeded(product, 2, 6), "shared");
+  assert.equal(getKasirStockLimitExceeded(product, 2, 5), null);
+  assert.equal(getKasirStockLimitExceeded({
+    variant_stock_limit: 0,
+    variant_stock_remaining: 0,
+    menu_stock_limit: 0,
+    menu_stock_remaining: 0
+  }, 50, 50), null);
+});
+
+test("Kasir group Sold Out blocks each variant without changing its own stock cap", () => {
+  const variant = {
+    price: 25000,
+    is_sold_out: false,
+    variant_group_is_sold_out: true,
+    variant_stock_limit: 4,
+    variant_stock_remaining: 3,
+    menu_stock_limit: 8,
+    menu_stock_remaining: 6
+  };
+  assert.equal(isKasirProductAvailable(variant), false);
+  assert.equal(isKasirProductAvailable({
+    ...variant,
+    variant_group_is_sold_out: false
+  }), true);
 });
 
 test("recipe editor only accepts positive amounts for existing inventory ingredients", () => {

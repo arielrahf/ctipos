@@ -1,3 +1,26 @@
+export function getKasirStockLimitExceeded(product, requestedVariantQuantity, requestedGroupQuantity) {
+  if (
+    Number(product.variant_stock_limit) > 0 &&
+    requestedVariantQuantity > Number(product.variant_stock_remaining)
+  ) {
+    return "variant";
+  }
+  if (
+    Number(product.menu_stock_limit) > 0 &&
+    requestedGroupQuantity > Number(product.menu_stock_remaining)
+  ) {
+    return "shared";
+  }
+  return null;
+}
+
+export function isKasirProductAvailable(product) {
+  return Number(product.price) > 0 &&
+    !product.variant_group_is_sold_out &&
+    !product.is_sold_out &&
+    !getKasirStockLimitExceeded(product, 1, 1);
+}
+
 export function getKasirSubcategories(products, menuGroup) {
   if (!Array.isArray(products)) {
     throw new Error("Format daftar produk Kasir tidak valid.");

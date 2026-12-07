@@ -100,10 +100,17 @@ const archivedSharedRecipeIds = ref(new Set());
 const kasirProducts = ref([]);
 const kasirPriceDrafts = ref({});
 const kasirStockDrafts = ref({});
+const kasirVariantStockDrafts = ref({});
 const refreshKasirProductsAfterApply = ref(false);
 const menuCategories = ref([]);
 const isAddingSubcategory = ref(false);
 const subcategoryDraft = ref("");
+const isManagingVariantGroups = ref(false);
+const isEditingVariantGroup = ref(false);
+const variantGroupOldName = ref("");
+const variantGroupNameDraft = ref("");
+const selectedVariantRecipeIds = ref([]);
+const variantGroupSearch = ref("");
 const recipeSalesByDate = ref({});
 const recipeOverrides = ref({});
 const customRecipes = ref([]);
@@ -115,6 +122,7 @@ const recipeDraft = ref({
   name: "",
   category: "",
   menu_group: "Minuman",
+  variant_group_name: "",
   is_prep_recipe: false,
   yield_quantity: "1",
   yield_unit: "porsi",
@@ -184,6 +192,26 @@ const visibleRecipes = computed(() => {
 const visibleMenuCount = computed(() =>
   visibleRecipes.value.filter(recipe => !recipe.is_prep_recipe).length
 );
+const variantGroups = computed(() => {
+  const groups = new Map();
+  for (const recipe of sharedRecipes.value) {
+    const name = String(recipe.variant_group_name || "").trim();
+    if (!name || recipe.is_prep_recipe) continue;
+    const key = recipeKey(name);
+    if (!groups.has(key)) groups.set(key, { name, recipes: [] });
+    groups.get(key).recipes.push(recipe);
+  }
+  return [...groups.values()].sort((left, right) =>
+    left.name.localeCompare(right.name, "id")
+  );
+});
+const variantGroupMenuChoices = computed(() => {
+  const query = recipeKey(variantGroupSearch.value);
+  return sharedRecipes.value
+    .filter(recipe => !recipe.is_prep_recipe)
+    .filter(recipe => !query || recipeKey(recipe.name).includes(query))
+    .sort((left, right) => left.name.localeCompare(right.name, "id"));
+});
 const changedKasirProducts = computed(() =>
   kasirProducts.value.filter(product =>
     String(kasirPriceDrafts.value[String(product.id)] ?? "") !== String(product.price)
@@ -423,8 +451,8 @@ async function loadMenuCategories() {
 async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
   if (!isAdmin() && !isBarista() && !isKitchen()) return;
   const productColumns = isKitchen()
-    ? "id, name, recipe_area, is_sold_out, menu_stock_limit, menu_stock_remaining"
-    : "id, name, price, recipe_area, image_url, is_sold_out, menu_stock_limit, menu_stock_remaining";
+    ? "id, name, recipe_area, variant_group_name, variant_group_is_sold_out, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining"
+    : "id, name, price, recipe_area, variant_group_name, variant_group_is_sold_out, image_url, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining";
   const { data, error } = await supabase
     .from("products")
     .select(productColumns)
@@ -436,18 +464,26 @@ async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
   const previousProducts = new Map(
     kasirProducts.value.map(product => [String(product.id), product])
   );
-  const nextProducts = data || [];
+  const nextProducts = (data || []).map(product => ({
+    ...product,
+    variant_group_is_sold_out: Boolean(product.variant_group_is_sold_out),
+    variant_stock_limit: Number(product.variant_stock_limit || 0),
+    variant_stock_remaining: Number(product.variant_stock_remaining || 0)
+  }));
   const nextStockDrafts = {};
+  const nextVariantStockDrafts = {};
   kasirPriceDrafts.value = Object.fromEntries(nextProducts.map(product => {
     const id = String(product.id);
     const previousProduct = previousProducts.get(id);
     const previousDraft = kasirPriceDrafts.value[id];
     nextStockDrafts[id] = kasirStockDrafts.value[id] ?? "";
+    nextVariantStockDrafts[id] = kasirVariantStockDrafts.value[id] ?? "";
     const hasUnsavedChange = previousProduct &&
       String(previousDraft ?? "") !== String(previousProduct.price);
     return [id, hasUnsavedChange ? previousDraft : String(product.price)];
   }));
   kasirStockDrafts.value = nextStockDrafts;
+  kasirVariantStockDrafts.value = nextVariantStockDrafts;
   kasirProducts.value = nextProducts;
 }
 
@@ -456,6 +492,112 @@ function kasirProductForRecipe(recipe) {
   return kasirProducts.value.find(product =>
     product.recipe_area === sharedRecipeArea.value && recipeKey(product.name) === name
   ) || null;
+}
+
+function openVariantGroupManager() {
+  if (!isAdmin() || applying.value) return;
+  closeVariantGroupEditor();
+  isManagingVariantGroups.value = true;
+}
+
+function closeVariantGroupManager() {
+  if (applying.value) return;
+  closeVariantGroupEditor();
+  isManagingVariantGroups.value = false;
+}
+
+function closeVariantGroupEditor() {
+  isEditingVariantGroup.value = false;
+  variantGroupOldName.value = "";
+  variantGroupNameDraft.value = "";
+  selectedVariantRecipeIds.value = [];
+  variantGroupSearch.value = "";
+}
+
+function editVariantGroup(group = null) {
+  if (!isAdmin() || applying.value) return;
+  isEditingVariantGroup.value = true;
+  variantGroupOldName.value = group?.name || "";
+  variantGroupNameDraft.value = group?.name || "";
+  selectedVariantRecipeIds.value = group
+    ? group.recipes.map(recipe => recipe.id)
+    : [];
+  variantGroupSearch.value = "";
+}
+
+function isVariantMenuDisabled(recipe) {
+  const selectedGroup = variantGroupOldName.value
+    ? recipeKey(variantGroupOldName.value)
+    : "";
+  const recipeGroup = recipeKey(recipe.variant_group_name);
+  if (recipeGroup && recipeGroup !== selectedGroup) return true;
+  if (selectedVariantRecipeIds.value.includes(recipe.id)) return false;
+
+  const selectedRecipe = sharedRecipes.value.find(item =>
+    selectedVariantRecipeIds.value.includes(item.id)
+  );
+  return Boolean(selectedRecipe && selectedRecipe.menu_group !== recipe.menu_group);
+}
+
+async function reloadVariantGroupData() {
+  await loadSharedRecipes();
+}
+
+async function saveVariantGroup() {
+  const name = String(variantGroupNameDraft.value || "").trim().replace(/\s+/g, " ");
+  if (!isAdmin() || !isEditingVariantGroup.value || applying.value || !supabase) return;
+  if (!name || name.length > 80) {
+    setStatus("Nama grup varian wajib diisi dan maksimal 80 karakter.", "error");
+    return;
+  }
+  if (selectedVariantRecipeIds.value.length < 2) {
+    setStatus("Pilih minimal dua menu untuk membuat grup varian.", "error");
+    return;
+  }
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_kasir_menu_variant_group", {
+      p_recipe_area: sharedRecipeArea.value,
+      p_old_group_name: variantGroupOldName.value || null,
+      p_new_group_name: name,
+      p_recipe_ids: selectedVariantRecipeIds.value
+    });
+    if (error) throw error;
+    await reloadVariantGroupData();
+    closeVariantGroupEditor();
+    setStatus(`Grup varian ${name} berhasil disimpan.`, "good");
+  } catch (error) {
+    reportError(error, "Gagal menyimpan grup varian: ");
+  } finally {
+    applying.value = false;
+  }
+}
+
+async function deleteVariantGroup(group) {
+  if (!isAdmin() || applying.value || !supabase) return;
+  const confirmed = await requestConfirmation(
+    `Hapus grup varian "${group.name}"? Menu tetap ada dan akan tampil sendiri-sendiri di Kasir.`,
+    { confirmLabel: "Hapus grup", tone: "danger" }
+  );
+  if (!confirmed) return;
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_kasir_menu_variant_group", {
+      p_recipe_area: sharedRecipeArea.value,
+      p_old_group_name: group.name,
+      p_new_group_name: null,
+      p_recipe_ids: []
+    });
+    if (error) throw error;
+    await reloadVariantGroupData();
+    setStatus(`Grup varian ${group.name} dihapus. Menu tetap tersedia sebagai menu terpisah.`, "good");
+  } catch (error) {
+    reportError(error, "Gagal menghapus grup varian: ");
+  } finally {
+    applying.value = false;
+  }
 }
 
 function getKasirProductImageUrl(imagePath) {
@@ -470,7 +612,7 @@ async function loadSharedRecipes() {
   const recipeArea = sharedRecipeArea.value;
   const { data, error } = await supabase
     .from("barista_recipes_shared")
-    .select("id, recipe_area, menu_group, name, category, ingredients, kasir_modifiers, is_prep_recipe, yield_quantity, yield_unit, source_name, is_active, updated_at")
+    .select("id, recipe_area, menu_group, variant_group_name, name, category, ingredients, kasir_modifiers, is_prep_recipe, yield_quantity, yield_unit, source_name, is_active, updated_at")
     .eq("recipe_area", recipeArea)
     .order("name", { ascending: true });
   if (error) throw error;
@@ -788,6 +930,7 @@ function startEditingRecipe(recipe) {
     name: recipe.name,
     category: recipe.category,
     menu_group: recipe.menu_group || inferMenuGroup(recipe.category),
+    variant_group_name: recipe.variant_group_name || "",
     is_prep_recipe: recipe.is_prep_recipe,
     yield_quantity: String(recipe.yield_quantity || 1),
     yield_unit: recipe.yield_unit || "porsi",
@@ -839,6 +982,7 @@ function startCreatingRecipe() {
     name: "",
     category: "",
     menu_group: sharedRecipeArea.value === "kitchen" ? "Makanan" : "Minuman",
+    variant_group_name: "",
     is_prep_recipe: canCreateSharedPrepRecipe(props.role),
     yield_quantity: "1",
     yield_unit: "porsi",
@@ -1185,6 +1329,7 @@ function closeRecipeEditor(force = false) {
     name: "",
     category: "",
     menu_group: "Minuman",
+    variant_group_name: "",
     is_prep_recipe: false,
     yield_quantity: "1",
     yield_unit: "porsi",
@@ -1216,6 +1361,9 @@ async function saveRecipeEdit() {
       ? String(recipeDraft.value.category || "").trim()
       : editingRecipe.value.category;
     const menuGroup = shared ? String(recipeDraft.value.menu_group || "") : "";
+    const variantGroupName = shared && !recipeDraft.value.is_prep_recipe
+      ? String(recipeDraft.value.variant_group_name || "").trim()
+      : "";
     const isPrepRecipe = shared && recipeDraft.value.is_prep_recipe;
     if (!recipeName || recipeName.length > 80) {
       throw new Error("Judul menu wajib diisi dan maksimal 80 karakter.");
@@ -1228,6 +1376,9 @@ async function saveRecipeEdit() {
     if (shared) {
       if (!["Makanan", "Minuman"].includes(menuGroup)) {
         throw new Error("Pilih kelompok menu Makanan atau Minuman.");
+      }
+      if (variantGroupName.length > 80) {
+        throw new Error("Nama grup varian maksimal 80 karakter.");
       }
       if (!isPrepRecipe && recipeCategory) {
         const existingCategory = menuCategories.value.find(item =>
@@ -1295,6 +1446,7 @@ async function saveRecipeEdit() {
         id: `${shared ? "shared" : "custom"}-${crypto.randomUUID()}`,
         ...(shared ? { recipe_area: sharedRecipeArea.value } : {}),
         ...(shared ? { menu_group: menuGroup } : {}),
+        ...(shared ? { variant_group_name: variantGroupName } : {}),
         ...(shared ? { is_prep_recipe: isPrepRecipe, yield_quantity: yieldQuantity, yield_unit: yieldUnit || "porsi" } : {}),
         name: recipeName,
         category: recipeCategory,
@@ -1327,6 +1479,7 @@ async function saveRecipeEdit() {
         id: editingRecipe.value.id,
         recipe_area: sharedRecipeArea.value,
         menu_group: menuGroup,
+        variant_group_name: variantGroupName,
         is_prep_recipe: isPrepRecipe,
         yield_quantity: isPrepRecipe ? yieldQuantity : 1,
         yield_unit: isPrepRecipe ? yieldUnit : "porsi",
@@ -1597,7 +1750,15 @@ function parseKasirPriceDraft(product) {
 }
 
 function parseKasirMenuStockDraft(product) {
-  const rawStock = String(kasirStockDrafts.value[String(product.id)] ?? "").trim();
+  return parseKasirStockValue(kasirStockDrafts.value[String(product.id)]);
+}
+
+function parseKasirVariantStockDraft(product) {
+  return parseKasirStockValue(kasirVariantStockDrafts.value[String(product.id)]);
+}
+
+function parseKasirStockValue(value) {
+  const rawStock = String(value ?? "").trim();
   if (!rawStock) return 0;
   const stock = Number(rawStock);
   return Number.isSafeInteger(stock) && stock >= 0 && stock <= MAX_KASIR_MENU_STOCK
@@ -1673,9 +1834,18 @@ async function saveMenuStock(recipe) {
       p_stock: stock
     });
     if (error) throw error;
-    product.menu_stock_limit = stock;
-    product.menu_stock_remaining = stock;
-    kasirStockDrafts.value[String(product.id)] = "";
+    const groupName = recipeKey(product.variant_group_name);
+    const affectedProducts = groupName
+      ? kasirProducts.value.filter(item =>
+          item.recipe_area === product.recipe_area &&
+          recipeKey(item.variant_group_name) === groupName
+        )
+      : [product];
+    for (const item of affectedProducts) {
+      item.menu_stock_limit = stock;
+      item.menu_stock_remaining = stock;
+      kasirStockDrafts.value[String(item.id)] = "";
+    }
     setStatus(
       stock === 0
         ? `Stok ${recipe.name} diatur unlimited.`
@@ -1684,6 +1854,40 @@ async function saveMenuStock(recipe) {
     );
   } catch (error) {
     reportError(error, `Gagal mengatur stok ${recipe.name}: `);
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
+}
+
+async function saveVariantMenuStock(recipe) {
+  const product = kasirProductForRecipe(recipe);
+  if (!canManageMenuAvailability() || !product?.variant_group_name || applying.value || !supabase) return;
+  const stock = parseKasirVariantStockDraft(product);
+  if (stock === null) {
+    reportError(`Stok varian ${recipe.name} harus berupa bilangan bulat antara 0 dan ${MAX_KASIR_MENU_STOCK}.`);
+    return;
+  }
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_barista_menu_availability", {
+      p_product_id: product.id,
+      p_action: "set_variant_stock",
+      p_stock: stock
+    });
+    if (error) throw error;
+    product.variant_stock_limit = stock;
+    product.variant_stock_remaining = stock;
+    kasirVariantStockDrafts.value[String(product.id)] = "";
+    setStatus(
+      stock === 0
+        ? `Batas stok varian ${recipe.name} diatur unlimited.`
+        : `Stok varian ${recipe.name} diatur menjadi ${stock}.`,
+      "good"
+    );
+  } catch (error) {
+    reportError(error, `Gagal mengatur stok varian ${recipe.name}: `);
   } finally {
     applying.value = false;
     refreshKasirProductsIfNeeded();
@@ -1702,7 +1906,8 @@ async function setMenuSoldOut(recipe, soldOut) {
     });
     if (error) throw error;
     product.is_sold_out = soldOut;
-    if (!soldOut) {
+    const hasSharedStock = Boolean(product.variant_group_name);
+    if (!soldOut && !hasSharedStock) {
       product.menu_stock_limit = 0;
       product.menu_stock_remaining = 0;
       kasirStockDrafts.value[String(product.id)] = "";
@@ -1710,7 +1915,9 @@ async function setMenuSoldOut(recipe, soldOut) {
     setStatus(
       soldOut
         ? `${recipe.name} ditandai Sold Out di Kasir.`
-        : `${recipe.name} tersedia kembali dengan stok unlimited.`,
+        : hasSharedStock
+          ? `${recipe.name} tersedia kembali; stok bersama tetap sama.`
+          : `${recipe.name} tersedia kembali dengan stok unlimited.`,
       "good"
     );
   } catch (error) {
@@ -1720,6 +1927,40 @@ async function setMenuSoldOut(recipe, soldOut) {
         ? `Gagal menandai ${recipe.name} Sold Out: `
         : `Gagal membatalkan Sold Out ${recipe.name}: `
     );
+  } finally {
+    applying.value = false;
+    refreshKasirProductsIfNeeded();
+  }
+}
+
+async function setVariantGroupSoldOut(recipe, soldOut) {
+  const product = kasirProductForRecipe(recipe);
+  if (!canManageMenuAvailability() || !product?.variant_group_name || applying.value || !supabase) return;
+  const groupName = recipeKey(product.variant_group_name);
+
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_barista_menu_availability", {
+      p_product_id: product.id,
+      p_action: soldOut ? "group_sold_out" : "group_cancel_sold_out"
+    });
+    if (error) throw error;
+    for (const item of kasirProducts.value) {
+      if (
+        item.recipe_area === product.recipe_area &&
+        recipeKey(item.variant_group_name) === groupName
+      ) {
+        item.variant_group_is_sold_out = soldOut;
+      }
+    }
+    setStatus(
+      soldOut
+        ? `Semua varian dalam grup ${product.variant_group_name} ditandai Sold Out.`
+        : `Sold Out grup ${product.variant_group_name} dibatalkan; status tiap varian dan stok tetap.`,
+      "good"
+    );
+  } catch (error) {
+    reportError(error, "Gagal mengatur Sold Out grup: ");
   } finally {
     applying.value = false;
     refreshKasirProductsIfNeeded();
@@ -2218,10 +2459,16 @@ onBeforeUnmount(() => {
         <p class="eyebrow">
           {{ mode === "salesUpload" ? translate("IMPOR CAFEKU · TESTING") : isTester() ? translate("SIMULASI LOKAL TESTING") : isAdmin() ? translate("KELOLA RESEP & HARGA KASIR") : `${translate("RESEP BERSAMA")} ${sharedRecipeArea === "kitchen" ? "KITCHEN" : "BARISTA"}` }}
         </p>
-        <h1>{{ mode === "recipes" ? `${translate("Resep")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}` : translate("Upload Penjualan") }}</h1>
+        <h1>{{ mode === "recipes"
+          ? isManagingVariantGroups
+            ? translate("Kelola Grup Varian")
+            : `${translate("Resep")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}`
+          : translate("Upload Penjualan") }}</h1>
         <p class="muted">
           {{ mode === "recipes"
-            ? isTester()
+            ? isManagingVariantGroups
+              ? translate("Gabungkan menu yang memakai stok dasar yang sama. Resep dan harga tiap menu tetap terpisah.")
+              : isTester()
               ? translate("Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep.")
               : isAdmin()
                 ? `${translate("Kelola menu")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, ${translate("takaran resep dan harga produk yang langsung digunakan Kasir.")}`
@@ -2235,7 +2482,25 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="mode === 'recipes'" class="recipe-header-actions">
         <button
-          v-if="isAdmin() || isTester() || canCreateSharedPrepRecipe(props.role)"
+          v-if="isManagingVariantGroups"
+          class="secondary-button"
+          type="button"
+          :disabled="applying"
+          @click="closeVariantGroupManager"
+        >
+          {{ translate("Kembali ke Resep") }}
+        </button>
+        <button
+          v-else-if="isAdmin()"
+          class="secondary-button"
+          type="button"
+          :disabled="applying"
+          @click="openVariantGroupManager"
+        >
+          {{ translate("Kelola Grup Varian") }}
+        </button>
+        <button
+          v-if="!isManagingVariantGroups && (isAdmin() || isTester() || canCreateSharedPrepRecipe(props.role))"
           class="secondary-button"
           type="button"
           :disabled="applying"
@@ -2244,7 +2509,7 @@ onBeforeUnmount(() => {
           {{ translate(canCreateSharedPrepRecipe(props.role) ? "Tambah Racikan" : "Tambah Menu / Racikan") }}
         </button>
         <button
-          v-if="isAdmin()"
+          v-if="!isManagingVariantGroups && isAdmin()"
           class="primary-button"
           type="button"
           :disabled="applying || !changedKasirProducts.length"
@@ -2254,7 +2519,7 @@ onBeforeUnmount(() => {
           <span v-if="changedKasirProducts.length">({{ changedKasirProducts.length }})</span>
         </button>
         <button
-          v-if="isTester()"
+          v-if="!isManagingVariantGroups && isTester()"
           class="secondary-button"
           type="button"
           :disabled="!recipeSaleCount || applying"
@@ -2264,7 +2529,7 @@ onBeforeUnmount(() => {
           {{ translate("Reset Terjual") }}
         </button>
         <button
-          v-if="isTester()"
+          v-if="!isManagingVariantGroups && isTester()"
           class="secondary-button"
           type="button"
           :disabled="!recipes.length || applying"
@@ -2278,6 +2543,205 @@ onBeforeUnmount(() => {
     <p v-if="statusMessage && statusType !== 'error'" class="notice" :class="statusType" role="status">{{ translate(statusMessage) }}</p>
 
     <template v-if="mode === 'recipes'">
+      <section v-if="isManagingVariantGroups" class="variant-groups-page">
+        <section class="card variant-group-create-card">
+          <header class="variant-groups-heading">
+            <div>
+              <h2>{{ translate("Grup varian") }} · {{ sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista" }}</h2>
+              <p class="muted">{{ translate("Satu menu hanya dapat menjadi anggota satu grup. Pilih menu dengan kelompok yang sama.") }}</p>
+            </div>
+            <button
+              v-if="!isEditingVariantGroup"
+              class="primary-button"
+              type="button"
+              :disabled="applying"
+              @click="editVariantGroup()"
+            >
+              {{ translate("Tambah grup varian") }}
+            </button>
+          </header>
+
+          <form v-if="isEditingVariantGroup" class="variant-group-form" @submit.prevent="saveVariantGroup">
+            <label>
+              {{ translate("Nama grup") }}
+              <input
+                v-model="variantGroupNameDraft"
+                maxlength="80"
+                :placeholder="translate('Contoh: Cheese Roll Stick')"
+                :disabled="applying"
+                required
+              />
+            </label>
+            <label>
+              {{ translate("Cari menu untuk dimasukkan") }}
+              <input
+                v-model="variantGroupSearch"
+                type="search"
+                :placeholder="translate('Nama menu')"
+                :disabled="applying"
+              />
+            </label>
+            <p class="muted">
+              {{ selectedVariantRecipeIds.length }} {{ translate("menu dipilih") }}.
+              {{ translate("Semua menu dalam grup harus berada pada kelompok Makanan atau Minuman yang sama.") }}
+            </p>
+            <div v-if="variantGroupMenuChoices.length" class="variant-group-menu-list">
+              <label
+                v-for="recipe in variantGroupMenuChoices"
+                :key="recipe.id"
+                class="variant-group-menu-option"
+                :class="{ disabled: isVariantMenuDisabled(recipe) }"
+              >
+                <input
+                  v-model="selectedVariantRecipeIds"
+                  type="checkbox"
+                  :value="recipe.id"
+                  :disabled="applying || isVariantMenuDisabled(recipe)"
+                />
+                <span>
+                  <strong>{{ recipe.name }}</strong>
+                  <small>{{ recipe.menu_group }} · {{ recipe.category || translate("Tanpa subkategori") }}</small>
+                </span>
+                <small
+                  v-if="recipe.variant_group_name && recipeKey(recipe.variant_group_name) !== recipeKey(variantGroupOldName)"
+                  class="variant-group-owner"
+                >
+                  {{ translate("Sudah masuk grup:") }} {{ recipe.variant_group_name }}
+                </small>
+              </label>
+            </div>
+            <p v-else class="muted">{{ translate("Tidak ada menu yang cocok.") }}</p>
+            <div class="variant-group-form-actions">
+              <button class="secondary-button" type="button" :disabled="applying" @click="closeVariantGroupEditor">
+                {{ translate("Batal") }}
+              </button>
+              <button class="primary-button" type="submit" :disabled="applying || selectedVariantRecipeIds.length < 2">
+                {{ applying ? translate("Menyimpan...") : translate("Simpan grup") }}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="card variant-group-list-card">
+          <div class="variant-groups-heading">
+            <h2>{{ translate("Daftar grup varian") }}</h2>
+            <span>{{ variantGroups.length }} {{ translate("grup") }}</span>
+          </div>
+          <p v-if="!variantGroups.length" class="muted">{{ translate("Belum ada grup varian. Tambahkan grup dan pilih minimal dua menu.") }}</p>
+          <div v-else class="variant-group-list">
+            <article v-for="group in variantGroups" :key="recipeKey(group.name)" class="variant-group-entry">
+              <header class="variant-group-entry-heading">
+                <div>
+                  <h3>{{ group.name }}</h3>
+                  <small>{{ group.recipes.length }} {{ translate("menu") }}</small>
+                </div>
+                <div class="variant-group-entry-actions">
+                  <button class="secondary-button" type="button" :disabled="applying" @click="editVariantGroup(group)">
+                    {{ translate("Edit") }}
+                  </button>
+                  <button class="archive-recipe-button" type="button" :disabled="applying" @click="deleteVariantGroup(group)">
+                    {{ translate("Hapus grup") }}
+                  </button>
+                </div>
+              </header>
+              <div class="variant-group-variants">
+                <article v-for="recipe in group.recipes" :key="recipe.id" class="variant-group-variant">
+                  <div>
+                    <strong>{{ recipe.name }}</strong>
+                    <small>{{ recipe.category || translate("Tanpa subkategori") }}</small>
+                  </div>
+                  <div v-if="kasirProductForRecipe(recipe)" class="variant-group-variant-availability">
+                    <small>
+                      {{ kasirProductForRecipe(recipe).variant_group_is_sold_out
+                        ? translate("Stok bersama Sold Out")
+                        : kasirProductForRecipe(recipe).is_sold_out
+                        ? translate("Sold Out")
+                        : kasirProductForRecipe(recipe).variant_stock_limit > 0 &&
+                            kasirProductForRecipe(recipe).variant_stock_remaining <= 0
+                          ? translate("Stok varian habis")
+                          : kasirProductForRecipe(recipe).menu_stock_limit > 0 &&
+                            kasirProductForRecipe(recipe).menu_stock_remaining <= 0
+                          ? translate("Stok bersama habis")
+                          : translate("Tersedia") }}
+                    </small>
+                    <small>
+                      {{ kasirProductForRecipe(recipe).variant_stock_limit > 0
+                        ? `${translate("Stok varian")}: ${kasirProductForRecipe(recipe).variant_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(recipe).variant_stock_limit}`
+                        : translate("Stok varian unlimited") }}
+                    </small>
+                    <input
+                      v-model="kasirVariantStockDrafts[String(kasirProductForRecipe(recipe).id)]"
+                      type="number"
+                      min="0"
+                      :max="MAX_KASIR_MENU_STOCK"
+                      step="1"
+                      :aria-label="`${translate('Atur stok varian')} ${recipe.name}`"
+                      :placeholder="translate('Kosong/0 = unlimited')"
+                      :disabled="applying"
+                    />
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="applying"
+                      @click="saveVariantMenuStock(recipe)"
+                    >
+                      {{ translate("Atur Stok Varian") }}
+                    </button>
+                    <button
+                      :class="kasirProductForRecipe(recipe).is_sold_out ? 'secondary-button' : 'sold-out-button'"
+                      type="button"
+                      :disabled="applying"
+                      @click="setMenuSoldOut(recipe, !kasirProductForRecipe(recipe).is_sold_out)"
+                    >
+                      {{ translate(kasirProductForRecipe(recipe).is_sold_out ? "Cancel Sold Out" : "Sold Out") }}
+                    </button>
+                  </div>
+                </article>
+              </div>
+              <div v-if="kasirProductForRecipe(group.recipes[0])" class="variant-group-stock">
+                <div>
+                  <strong>{{ translate("Stok bersama") }}</strong>
+                  <small>
+                    {{ kasirProductForRecipe(group.recipes[0]).menu_stock_limit > 0
+                      ? `${translate("Sisa")} ${kasirProductForRecipe(group.recipes[0]).menu_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(group.recipes[0]).menu_stock_limit}`
+                      : translate("Stok unlimited") }}
+                  </small>
+                  <small>{{ kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out
+                    ? translate("Stok bersama Sold Out untuk semua varian.")
+                    : translate("Sold Out bisa diatur per varian atau seluruh grup.") }}</small>
+                </div>
+                <div class="variant-group-stock-actions">
+                  <input
+                    v-model="kasirStockDrafts[String(kasirProductForRecipe(group.recipes[0]).id)]"
+                    type="number"
+                    min="0"
+                    :max="MAX_KASIR_MENU_STOCK"
+                    step="1"
+                    :aria-label="`${translate('Atur stok')} ${group.name}`"
+                    :placeholder="translate('Kosong/0 = unlimited')"
+                    :disabled="applying"
+                  />
+                  <button class="secondary-button" type="button" :disabled="applying" @click="saveMenuStock(group.recipes[0])">
+                    {{ translate("Atur Stok") }}
+                  </button>
+                  <button
+                    :class="kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out ? 'secondary-button' : 'sold-out-button'"
+                    type="button"
+                    :disabled="applying"
+                    @click="setVariantGroupSoldOut(group.recipes[0], !kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out)"
+                  >
+                    {{ translate(kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out
+                      ? "Batalkan Sold Out stok bersama"
+                      : "Sold Out stok bersama") }}
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+      </section>
+
+      <template v-else>
       <section v-if="isAdmin() && duplicateSharedRecipes.length" class="notice warning duplicate-recipes">
         <div>
           <strong>{{ translate("Ada resep dengan judul duplikat") }}</strong>
@@ -2434,12 +2898,39 @@ onBeforeUnmount(() => {
                   <span v-if="recipe.is_prep_recipe" class="muted">{{ translate("Racikan internal") }}</span>
                   <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-availability-editor">
                     <small class="recipe-availability-status">
-                      {{ kasirProductForRecipe(recipe).is_sold_out
+                      {{ kasirProductForRecipe(recipe).variant_group_is_sold_out
+                        ? translate("Stok bersama Sold Out")
+                        : kasirProductForRecipe(recipe).is_sold_out
                         ? translate("Sold Out")
-                        : kasirProductForRecipe(recipe).menu_stock_limit > 0
-                          ? `Sisa ${kasirProductForRecipe(recipe).menu_stock_remaining} dari ${kasirProductForRecipe(recipe).menu_stock_limit}`
-                          : translate("Stok unlimited") }}
+                        : kasirProductForRecipe(recipe).variant_stock_limit > 0 &&
+                            kasirProductForRecipe(recipe).variant_stock_remaining <= 0
+                          ? translate("Stok varian habis")
+                          : kasirProductForRecipe(recipe).menu_stock_limit > 0 &&
+                              kasirProductForRecipe(recipe).menu_stock_remaining <= 0
+                            ? translate("Stok bersama habis")
+                            : translate("Tersedia") }}
                     </small>
+                    <small v-if="kasirProductForRecipe(recipe).variant_group_name">
+                      {{ translate("Stok bersama:") }} {{ kasirProductForRecipe(recipe).variant_group_name }}
+                    </small>
+                    <small v-if="kasirProductForRecipe(recipe).variant_group_name">
+                      {{ kasirProductForRecipe(recipe).menu_stock_limit > 0
+                        ? `${translate("Stok bersama")}: ${kasirProductForRecipe(recipe).menu_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(recipe).menu_stock_limit}`
+                        : translate("Stok bersama unlimited") }}
+                    </small>
+                    <small v-if="kasirProductForRecipe(recipe).variant_group_name">
+                      {{ kasirProductForRecipe(recipe).variant_stock_limit > 0
+                        ? `${translate("Stok varian")}: ${kasirProductForRecipe(recipe).variant_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(recipe).variant_stock_limit}`
+                        : translate("Stok varian unlimited") }}
+                    </small>
+                    <button
+                      v-if="isAdmin() && kasirProductForRecipe(recipe).variant_group_name"
+                      class="secondary-button"
+                      type="button"
+                      :disabled="applying"
+                      @click="openVariantGroupManager"
+                    >{{ translate("Kelola grup") }}</button>
+                    <template v-if="!isAdmin() || !kasirProductForRecipe(recipe).variant_group_name">
                     <div class="recipe-availability-stock">
                       <input
                         v-model="kasirStockDrafts[String(kasirProductForRecipe(recipe).id)]"
@@ -2447,7 +2938,7 @@ onBeforeUnmount(() => {
                         min="0"
                         :max="MAX_KASIR_MENU_STOCK"
                         step="1"
-                        :aria-label="`${translate('Atur stok')} ${recipe.name}`"
+                        :aria-label="`${translate(kasirProductForRecipe(recipe).variant_group_name ? 'Atur stok bersama' : 'Atur stok')} ${recipe.name}`"
                         :placeholder="translate('Kosong/0 = unlimited')"
                         :disabled="applying"
                       />
@@ -2458,6 +2949,24 @@ onBeforeUnmount(() => {
                         @click="saveMenuStock(recipe)"
                       >{{ translate("Atur Stok") }}</button>
                     </div>
+                    <div v-if="kasirProductForRecipe(recipe).variant_group_name" class="recipe-availability-stock">
+                      <input
+                        v-model="kasirVariantStockDrafts[String(kasirProductForRecipe(recipe).id)]"
+                        type="number"
+                        min="0"
+                        :max="MAX_KASIR_MENU_STOCK"
+                        step="1"
+                        :aria-label="`${translate('Atur stok varian')} ${recipe.name}`"
+                        :placeholder="translate('Stok varian')"
+                        :disabled="applying"
+                      />
+                      <button
+                        class="secondary-button"
+                        type="button"
+                        :disabled="applying"
+                        @click="saveVariantMenuStock(recipe)"
+                      >{{ translate("Atur Stok Varian") }}</button>
+                    </div>
                     <button
                       :class="kasirProductForRecipe(recipe).is_sold_out ? 'secondary-button' : 'sold-out-button'"
                       type="button"
@@ -2466,6 +2975,18 @@ onBeforeUnmount(() => {
                     >
                       {{ translate(kasirProductForRecipe(recipe).is_sold_out ? "Cancel Sold Out" : "Sold Out") }}
                     </button>
+                    <button
+                      v-if="kasirProductForRecipe(recipe).variant_group_name"
+                      :class="kasirProductForRecipe(recipe).variant_group_is_sold_out ? 'secondary-button' : 'sold-out-button'"
+                      type="button"
+                      :disabled="applying"
+                      @click="setVariantGroupSoldOut(recipe, !kasirProductForRecipe(recipe).variant_group_is_sold_out)"
+                    >
+                      {{ translate(kasirProductForRecipe(recipe).variant_group_is_sold_out
+                        ? "Batalkan Sold Out stok bersama"
+                        : "Sold Out stok bersama") }}
+                    </button>
+                    </template>
                     <img
                       v-if="kasirProductForRecipe(recipe).image_url"
                       class="recipe-image-preview"
@@ -3115,6 +3636,7 @@ onBeforeUnmount(() => {
       <div v-if="isTester()" class="action-row">
         <span class="muted">{{ translate("Perubahan jumlah terjual langsung memperbarui Out di area inventory bahan; resep dan jumlah tetap tersimpan saat berpindah halaman.") }}</span>
       </div>
+      </template>
     </template>
 
     <template v-else>
@@ -3192,6 +3714,26 @@ onBeforeUnmount(() => {
 .eyebrow { margin: 0 0 5px; color: #64748b; font-size: .75rem; font-weight: 700; letter-spacing: .08em; }
 .muted { color: #64748b; }
 .card { min-width: 0; padding: 16px; border: 1px solid #dfe7eb; border-radius: 12px; background: #fff; }
+.variant-groups-page, .variant-group-form, .variant-group-list { display: grid; gap: 14px; }
+.variant-groups-heading, .variant-group-entry-heading, .variant-group-stock { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.variant-groups-heading h2, .variant-group-entry-heading h3 { margin: 0; }
+.variant-groups-heading p { margin: 5px 0 0; }
+.variant-group-menu-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; max-height: 420px; overflow-y: auto; }
+.variant-group-menu-option { display: flex !important; min-width: 0; align-items: center; gap: 10px !important; padding: 10px; border: 1px solid #dfe7eb; border-radius: 9px; background: #fff; cursor: pointer; }
+.variant-group-menu-option input[type="checkbox"] { width: 18px; min-width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; padding: 0; accent-color: #0f766e; }
+.variant-group-menu-option > span { display: grid; min-width: 0; gap: 3px; flex: 1; }
+.variant-group-menu-option small, .variant-group-owner { color: #64748b; font-size: .78rem; }
+.variant-group-menu-option.disabled { background: #f8fafc; cursor: not-allowed; opacity: .68; }
+.variant-group-form-actions, .variant-group-entry-actions, .variant-group-stock-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.variant-group-entry { display: grid; gap: 10px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; }
+.variant-group-entry-heading small, .variant-group-stock small { display: block; margin-top: 3px; color: #64748b; }
+.variant-group-variants { display: grid; gap: 8px; }
+.variant-group-variant { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.variant-group-variant > div:first-child, .variant-group-variant-availability { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.variant-group-variant-availability input { width: 130px; }
+.variant-group-variant small { color: #64748b; }
+.variant-group-stock { flex-wrap: wrap; padding-top: 10px; border-top: 1px solid #e8eef1; }
+.variant-group-stock-actions input { width: 150px !important; }
 .toolbar { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(180px, 1fr) auto; align-items: end; gap: 12px; }
 .toolbar-barista { grid-template-columns: minmax(180px, .8fr) minmax(220px, 1fr); }
 .toolbar-admin { grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(220px, 1fr); }
@@ -3291,6 +3833,8 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 720px) {
   .toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toolbar-admin { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .variant-groups-heading, .variant-group-entry-heading, .variant-group-stock { align-items: stretch; flex-direction: column; }
+  .variant-group-menu-list { grid-template-columns: 1fr; }
   .search-field { grid-column: 1 / -1; }
   .upload-toolbar { grid-template-columns: 1fr; }
   .recipe-details-fields { grid-template-columns: 1fr; }

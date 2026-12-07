@@ -149,6 +149,7 @@ create table if not exists public.barista_recipes_shared (
   ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
   kasir_modifiers jsonb not null default '[]'::jsonb
     check (jsonb_typeof(kasir_modifiers) = 'array'),
+  variant_group_name text,
   is_prep_recipe boolean not null default false,
   yield_quantity numeric not null default 1 check (yield_quantity > 0),
   yield_unit text not null default 'porsi' check (length(trim(yield_unit)) between 1 and 20),
@@ -171,6 +172,8 @@ alter table public.barista_recipes_shared
 alter table public.barista_recipes_shared
   add column if not exists kasir_modifiers jsonb not null default '[]'::jsonb
     check (jsonb_typeof(kasir_modifiers) = 'array');
+alter table public.barista_recipes_shared
+  add column if not exists variant_group_name text;
 alter table public.barista_recipes_shared
   drop constraint if exists barista_recipes_shared_category_check;
 alter table public.barista_recipes_shared
@@ -1835,6 +1838,10 @@ create table if not exists public.products (
   stock_sold integer not null default 0 check (stock_sold >= 0),
   menu_stock_limit integer not null default 0 check (menu_stock_limit >= 0),
   menu_stock_remaining integer not null default 0 check (menu_stock_remaining >= 0),
+  variant_stock_limit integer not null default 0 check (variant_stock_limit >= 0),
+  variant_stock_remaining integer not null default 0 check (variant_stock_remaining >= 0),
+  variant_group_name text,
+  variant_group_is_sold_out boolean not null default false,
   is_sold_out boolean not null default false,
   recipe_area text not null default 'barista'
     check (recipe_area in ('barista', 'kitchen')),
@@ -1861,6 +1868,16 @@ alter table public.products
 alter table public.products
   add column if not exists menu_stock_remaining integer not null default 0
     check (menu_stock_remaining >= 0);
+alter table public.products
+  add column if not exists variant_stock_limit integer not null default 0
+    check (variant_stock_limit >= 0);
+alter table public.products
+  add column if not exists variant_stock_remaining integer not null default 0
+    check (variant_stock_remaining >= 0);
+alter table public.products
+  add column if not exists variant_group_name text;
+alter table public.products
+  add column if not exists variant_group_is_sold_out boolean not null default false;
 alter table public.products
   add column if not exists is_sold_out boolean not null default false;
 update public.products as product
@@ -2070,12 +2087,18 @@ create table if not exists public.order_items (
   recipe_choices jsonb not null default '[]'::jsonb
     check (jsonb_typeof(recipe_choices) = 'array'),
   stock_reserved boolean not null default false,
+  variant_stock_reserved boolean not null default false,
+  stock_group_name text,
   created_at timestamptz not null default now()
 );
 alter table public.order_items
   add column if not exists notes text not null default '';
 alter table public.order_items
   add column if not exists stock_reserved boolean not null default false;
+alter table public.order_items
+  add column if not exists variant_stock_reserved boolean not null default false;
+alter table public.order_items
+  add column if not exists stock_group_name text;
 alter table public.order_items
   add column if not exists discount_amount numeric(14, 2) not null default 0
     check (discount_amount >= 0);
@@ -2973,6 +2996,7 @@ as $$
 declare
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
   target_area text;
+  target_group text;
 begin
   if actor_role not in ('barista', 'kitchen', 'admin', 'superadmin') then
     raise exception 'Role ini tidak memiliki akses untuk mengatur ketersediaan menu.';
@@ -2980,7 +3004,35 @@ begin
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk tidak valid.';
   end if;
-  target_area := case when actor_role in ('admin', 'superadmin') then 'barista' else actor_role end;
+  if actor_role in ('admin', 'superadmin') then
+    select recipe_area, nullif(trim(variant_group_name), '')
+    into target_area, target_group
+    from public.products
+    where id = p_product_id;
+  else
+    target_area := actor_role;
+    select nullif(trim(variant_group_name), '')
+    into target_group
+    from public.products
+    where id = p_product_id
+      and recipe_area = target_area;
+  end if;
+  if not found then
+    raise exception 'Menu tidak ditemukan atau berada di luar area yang dapat dikelola.';
+  end if;
+
+  perform product.id
+  from public.products as product
+  where product.recipe_area = target_area
+    and (
+      (target_group is null and product.id = p_product_id)
+      or (
+        target_group is not null
+        and lower(trim(product.variant_group_name)) = lower(target_group)
+      )
+    )
+  order by product.id
+  for update;
 
   if p_action = 'set_stock' then
     if p_stock is null or p_stock < 0 then
@@ -2990,26 +3042,54 @@ begin
     set menu_stock_limit = p_stock,
         menu_stock_remaining = p_stock,
         updated_at = now()
-    where id = p_product_id and recipe_area = target_area;
+    where recipe_area = target_area
+      and (
+        (target_group is null and id = p_product_id)
+        or (
+          target_group is not null
+          and lower(trim(variant_group_name)) = lower(target_group)
+        )
+      );
+  elsif p_action = 'set_variant_stock' then
+    if target_group is null then
+      raise exception 'Batas stok varian hanya tersedia untuk menu dalam grup.';
+    end if;
+    if p_stock is null or p_stock < 0 then
+      raise exception 'Stok varian harus berupa bilangan bulat nol atau lebih.';
+    end if;
+    update public.products
+    set variant_stock_limit = p_stock,
+        variant_stock_remaining = p_stock,
+        updated_at = now()
+    where recipe_area = target_area
+      and id = p_product_id;
   elsif p_action = 'sold_out' then
     update public.products
     set is_sold_out = true,
         updated_at = now()
-    where id = p_product_id and recipe_area = target_area;
+    where recipe_area = target_area
+      and id = p_product_id;
   elsif p_action = 'cancel_sold_out' then
     update public.products
     set is_sold_out = false,
-        menu_stock_limit = 0,
-        menu_stock_remaining = 0,
+        menu_stock_limit = case when target_group is null then 0 else menu_stock_limit end,
+        menu_stock_remaining = case when target_group is null then 0 else menu_stock_remaining end,
         updated_at = now()
-    where id = p_product_id and recipe_area = target_area;
+    where recipe_area = target_area
+      and id = p_product_id;
+  elsif p_action in ('group_sold_out', 'group_cancel_sold_out') then
+    if target_group is null then
+      raise exception 'Sold Out grup hanya tersedia untuk menu dalam grup varian.';
+    end if;
+    update public.products
+    set variant_group_is_sold_out = p_action = 'group_sold_out',
+        updated_at = now()
+    where recipe_area = target_area
+      and lower(trim(variant_group_name)) = lower(target_group);
   else
     raise exception 'Aksi ketersediaan menu tidak valid.';
   end if;
 
-  if not found then
-    raise exception 'Menu tidak ditemukan atau berada di luar area yang dapat dikelola.';
-  end if;
 end;
 $$;
 
@@ -3142,12 +3222,25 @@ begin
         and length(trim(menu.value ->> 'legacy_name')) not between 1 and 80
       )
       or coalesce(menu.value ->> 'recipe_area', p_recipe_area) <> p_recipe_area
+      or length(trim(coalesce(menu.value ->> 'variant_group_name', ''))) > 80
       or public.normalize_kasir_menu_group(
         menu.value ->> 'menu_group',
         menu.value ->> 'category'
       ) is null
   ) then
     raise exception 'Area, kelompok, judul, atau subkategori menu resep tidak valid.';
+  end if;
+  if exists (
+    select lower(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'))
+    from jsonb_array_elements(p_menus) as menu(value)
+    where nullif(trim(menu.value ->> 'variant_group_name'), '') is not null
+    group by lower(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'))
+    having count(distinct public.normalize_kasir_menu_group(
+      menu.value ->> 'menu_group',
+      menu.value ->> 'category'
+    )) > 1
+  ) then
+    raise exception 'Varian dalam satu grup harus berada pada kelompok menu yang sama.';
   end if;
   if exists (
     select public.normalize_kasir_recipe_name(menu.value ->> 'name')
@@ -3249,6 +3342,12 @@ begin
 
   update public.products as product
   set name = trim(menu.value ->> 'name'),
+      variant_group_name = nullif(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'), ''),
+      variant_group_is_sold_out = case
+        when nullif(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'), '') is null
+          then false
+        else product.variant_group_is_sold_out
+      end,
       category_id = category.id,
       menu_group = public.normalize_kasir_menu_group(
         menu.value ->> 'menu_group',
@@ -3274,7 +3373,8 @@ begin
       );
 
   insert into public.products (
-    name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, is_active
+    name, description, price, category_id, recipe_area, menu_group, shared_recipe_id,
+    variant_group_name, is_active
   )
   select trim(menu.value ->> 'name'), null, 0, category.id,
     p_recipe_area,
@@ -3282,7 +3382,9 @@ begin
       menu.value ->> 'menu_group',
       menu.value ->> 'category'
     ),
-    nullif(trim(menu.value ->> 'recipe_id'), ''), true
+    nullif(trim(menu.value ->> 'recipe_id'), ''),
+    nullif(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'), ''),
+    true
   from jsonb_array_elements(p_menus) as menu(value)
   left join public.categories as category
     on trim(coalesce(menu.value ->> 'category', '')) <> ''
@@ -3511,6 +3613,69 @@ begin
     )
     and product.is_active is distinct from false;
 
+  update public.products as product
+  set variant_group_name = nullif(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'), ''),
+      variant_group_is_sold_out = case
+        when nullif(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'), '') is null
+          then false
+        else product.variant_group_is_sold_out
+      end,
+      updated_at = now()
+  from jsonb_array_elements(p_menus) as menu(value)
+  where product.recipe_area = p_recipe_area
+    and product.is_active
+    and (
+      (
+        nullif(trim(menu.value ->> 'recipe_id'), '') is not null
+        and product.shared_recipe_id = trim(menu.value ->> 'recipe_id')
+      )
+      or (
+        product.shared_recipe_id is null
+        and public.normalize_kasir_recipe_name(product.name)
+          = public.normalize_kasir_recipe_name(menu.value ->> 'name')
+        and (
+          nullif(trim(menu.value ->> 'recipe_id'), '') is null
+          or not exists (
+            select 1
+            from public.products as assigned
+            where assigned.recipe_area = p_recipe_area
+              and assigned.shared_recipe_id = trim(menu.value ->> 'recipe_id')
+          )
+        )
+      )
+    )
+    and product.variant_group_name is distinct from
+      nullif(regexp_replace(trim(menu.value ->> 'variant_group_name'), '\s+', ' ', 'g'), '');
+
+  with grouped_stock as (
+    select
+      recipe_area,
+      lower(trim(variant_group_name)) as group_key,
+      coalesce(min(menu_stock_limit) filter (where menu_stock_limit > 0), 0) as stock_limit,
+      coalesce(min(menu_stock_remaining) filter (where menu_stock_limit > 0), 0) as stock_remaining,
+      bool_or(variant_group_is_sold_out) as group_is_sold_out
+    from public.products
+    where is_active
+      and nullif(trim(variant_group_name), '') is not null
+    group by recipe_area, lower(trim(variant_group_name))
+    having count(*) > 1
+  )
+  update public.products as product
+  set menu_stock_limit = grouped_stock.stock_limit,
+      menu_stock_remaining = least(grouped_stock.stock_remaining, grouped_stock.stock_limit),
+      variant_group_is_sold_out = grouped_stock.group_is_sold_out,
+      updated_at = now()
+  from grouped_stock
+  where product.is_active
+    and product.recipe_area = grouped_stock.recipe_area
+    and lower(trim(product.variant_group_name)) = grouped_stock.group_key
+    and (
+      product.menu_stock_limit is distinct from grouped_stock.stock_limit
+      or product.menu_stock_remaining is distinct from
+        least(grouped_stock.stock_remaining, grouped_stock.stock_limit)
+      or product.variant_group_is_sold_out is distinct from grouped_stock.group_is_sold_out
+    );
+
   return inserted_products;
 end;
 $$;
@@ -3526,6 +3691,201 @@ $$;
 
 alter function public.sync_kasir_products_from_barista_recipes(jsonb, text) owner to postgres;
 alter function public.sync_kasir_products_from_barista_recipes(jsonb) owner to postgres;
+
+create or replace function public.manage_kasir_menu_variant_group(
+  p_recipe_area text,
+  p_old_group_name text,
+  p_new_group_name text,
+  p_recipe_ids text[]
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  old_group_key text := case
+    when nullif(trim(p_old_group_name), '') is null then null
+    else lower(regexp_replace(trim(p_old_group_name), '\s+', ' ', 'g'))
+  end;
+  new_group_name text := case
+    when nullif(trim(p_new_group_name), '') is null then null
+    else regexp_replace(trim(p_new_group_name), '\s+', ' ', 'g')
+  end;
+  new_group_key text;
+  distinct_recipe_count integer;
+  menu_group_count integer;
+  menus jsonb;
+begin
+  if actor_role not in ('admin', 'superadmin') then
+    raise exception 'Hanya Admin yang dapat mengelola grup varian menu.';
+  end if;
+  if p_recipe_area not in ('barista', 'kitchen') then
+    raise exception 'Area resep untuk grup varian tidak valid.';
+  end if;
+  if old_group_key is null and new_group_name is null then
+    raise exception 'Nama grup varian wajib diisi.';
+  end if;
+  if old_group_key is not null and not exists (
+    select 1
+    from public.barista_recipes_shared as recipe
+    where recipe.recipe_area = p_recipe_area
+      and not recipe.is_prep_recipe
+      and recipe.is_active
+      and lower(regexp_replace(trim(recipe.variant_group_name), '\s+', ' ', 'g'))
+        = old_group_key
+  ) then
+    raise exception 'Grup varian tidak ditemukan atau sudah berubah.';
+  end if;
+
+  if new_group_name is null then
+    if cardinality(coalesce(p_recipe_ids, array[]::text[])) <> 0 then
+      raise exception 'Daftar menu untuk menghapus grup tidak valid.';
+    end if;
+    update public.products
+    set menu_stock_limit = variant_stock_limit,
+        menu_stock_remaining = variant_stock_remaining,
+        variant_stock_limit = 0,
+        variant_stock_remaining = 0,
+        updated_at = now()
+    where recipe_area = p_recipe_area
+      and lower(regexp_replace(trim(variant_group_name), '\s+', ' ', 'g'))
+        = old_group_key;
+    update public.barista_recipes_shared
+    set variant_group_name = null,
+        updated_by = auth.uid(),
+        updated_at = now()
+    where recipe_area = p_recipe_area
+      and not is_prep_recipe
+      and lower(regexp_replace(trim(variant_group_name), '\s+', ' ', 'g'))
+        = old_group_key;
+  else
+    if length(new_group_name) > 80 then
+      raise exception 'Nama grup varian maksimal 80 karakter.';
+    end if;
+    new_group_key := lower(new_group_name);
+    if old_group_key is null and cardinality(coalesce(p_recipe_ids, array[]::text[])) < 2 then
+      raise exception 'Pilih minimal dua menu untuk membuat grup varian.';
+    end if;
+    if cardinality(coalesce(p_recipe_ids, array[]::text[])) < 2
+      or cardinality(p_recipe_ids) > 500 then
+      raise exception 'Grup varian harus berisi minimal dua menu.';
+    end if;
+
+    select count(distinct selected.id), count(distinct selected.menu_group)
+    into distinct_recipe_count, menu_group_count
+    from public.barista_recipes_shared as selected
+    where selected.recipe_area = p_recipe_area
+      and selected.is_active
+      and not selected.is_prep_recipe
+      and selected.id = any(p_recipe_ids);
+    if distinct_recipe_count <> cardinality(p_recipe_ids) then
+      raise exception 'Ada menu terpilih yang tidak tersedia atau terduplikasi.';
+    end if;
+    if menu_group_count <> 1 then
+      raise exception 'Semua menu dalam grup harus berada pada kelompok menu yang sama.';
+    end if;
+    if exists (
+      select 1
+      from public.barista_recipes_shared as selected
+      where selected.recipe_area = p_recipe_area
+        and selected.is_active
+        and not selected.is_prep_recipe
+        and selected.id = any(p_recipe_ids)
+        and nullif(trim(selected.variant_group_name), '') is not null
+        and lower(regexp_replace(trim(selected.variant_group_name), '\s+', ' ', 'g'))
+          is distinct from old_group_key
+    ) then
+      raise exception 'Menu terpilih sudah menjadi anggota grup varian lain.';
+    end if;
+    if exists (
+      select 1
+      from public.barista_recipes_shared as existing
+      where existing.recipe_area = p_recipe_area
+        and existing.is_active
+        and not existing.is_prep_recipe
+        and lower(regexp_replace(trim(existing.variant_group_name), '\s+', ' ', 'g'))
+          = new_group_key
+        and (
+          old_group_key is null
+          or lower(regexp_replace(trim(existing.variant_group_name), '\s+', ' ', 'g'))
+            <> old_group_key
+        )
+    ) then
+      raise exception 'Nama grup varian sudah digunakan.';
+    end if;
+
+    if old_group_key is not null then
+      update public.products as product
+      set menu_stock_limit = product.variant_stock_limit,
+          menu_stock_remaining = product.variant_stock_remaining,
+          variant_stock_limit = 0,
+          variant_stock_remaining = 0,
+          updated_at = now()
+      where product.recipe_area = p_recipe_area
+        and lower(regexp_replace(trim(product.variant_group_name), '\s+', ' ', 'g'))
+          = old_group_key
+        and exists (
+          select 1
+          from public.barista_recipes_shared as detached
+          where detached.recipe_area = p_recipe_area
+            and not detached.is_prep_recipe
+            and lower(regexp_replace(trim(detached.variant_group_name), '\s+', ' ', 'g'))
+              = old_group_key
+            and not (detached.id = any(p_recipe_ids))
+            and (
+              product.shared_recipe_id = detached.id
+              or (
+                product.shared_recipe_id is null
+                and public.normalize_kasir_recipe_name(product.name)
+                  = public.normalize_kasir_recipe_name(detached.name)
+              )
+            )
+        );
+      update public.barista_recipes_shared
+      set variant_group_name = null,
+          updated_by = auth.uid(),
+          updated_at = now()
+      where recipe_area = p_recipe_area
+        and not is_prep_recipe
+        and lower(regexp_replace(trim(variant_group_name), '\s+', ' ', 'g'))
+          = old_group_key
+        and not (id = any(p_recipe_ids));
+    end if;
+    update public.barista_recipes_shared
+    set variant_group_name = new_group_name,
+        updated_by = auth.uid(),
+        updated_at = now()
+    where recipe_area = p_recipe_area
+      and is_active
+      and not is_prep_recipe
+      and id = any(p_recipe_ids);
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'recipe_id', recipe.id,
+    'name', recipe.name,
+    'category', recipe.category,
+    'recipe_area', recipe.recipe_area,
+    'menu_group', recipe.menu_group,
+    'variant_group_name', recipe.variant_group_name
+  ) order by recipe.name), '[]'::jsonb)
+  into menus
+  from public.barista_recipes_shared as recipe
+  where recipe.recipe_area = p_recipe_area
+    and recipe.is_active
+    and not recipe.is_prep_recipe;
+
+  perform public.sync_kasir_products_from_barista_recipes(menus, p_recipe_area);
+end;
+$$;
+alter function public.manage_kasir_menu_variant_group(text, text, text, text[])
+  owner to postgres;
+revoke all on function public.manage_kasir_menu_variant_group(text, text, text, text[])
+  from public, anon;
+grant execute on function public.manage_kasir_menu_variant_group(text, text, text, text[])
+  to authenticated;
 
 delete from public.products as product
 where product.recipe_area = 'barista'
@@ -5075,6 +5435,27 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       );
     end if;
 
+    perform product.id
+    from public.products as product
+    where product.id in (
+      select (entry.value ->> 'product_id')::bigint
+      from jsonb_array_elements(p_items) as entry(value)
+    )
+    or exists (
+      select 1
+      from public.products as requested
+      where requested.id in (
+        select (entry.value ->> 'product_id')::bigint
+        from jsonb_array_elements(p_items) as entry(value)
+      )
+        and nullif(trim(requested.variant_group_name), '') is not null
+        and product.recipe_area = requested.recipe_area
+        and lower(trim(product.variant_group_name))
+          = lower(trim(requested.variant_group_name))
+    )
+    order by product.id
+    for update;
+
     for requested_item in
       select (entry.value ->> 'product_id')::bigint as product_id,
             trim(coalesce(entry.value ->> 'notes', '')) as notes,
@@ -5100,6 +5481,9 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       if not product_row.is_active then
         raise exception 'Menu "%" sudah tidak aktif di Kasir.', product_row.name;
       end if;
+      if product_row.variant_group_is_sold_out then
+        raise exception 'Grup varian "%" sedang Sold Out.', product_row.variant_group_name;
+      end if;
       if product_row.is_sold_out then
         raise exception 'Menu "%" sedang Sold Out.', product_row.name;
       end if;
@@ -5107,6 +5491,11 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         and product_row.menu_stock_remaining < requested_item.quantity then
         raise exception 'Stok menu "%" tidak cukup. Tersedia %, dipesan %.',
           product_row.name, product_row.menu_stock_remaining, requested_item.quantity;
+      end if;
+      if product_row.variant_stock_limit > 0
+        and product_row.variant_stock_remaining < requested_item.quantity then
+        raise exception 'Stok varian "%" tidak cukup. Tersedia %, dipesan %.',
+          product_row.name, product_row.variant_stock_remaining, requested_item.quantity;
       end if;
       if product_row.price <= 0 then
         raise exception 'Harga menu "%" belum diatur. Atur harga di tabel products sebelum checkout.',
@@ -5165,19 +5554,37 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
 
       insert into public.order_items (
         order_id, product_id, product_name, quantity, price, subtotal, discount_amount,
-        promo_free_quantity, notes,
-        recipe_choices, stock_reserved
+        promo_free_quantity, notes, recipe_choices, stock_reserved,
+        variant_stock_reserved, stock_group_name
       ) values (
         order_row_id, product_row.id, product_row.name, requested_item.quantity,
         product_row.price, item_subtotal, promo_item_discount,
         requested_item.promo_free_quantity, requested_item.notes,
-        requested_item.recipe_choices, product_row.menu_stock_limit > 0
+        requested_item.recipe_choices,
+        product_row.menu_stock_limit > 0,
+        product_row.variant_stock_limit > 0,
+        coalesce(nullif(trim(product_row.variant_group_name), ''), '')
       )
       returning id into order_item_id;
 
       if product_row.menu_stock_limit > 0 then
+        if nullif(trim(product_row.variant_group_name), '') is not null then
+          update public.products
+          set menu_stock_remaining = menu_stock_remaining - requested_item.quantity,
+              updated_at = now()
+          where recipe_area = product_row.recipe_area
+            and lower(trim(variant_group_name))
+              = lower(trim(product_row.variant_group_name));
+        else
+          update public.products
+          set menu_stock_remaining = menu_stock_remaining - requested_item.quantity,
+              updated_at = now()
+          where id = product_row.id;
+        end if;
+      end if;
+      if product_row.variant_stock_limit > 0 then
         update public.products
-        set menu_stock_remaining = menu_stock_remaining - requested_item.quantity,
+        set variant_stock_remaining = variant_stock_remaining - requested_item.quantity,
             updated_at = now()
         where id = product_row.id;
       end if;
@@ -5973,6 +6380,7 @@ declare
   order_row public.orders%rowtype;
   consumption record;
   product_stock_item record;
+  variant_stock_item record;
   preview_row record;
   validation_row record;
   legacy_order_id bigint;
@@ -6293,22 +6701,93 @@ begin
   end loop;
 
   for product_stock_item in
-    select product_id, sum(quantity)::integer as quantity
-    from public.order_items
-    where order_id = p_order_id
-      and stock_reserved
-      and product_id is not null
-    group by product_id
-    order by product_id
+    select
+      min(item.product_id) as product_id,
+      sum(item.quantity)::integer as quantity,
+      max(case
+        when item.stock_group_name is null
+          then nullif(trim(product.variant_group_name), '')
+        else nullif(trim(item.stock_group_name), '')
+      end) as variant_group_name,
+      max(product.recipe_area) as recipe_area
+    from public.order_items as item
+    join public.products as product on product.id = item.product_id
+    where item.order_id = p_order_id
+      and item.stock_reserved
+      and item.product_id is not null
+    group by case
+      when coalesce(
+        case
+          when item.stock_group_name is null
+            then nullif(trim(product.variant_group_name), '')
+          else nullif(trim(item.stock_group_name), '')
+        end,
+        ''
+      ) = ''
+        then 'product|' || product.id::text
+      else 'group|' || product.recipe_area || '|' ||
+        lower(trim(case
+          when item.stock_group_name is null
+            then product.variant_group_name
+          else item.stock_group_name
+        end))
+    end
+    order by min(item.product_id)
+  loop
+    if product_stock_item.variant_group_name is not null then
+      update public.products
+      set menu_stock_remaining = least(
+            menu_stock_limit,
+            menu_stock_remaining + product_stock_item.quantity
+          ),
+          updated_at = now()
+      where recipe_area = product_stock_item.recipe_area
+        and lower(trim(variant_group_name))
+          = lower(product_stock_item.variant_group_name)
+        and menu_stock_limit > 0;
+    else
+      update public.products
+      set menu_stock_remaining = least(
+            menu_stock_limit,
+            menu_stock_remaining + product_stock_item.quantity
+          ),
+          updated_at = now()
+      where id = product_stock_item.product_id
+        and menu_stock_limit > 0;
+    end if;
+  end loop;
+
+  for variant_stock_item in
+    select item.product_id, sum(item.quantity)::integer as quantity
+    from public.order_items as item
+    join public.products as product on product.id = item.product_id
+    where item.order_id = p_order_id
+      and item.variant_stock_reserved
+      and item.product_id is not null
+      and product.variant_stock_limit > 0
+    group by item.product_id
+    order by item.product_id
   loop
     update public.products
-    set menu_stock_remaining = least(
-          menu_stock_limit,
-          menu_stock_remaining + product_stock_item.quantity
+    set variant_stock_remaining = least(
+          variant_stock_limit,
+          variant_stock_remaining + variant_stock_item.quantity
         ),
         updated_at = now()
-    where id = product_stock_item.product_id
-      and menu_stock_limit > 0;
+    where id = variant_stock_item.product_id
+      and variant_stock_limit > 0;
+    if not found then
+      update public.products
+      set menu_stock_remaining = least(
+            menu_stock_limit,
+            menu_stock_remaining + variant_stock_item.quantity
+          ),
+          updated_at = now()
+      where id = variant_stock_item.product_id
+        and variant_stock_limit = 0
+        and nullif(trim(variant_group_name), '') is null
+        and menu_stock_limit > 0;
+    end if;
   end loop;
 
   if order_row.reservation_id is not null and order_row.deposit_applied > 0 then
