@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
+  getNextShiftSelection,
   getShiftEndReportForRemoteUpdate,
   reconcileCashierShiftHistory
 } from "../src/domain/shiftHistory.js";
@@ -52,6 +53,12 @@ test("shift transactions compare instants across timezone offsets", () => {
   ];
 
   assert.deepEqual(filterOrdersForShift(orders, shift).map(order => order.id), ["inside"]);
+});
+
+test("deselecting a previous shift restores the active shift selection", () => {
+  assert.equal(getNextShiftSelection("previous", "previous", "active"), "active");
+  assert.equal(getNextShiftSelection("active", "previous", "active"), "previous");
+  assert.equal(getNextShiftSelection("previous", "previous"), "");
 });
 
 test("remote shift updates preserve the matching previous End Shift report", () => {

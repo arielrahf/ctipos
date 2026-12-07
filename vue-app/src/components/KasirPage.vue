@@ -40,6 +40,7 @@ import {
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
+  getNextShiftSelection,
   getShiftEndReportForRemoteUpdate,
   reconcileCashierShiftHistory
 } from "../domain/shiftHistory.js";
@@ -112,7 +113,6 @@ const emit = defineEmits(["logout", "language-change"]);
 
 const activeView = ref("menu");
 const activeReservation = ref(null);
-const menuDrawerOpen = ref(false);
 const searchQuery = ref("");
 const selectedMenuGroup = ref("Semua");
 const selectedSubcategory = ref("Semua");
@@ -3700,7 +3700,6 @@ function onSharedDataUpdated(event) {
 watch(activeView, view => {
   errorMessage.value = "";
   statusMessage.value = "";
-  menuDrawerOpen.value = false;
   if (view === "settings" && nativeBluetoothPrinting) void loadBluetoothPrinters();
   if (view === "shift") {
     void syncCashierShiftHistory().catch(error => {
@@ -3750,7 +3749,11 @@ function updateOnlineStatus() {
 }
 
 function toggleShiftSelection(shiftId) {
-  selectedShiftId.value = selectedShiftId.value === shiftId ? "" : shiftId;
+  selectedShiftId.value = getNextShiftSelection(
+    selectedShiftId.value,
+    shiftId,
+    currentShift.value?.id || ""
+  );
 }
 
 watch(historyDate, () => {
@@ -3791,13 +3794,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 <template>
   <main v-if="!cashierReady" class="kasir-startup-page">
     <header class="kasir-startup-header">
-      <div class="kasir-startup-brand">
-        <img :src="logoUrl" alt="KoPinisi Hub" />
-        <div>
-          <p>KOPINISI · POINT OF SALE</p>
-          <h1>{{ translate("Kasir") }}</h1>
-        </div>
-      </div>
+      <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-startup-logo" />
       <button class="kasir-logout" type="button" @click="emit('logout')">{{ translate("Keluar") }}</button>
     </header>
 
@@ -3868,30 +3865,90 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       'kasir-payment-view': activeView === 'payment'
     }"
   >
-    <header class="kasir-heading">
-      <div class="kasir-brand">
-        <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-brand-logo" />
-        <div>
-          <div class="kasir-brand-title">
-            <p class="kasir-eyebrow">KOPINISI · POINT OF SALE</p>
-          </div>
-          <h1>{{ translate("Kasir") }}</h1>
-        </div>
-      </div>
-      <div class="kasir-heading-actions">
-        <label class="kasir-language-control">
-          <select
-            :value="language"
-            :aria-label="translate('Pemilih bahasa')"
-            :disabled="languageSaving"
-            @change="emit('language-change', $event.target.value)"
-          >
-            <option value="id">ID</option>
-            <option value="en">EN</option>
-          </select>
-        </label>
+    <aside class="kasir-sidebar">
+      <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-sidebar-logo" />
+      <nav class="kasir-sidebar-nav" :aria-label="translate('Navigasi Kasir')">
         <button
-          v-if="activeView === 'payment'"
+          type="button"
+          class="kasir-sidebar-link"
+          :class="{ active: activeView === 'menu' || activeView === 'payment' }"
+          :aria-label="translate('Menu')"
+          :aria-current="activeView === 'menu' || activeView === 'payment' ? 'page' : undefined"
+          @click="activeView = 'menu'"
+        >
+          <span class="kasir-sidebar-icon" aria-hidden="true">☕</span>
+          <span>{{ translate("Menu") }}</span>
+        </button>
+        <button
+          type="button"
+          class="kasir-sidebar-link"
+          :class="{ active: activeView === 'reservations' }"
+          :aria-label="translate('Reservasi')"
+          :aria-current="activeView === 'reservations' ? 'page' : undefined"
+          @click="activeView = 'reservations'"
+        >
+          <span class="kasir-sidebar-icon" aria-hidden="true">▣</span>
+          <span>{{ translate("Reservasi") }}</span>
+        </button>
+        <button
+          type="button"
+          class="kasir-sidebar-link"
+          :class="{ active: activeView === 'history' }"
+          :aria-label="translate('Transaksi')"
+          :aria-current="activeView === 'history' ? 'page' : undefined"
+          @click="activeView = 'history'"
+        >
+          <span class="kasir-sidebar-icon" aria-hidden="true">▤</span>
+          <span>{{ translate("Transaksi") }}</span>
+        </button>
+        <button
+          type="button"
+          class="kasir-sidebar-link"
+          :class="{ active: activeView === 'shift' }"
+          :aria-label="translate('Shift karyawan')"
+          :aria-current="activeView === 'shift' ? 'page' : undefined"
+          @click="activeView = 'shift'"
+        >
+          <span class="kasir-sidebar-icon" aria-hidden="true">◷</span>
+          <span>{{ translate("Shift karyawan") }}</span>
+        </button>
+        <button
+          type="button"
+          class="kasir-sidebar-link"
+          :class="{ active: activeView === 'settings' }"
+          :aria-label="translate('Pengaturan')"
+          :aria-current="activeView === 'settings' ? 'page' : undefined"
+          @click="activeView = 'settings'"
+        >
+          <span class="kasir-sidebar-icon" aria-hidden="true">⚙</span>
+          <span>{{ translate("Pengaturan") }}</span>
+        </button>
+      </nav>
+      <button
+        class="kasir-sidebar-end-shift"
+        type="button"
+        :disabled="!currentShift"
+        @click="activeView = 'endShift'"
+      >
+        {{ translate("Akhiri Shift") }}
+      </button>
+      <label class="kasir-language-control">
+        <span class="sr-only">{{ translate("Pemilih bahasa") }}</span>
+        <select
+          :value="language"
+          :aria-label="translate('Pemilih bahasa')"
+          :disabled="languageSaving"
+          @change="emit('language-change', $event.target.value)"
+        >
+          <option value="id">ID</option>
+          <option value="en">EN</option>
+        </select>
+      </label>
+    </aside>
+
+    <div class="kasir-main-content">
+      <div v-if="activeView === 'payment'" class="kasir-payment-toolbar">
+        <button
           class="kasir-payment-header-back"
           type="button"
           :disabled="checkingOut || Boolean(completedOrder)"
@@ -3899,57 +3956,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         >
           ← {{ translate("Kembali ke keranjang") }}
         </button>
-        <button
-          class="kasir-menu-toggle"
-          type="button"
-          :aria-label="translate('Buka menu kasir')"
-          :aria-expanded="menuDrawerOpen"
-          :disabled="activeView === 'payment'"
-          @click="menuDrawerOpen = !menuDrawerOpen"
-        >
-          <span :class="{ open: menuDrawerOpen }"></span>
-          <span :class="{ open: menuDrawerOpen }"></span>
-          <span :class="{ open: menuDrawerOpen }"></span>
+      </div>
+
+      <div v-if="!isOnline" class="kasir-offline-notice" role="status" aria-live="polite">
+        <div>
+          <strong>{{ translate("Kasir sedang offline") }}</strong>
+          <span>{{ translate("Checkout butuh koneksi. Tekan Simpan order agar keranjang ini tersimpan di perangkat sebelum melayani pelanggan lain.") }}</span>
+        </div>
+        <button type="button" :disabled="syncing" @click="syncKasirData">
+          {{ translate(syncing ? "Menyambungkan..." : "Coba sambungkan & sinkronkan") }}
         </button>
       </div>
-    </header>
-
-    <div v-if="!isOnline" class="kasir-offline-notice" role="status" aria-live="polite">
-      <div>
-        <strong>{{ translate("Kasir sedang offline") }}</strong>
-        <span>{{ translate("Checkout butuh koneksi. Tekan Simpan order agar keranjang ini tersimpan di perangkat sebelum melayani pelanggan lain.") }}</span>
-      </div>
-      <button type="button" :disabled="syncing" @click="syncKasirData">
-        {{ translate(syncing ? "Menyambungkan..." : "Coba sambungkan & sinkronkan") }}
-      </button>
-    </div>
-
-    <Teleport to="body">
-      <Transition name="kasir-drawer">
-        <div
-          v-if="menuDrawerOpen"
-          class="kasir-drawer-backdrop"
-          @click.self="menuDrawerOpen = false"
-        >
-          <nav class="kasir-drawer" :aria-label="translate('Navigasi Kasir')">
-            <p class="kasir-drawer-title">{{ translate("Menu Kasir") }}</p>
-            <button type="button" :class="{ active: activeView === 'menu' }" @click="activeView = 'menu'">☕ {{ translate("Menu") }}</button>
-            <button type="button" :class="{ active: activeView === 'reservations' }" @click="activeView = 'reservations'">▣ {{ translate("Reservasi") }}</button>
-            <button type="button" :class="{ active: activeView === 'history' }" @click="activeView = 'history'">▤ {{ translate("Transaksi") }}</button>
-            <button type="button" :class="{ active: activeView === 'shift' }" @click="activeView = 'shift'">◷ {{ translate("Shift karyawan") }}</button>
-            <button type="button" :class="{ active: activeView === 'settings' }" @click="activeView = 'settings'">⚙ {{ translate("Pengaturan") }}</button>
-            <button
-              class="kasir-drawer-end-shift"
-              type="button"
-              :disabled="!currentShift"
-              @click="activeView = 'endShift'"
-            >
-              {{ translate("Akhiri Shift") }}
-            </button>
-          </nav>
-        </div>
-      </Transition>
-    </Teleport>
 
     <KasirPaymentPage
       v-if="activeView === 'payment'"
@@ -5516,6 +5533,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       </Transition>
     </Teleport>
 
+    </div>
   </main>
 </template>
 
@@ -5535,10 +5553,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   color: var(--kasir-ink);
 }
 .kasir-startup-header { display: flex; width: min(100%, 1100px); align-items: center; justify-content: space-between; gap: 16px; margin: 0 auto; }
-.kasir-startup-brand { display: flex; min-width: 0; align-items: center; gap: 12px; }
-.kasir-startup-brand img { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; }
-.kasir-startup-brand p { margin: 0; color: var(--kasir-muted); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
-.kasir-startup-brand h1 { margin: 3px 0 0; font-size: 25px; }
+.kasir-startup-logo { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; }
 .kasir-startup-card { width: min(100%, 460px); margin: auto; padding: clamp(22px, 5vw, 36px); border: 1px solid var(--kasir-border); border-radius: 16px; background: #fff; box-shadow: 0 18px 55px rgb(23 42 51 / 9%); }
 .kasir-startup-card form, .kasir-startup-progress, .kasir-startup-error { display: grid; gap: 14px; }
 .kasir-startup-card h2 { margin: 0; font-size: 23px; }
@@ -5564,34 +5579,122 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   --kasir-border: #dfe7e6;
   --kasir-ink: #172a33;
   --kasir-muted: #6b7b82;
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
   min-height: 100vh;
-  padding: clamp(16px, 2.4vw, 36px);
+  padding: 0;
   background:
     linear-gradient(160deg, rgba(216, 238, 230, 0.65), transparent 34rem),
     #f3f6f7;
   color: var(--kasir-ink);
 }
 
-.kasir-heading, .kasir-subheading, .kasir-menu-title {
+.kasir-subheading,
+.kasir-menu-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
 
-.kasir-brand { display: flex; min-width: 0; align-items: center; gap: 12px; }
-.kasir-brand-logo { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; }
-.kasir-heading { margin-bottom: 20px; }
-.kasir-heading h1 { margin: 3px 0 0; font-size: 25px; }
-.kasir-eyebrow { margin: 0; color: var(--kasir-primary); font-size: 11px; font-weight: 800; letter-spacing: .12em; }
-.kasir-heading-actions { display: flex; align-items: center; gap: 10px; }
+.kasir-sidebar {
+  display: flex;
+  min-height: calc(100vh - 16px);
+  min-height: calc(100dvh - 16px);
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 10px;
+  margin: 8px 0 8px 8px;
+  border: 1px solid var(--kasir-border);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.kasir-sidebar-logo {
+  width: 68px;
+  height: 60px;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+.kasir-sidebar-nav {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.kasir-sidebar-link {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 62px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 3px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--kasir-ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+}
+.kasir-sidebar-link::before {
+  position: absolute;
+  top: 50%;
+  left: -7px;
+  width: 3px;
+  height: 24px;
+  border-radius: 99px;
+  background: transparent;
+  content: "";
+  transform: translateY(-50%);
+}
+.kasir-sidebar-link > span:last-child { max-width: 100%; overflow-wrap: anywhere; }
+.kasir-sidebar-icon { font-size: 19px; line-height: 1; }
+.kasir-sidebar-link:hover,
+.kasir-sidebar-link.active { color: var(--kasir-primary-dark); }
+.kasir-sidebar-link.active::before { background: var(--kasir-primary); }
+.kasir-sidebar-link:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 2px; }
+.kasir-sidebar-end-shift {
+  width: 100%;
+  min-height: 56px;
+  margin-top: auto;
+  padding: 6px 3px;
+  border: 1px solid #f0c9c6;
+  border-radius: 9px;
+  background: #fff0ef;
+  color: #9f3430;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.kasir-sidebar-end-shift:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-sidebar .kasir-language-control { margin-top: 2px; }
+.kasir-main-content {
+  display: flex;
+  min-width: 0;
+  min-height: 100vh;
+  flex-direction: column;
+  padding: clamp(10px, 1.5vw, 20px);
+}
+.kasir-payment-toolbar { flex: 0 0 auto; margin-bottom: 12px; }
 .kasir-language-control { position: relative; display: inline-flex; align-items: center; color: #33464d; }
 .kasir-language-control::after { position: absolute; right: 3px; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; pointer-events: none; transform: translateY(-2px) rotate(45deg); }
 .kasir-language-control select { min-height: 34px; padding: 4px 17px 4px 2px; appearance: none; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 700; transition: color 150ms ease; }
 .kasir-language-control:hover { color: var(--kasir-primary); }
 .kasir-language-control select:focus-visible { outline: 0; text-decoration: underline; text-underline-offset: 4px; }
 .kasir-language-control select:disabled { cursor: wait; opacity: .6; }
-.kasir-brand-title { display: flex; align-items: center; gap: 12px; }
 .kasir-payment-header-back { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; }
 .kasir-payment-header-back:disabled { cursor: not-allowed; opacity: .55; }
 .kasir-categories { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -5619,24 +5722,6 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 }
 .kasir-logout { border-color: transparent; background: var(--kasir-soft); color: var(--kasir-primary-dark); font-weight: 700; }
 .kasir-logout:hover { background: #d7eee6; }
-.kasir-menu-toggle { display: grid; width: 44px; height: 44px; align-content: center; justify-items: center; gap: 5px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; }
-.kasir-menu-toggle span { display: block; width: 19px; height: 2px; border-radius: 2px; background: currentColor; transition: transform .2s ease, opacity .2s ease; }
-.kasir-menu-toggle span:first-child.open { transform: translateY(7px) rotate(45deg); }
-.kasir-menu-toggle span:nth-child(2).open { opacity: 0; }
-.kasir-menu-toggle span:last-child.open { transform: translateY(-7px) rotate(-45deg); }
-.kasir-menu-toggle:disabled { cursor: not-allowed; opacity: .55; }
-.kasir-drawer-backdrop { position: fixed; z-index: 1400; inset: 0; background: rgb(18 31 25 / 40%); }
-.kasir-drawer { position: absolute; top: 0; right: 0; display: flex; width: min(86vw, 330px); height: 100%; flex-direction: column; gap: 8px; padding: 24px 18px; background: #fff; box-shadow: -16px 0 42px rgb(0 0 0 / 15%); }
-.kasir-drawer-title { margin: 0 0 12px; color: var(--kasir-muted); font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
-.kasir-drawer button { min-height: 48px; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; text-align: left; }
-.kasir-drawer button:hover, .kasir-drawer button.active { background: var(--kasir-soft); color: var(--kasir-primary-dark); }
-.kasir-drawer .kasir-drawer-end-shift { margin-top: auto; border: 1px solid #f0c9c6; background: #fff0ef; color: #9f3430; }
-.kasir-drawer .kasir-drawer-end-shift:hover:not(:disabled) { background: #ffe4e1; color: #8e2925; }
-.kasir-drawer .kasir-drawer-end-shift:disabled { cursor: not-allowed; opacity: .55; }
-.kasir-drawer-enter-active, .kasir-drawer-leave-active { transition: opacity .2s ease; }
-.kasir-drawer-enter-active .kasir-drawer, .kasir-drawer-leave-active .kasir-drawer { transition: transform .24s cubic-bezier(.2, .8, .2, 1); }
-.kasir-drawer-enter-from, .kasir-drawer-leave-to { opacity: 0; }
-.kasir-drawer-enter-from .kasir-drawer, .kasir-drawer-leave-to .kasir-drawer { transform: translateX(100%); }
 .kasir-notice { margin: 12px 0; padding: 11px 13px; border-radius: 9px; font-size: 13px; }
 .kasir-notice.error { background: #fff0ef; color: #9f3430; }
 .kasir-notice.success { background: #eff6f4; color: #31574e; }
@@ -5998,9 +6083,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-popup-enter-active,
   .kasir-popup-leave-active,
   .kasir-popup-enter-active .kasir-customization-dialog,
-  .kasir-popup-leave-active .kasir-customization-dialog,
-  .kasir-drawer-enter-active,
-  .kasir-drawer-leave-active {
+  .kasir-popup-leave-active .kasir-customization-dialog {
     transition-duration: .01ms;
   }
 }
@@ -6012,21 +6095,37 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
 @media (min-width: 761px) {
   .kasir-page.kasir-menu-view {
-    display: flex;
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
     height: 100vh;
     height: 100dvh;
     min-height: 0;
-    flex-direction: column;
     overflow: hidden;
   }
 
   .kasir-page.kasir-payment-view {
-    display: flex;
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
     height: 100vh;
     height: 100dvh;
     min-height: 0;
-    flex-direction: column;
     overflow: hidden;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-sidebar,
+  .kasir-page.kasir-payment-view .kasir-sidebar {
+    min-height: 0;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-main-content,
+  .kasir-page.kasir-payment-view .kasir-main-content {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-main-content {
+    padding-left: 8px;
+    padding-right: 8px;
   }
 
   .kasir-page.kasir-payment-view .kasir-payment-layout {
@@ -6073,12 +6172,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 }
 
 @media (min-width: 761px) and (max-width: 1300px) {
-  .kasir-page.kasir-menu-view {
-    padding: clamp(8px, 1vw, 14px);
-  }
-
   .kasir-page.kasir-menu-view .kasir-layout {
-    grid-template-columns: minmax(0, 1fr) clamp(320px, 35vw, 380px);
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 340px);
     gap: 8px;
   }
 
@@ -6144,6 +6239,24 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   }
 }
 
+@media (min-width: 1050px) {
+  .kasir-page.kasir-menu-view .kasir-products {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1050px) and (max-width: 1400px) {
+  .kasir-page.kasir-menu-view .kasir-products {
+    grid-template-columns: repeat(4, minmax(0, min(185px, calc((100% - 21px) / 4))));
+    justify-content: space-between;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product {
+    min-height: 150px;
+    aspect-ratio: 1.2;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kasir-summary-toggle-caret, .kasir-summary-breakdown { transition: none; }
 }
@@ -6156,10 +6269,26 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     overflow: visible;
   }
 
+  .kasir-page.kasir-menu-view .kasir-main-content {
+    min-height: 0;
+    overflow: visible;
+  }
+
   .kasir-page.kasir-menu-view .kasir-layout {
     flex: 0 0 auto;
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+@media (max-width: 760px) {
+  .kasir-page { grid-template-columns: 76px minmax(0, 1fr); }
+  .kasir-sidebar { gap: 10px; padding: 12px 7px; }
+  .kasir-sidebar-logo { width: 58px; height: 52px; }
+  .kasir-sidebar-nav { gap: 7px; }
+  .kasir-sidebar-link { min-height: 56px; font-size: 9px; }
+  .kasir-sidebar-icon { font-size: 17px; }
+  .kasir-sidebar-end-shift { min-height: 50px; font-size: 9px; }
+  .kasir-main-content { padding: 10px; }
 }
 
 @media (max-width: 600px) {
@@ -6168,15 +6297,20 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-printer-settings-content { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .kasir-offline-notice { align-items: stretch; flex-direction: column; }
   .kasir-offline-notice button { width: 100%; }
-  .kasir-heading { align-items: center; flex-direction: row; }
   .kasir-subheading { align-items: flex-start; flex-direction: column; }
-  .kasir-heading-actions { width: auto; align-items: center; flex-direction: row; }
-  .kasir-brand-logo { width: 54px; }
-  .kasir-eyebrow { font-size: 9px; }
-  .kasir-brand-title { flex-wrap: wrap; gap: 5px; }
   .kasir-logout { min-height: 32px; padding: 5px 9px; }
   .kasir-menu, .kasir-cart, .kasir-orders { padding: 13px; }
   .kasir-products { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 420px) {
+  .kasir-page { grid-template-columns: 58px minmax(0, 1fr); }
+  .kasir-sidebar { gap: 8px; padding: 10px 4px; }
+  .kasir-sidebar-logo { width: 48px; height: 44px; }
+  .kasir-sidebar-link { min-height: 48px; padding: 4px 1px; }
+  .kasir-sidebar-link > span:last-child { display: none; }
+  .kasir-sidebar-end-shift { min-height: 44px; padding: 4px 1px; font-size: 8px; }
+  .kasir-main-content { padding: 8px; }
 }
 
 @media print {

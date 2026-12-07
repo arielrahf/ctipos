@@ -540,6 +540,7 @@ test("crew tickets group drinks before food regardless of cart order", () => {
     assert.ok(drinksHeading < drinkItem);
     assert.ok(drinkItem < foodHeading);
     assert.ok(foodHeading < foodItem);
+    assert.match(ticket, /Ice Chocolate +x 1\n\nMakanan:/);
   }
 });
 

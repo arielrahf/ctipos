@@ -412,7 +412,8 @@ export function formatCrewTicket(order, paperWidthMm = 58) {
     "-".repeat(columns)
   ];
 
-  for (const group of getCrewTicketItemGroups(items)) {
+  for (const [index, group] of getCrewTicketItemGroups(items).entries()) {
+    if (index > 0) lines.push("");
     lines.push(`${group.title}:`);
     for (const item of group.items) {
       lines.push(...crewItemLines(item, wrapText, columns));
@@ -782,7 +783,8 @@ export function formatCrewTicketEscPos(order, paperWidthMm = 58) {
   builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   builder.divider();
 
-  for (const group of getCrewTicketItemGroups(items)) {
+  for (const [index, group] of getCrewTicketItemGroups(items).entries()) {
+    if (index > 0) builder.line();
     builder.lines(wrapThermalText(`${group.title}:`, columns), { bold: true });
     for (const item of group.items) {
       builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });

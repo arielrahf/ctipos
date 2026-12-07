@@ -70,6 +70,11 @@ export function filterOrdersForShift(orders, shift, fallbackEmployeeId = "") {
   });
 }
 
+export function getNextShiftSelection(selectedShiftId, clickedShiftId, activeShiftId = "") {
+  if (selectedShiftId !== clickedShiftId) return clickedShiftId;
+  return activeShiftId || "";
+}
+
 export function getShiftEndReportForRemoteUpdate(remoteShiftId, matchingShift, previousShift) {
   if (matchingShift?.id === remoteShiftId && matchingShift.endShiftReport) {
     return matchingShift.endShiftReport;
