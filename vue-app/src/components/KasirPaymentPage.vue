@@ -22,6 +22,7 @@ const props = defineProps({
   methodsLoading: { type: Boolean, default: false },
   methodsError: { type: String, default: "" },
   processing: { type: Boolean, default: false },
+  canCheckout: { type: Boolean, default: true },
   completed: { type: Boolean, default: false },
   nativePrinting: { type: Boolean, default: false },
   printing: { type: Boolean, default: false }
@@ -257,7 +258,7 @@ const cashShortfall = computed(() =>
           <button
             class="kasir-checkout"
             type="button"
-            :disabled="(amountDue > 0 && (!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError))) || processing || (isCashMethod && cashShortfall > 0)"
+            :disabled="!canCheckout || (amountDue > 0 && (!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError))) || processing || (isCashMethod && cashShortfall > 0)"
             @click="emit('confirm')"
           >
             {{ processing ? translate("Menyimpan pesanan...") : `${translate("Konfirmasi")} · ${formatRupiah(amountDue)}` }}

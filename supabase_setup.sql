@@ -2530,6 +2530,8 @@ begin
     'total_sales',
       coalesce((select sum(order_row.total) from filtered_orders as order_row), 0)
         - coalesce((select sum(refund.amount) from filtered_refunds as refund), 0),
+    'refund_count',
+      (select count(*) from filtered_refunds),
     'order_count',
       (select count(*) from filtered_orders),
     'average_order',

@@ -148,6 +148,7 @@ const dashboardSalesChartError = ref("");
 const dashboardSalesChartLoadedYear = ref(null);
 const dashboardSales = ref({
   total_sales: 0,
+  refund_count: 0,
   order_count: 0,
   items_sold: 0,
   daily_sales: [],
@@ -578,6 +579,7 @@ async function loadDashboardSales(period = dashboardSalesPeriod.value) {
 
     dashboardSales.value = {
       total_sales: validSalesNumber(data.total_sales, "omzet"),
+      refund_count: validSalesNumber(data.refund_count ?? 0, "jumlah refund"),
       order_count: validSalesNumber(data.order_count, "jumlah transaksi"),
       items_sold: validSalesNumber(data.items_sold, "jumlah menu terjual"),
       daily_sales: data.daily_sales.map(day => ({
@@ -2423,7 +2425,7 @@ onUnmounted(() => {
             <template v-else>
               <div class="dashboard-sales-stats">
                 <article class="card dashboard-sales-stat highlight">
-                  <small>{{ translate("Penjualan setelah refund") }}</small>
+                  <small>{{ translate(dashboardSales.refund_count > 0 ? "Penjualan setelah refund" : "Penjualan") }}</small>
                   <strong>{{ formatCurrency(dashboardSales.total_sales) }}</strong>
                 </article>
                 <article class="card dashboard-sales-stat">

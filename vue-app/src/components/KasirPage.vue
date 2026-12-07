@@ -2953,6 +2953,10 @@ function saveCustomerDetails() {
 }
 
 function checkout() {
+  if (!isOnline.value) {
+    errorMessage.value = "Kasir sedang offline. Simpan order sementara dan checkout setelah tersambung kembali.";
+    return;
+  }
   if (
     activeReservation.value?.bill_mode === "open_bill" &&
     activeReservation.value.pending_orders?.length &&
@@ -3084,6 +3088,10 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
 }
 
 async function confirmPayment() {
+  if (!isOnline.value) {
+    errorMessage.value = "Kasir sedang offline. Pembayaran belum disimpan. Kembali ke keranjang dan simpan order sementara.";
+    return;
+  }
   if (
     !cart.value.length ||
     checkingOut.value ||
@@ -3524,10 +3532,12 @@ async function syncKasirData() {
     if (results.some(success => !success)) {
       throw new Error("Sebagian data gagal dimuat. Periksa pesan kesalahan dan coba lagi.");
     }
+    isOnline.value = true;
     lastSyncAt.value = new Date().toISOString();
     statusMessage.value = `Sinkronisasi selesai · ${formatTimestamp(lastSyncAt.value)}.`;
   } catch (error) {
     console.error("Sinkronisasi Kasir gagal:", error);
+    isOnline.value = false;
     errorMessage.value = `Sinkronisasi gagal: ${error.message}`;
   } finally {
     syncing.value = false;
@@ -3735,7 +3745,8 @@ onUnmounted(() => {
 });
 
 function updateOnlineStatus() {
-  isOnline.value = navigator.onLine;
+  isOnline.value = false;
+  if (navigator.onLine) void syncKasirData();
 }
 
 function toggleShiftSelection(shiftId) {
@@ -3903,6 +3914,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       </div>
     </header>
 
+    <div v-if="!isOnline" class="kasir-offline-notice" role="status" aria-live="polite">
+      <div>
+        <strong>{{ translate("Kasir sedang offline") }}</strong>
+        <span>{{ translate("Checkout butuh koneksi. Tekan Simpan order agar keranjang ini tersimpan di perangkat sebelum melayani pelanggan lain.") }}</span>
+      </div>
+      <button type="button" :disabled="syncing" @click="syncKasirData">
+        {{ translate(syncing ? "Menyambungkan..." : "Coba sambungkan & sinkronkan") }}
+      </button>
+    </div>
+
     <Teleport to="body">
       <Transition name="kasir-drawer">
         <div
@@ -3941,6 +3962,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       :methods-loading="paymentMethodsLoading"
       :methods-error="paymentMethodsError"
       :processing="checkingOut"
+      :can-checkout="isOnline"
       :completed="Boolean(completedOrder)"
       :native-printing="nativeBluetoothPrinting"
       :printing="printerActionPending === 'customer'"
@@ -4280,10 +4302,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <button
             class="kasir-checkout"
             type="button"
-            :disabled="!cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut || (Boolean(appliedPromotion) && !promotionCalculation.valid)"
+            :disabled="!isOnline || !cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut || (Boolean(appliedPromotion) && !promotionCalculation.valid)"
             @click="checkout"
           >
-            {{ checkingOut ? "Memproses..." : "Checkout" }}
+            {{ !isOnline ? translate("Checkout setelah online") : checkingOut ? "Memproses..." : "Checkout" }}
           </button>
         </div>
       </aside>
@@ -4730,7 +4752,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <p v-if="lastSyncAt">{{ translate("Sinkron terakhir:") }} {{ formatTimestamp(lastSyncAt) }}</p>
         <p v-else>{{ translate("Belum ada sinkronisasi manual pada sesi ini.") }}</p>
         <button class="kasir-checkout" type="button" :disabled="syncing" @click="syncKasirData">
-          {{ translate(syncing ? "Menyinkronkan..." : "Sinkronkan sekarang") }}
+          {{ translate(syncing ? "Menyambungkan..." : isOnline ? "Sinkronkan sekarang" : "Coba sambungkan & sinkronkan") }}
         </button>
       </section>
     </section>
@@ -5618,6 +5640,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-notice { margin: 12px 0; padding: 11px 13px; border-radius: 9px; font-size: 13px; }
 .kasir-notice.error { background: #fff0ef; color: #9f3430; }
 .kasir-notice.success { background: #eff6f4; color: #31574e; }
+.kasir-offline-notice { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: -6px 0 16px; padding: 12px 14px; border: 1px solid #efcf9b; border-radius: 10px; background: #fff8e9; color: #73531b; }
+.kasir-offline-notice > div { display: grid; gap: 3px; }
+.kasir-offline-notice span { font-size: 13px; line-height: 1.4; }
+.kasir-offline-notice button { flex: 0 0 auto; min-height: 38px; padding: 8px 12px; border: 1px solid #d5b875; border-radius: 8px; background: #fff; color: #634714; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; }
+.kasir-offline-notice button:disabled { cursor: wait; opacity: .6; }
 .kasir-layout { display: grid; min-height: calc(100vh - 145px); grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: stretch; }
 .kasir-menu, .kasir-cart, .kasir-orders {
   min-width: 0;
@@ -6139,6 +6166,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-printer-settings-overlay { padding: 8px; }
   .kasir-printer-settings-dialog { gap: 12px; padding: 14px; }
   .kasir-printer-settings-content { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .kasir-offline-notice { align-items: stretch; flex-direction: column; }
+  .kasir-offline-notice button { width: 100%; }
   .kasir-heading { align-items: center; flex-direction: row; }
   .kasir-subheading { align-items: flex-start; flex-direction: column; }
   .kasir-heading-actions { width: auto; align-items: center; flex-direction: row; }

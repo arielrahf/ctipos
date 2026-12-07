@@ -9,6 +9,7 @@ import {
   formatSignedVariance,
   getInventoryShiftAccess,
   inventoryColumns,
+  mergeInventoryOpeningStock,
   mergeInventoryDraftItems,
   jakartaMinuteOfDay,
   normalizeInventoryColumnLayout,
@@ -214,11 +215,12 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
       )
       : !Object.prototype.hasOwnProperty.call(local, "draftShift") && !closing
   );
-  const finalItems = localIsDraft
+  const draftItems = localIsDraft
     ? ensureCustomFields(
       createInventoryItems(catalog.value, local.items || [], opening?.items || currentItems)
     )
     : currentItems;
+  const finalItems = mergeInventoryOpeningStock(draftItems, opening?.items || []);
   const day = {
     type: "daily",
     date,

@@ -347,6 +347,19 @@ export function createInventoryItems(catalog, existingItems = [], previousItems 
   });
 }
 
+export function mergeInventoryOpeningStock(items, openingItems = []) {
+  const openingByName = new Map(
+    (Array.isArray(openingItems) ? openingItems : [])
+      .filter(item => item?.name && Object.prototype.hasOwnProperty.call(item, "opening"))
+      .map(item => [item.name, item.opening])
+  );
+  return (Array.isArray(items) ? items : []).map(item =>
+    openingByName.has(item.name)
+      ? { ...item, opening: openingByName.get(item.name) }
+      : { ...item }
+  );
+}
+
 function inventoryValueOrNull(value) {
   if (value === "" || value === null || value === undefined) return null;
   const parsed = Number(String(value).trim().replace(/\s/g, "").replace(",", "."));

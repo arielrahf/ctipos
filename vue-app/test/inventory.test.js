@@ -15,6 +15,7 @@ import {
   getInventoryShiftAccess,
   inventoryExportColumnDescriptors,
   inventoryColumns,
+  mergeInventoryOpeningStock,
   mergeInventoryDraftItems,
   normalizeInventoryColumnLayout,
   isSundayDate,
@@ -39,6 +40,25 @@ import {
   recipeOutIsLocked,
   resolveRecipeInventoryItem
 } from "../src/domain/recipes.js";
+
+test("current inventory keeps submitted opening stock when movement snapshots omit it", () => {
+  const merged = mergeInventoryOpeningStock(
+    [
+      { name: "EVAPORATED", opening: "", out: 30 },
+      { name: "CONDENSEND (SKM)", opening: undefined, out: 20 },
+      { name: "FRESH MILK", opening: 1510, out: 0 }
+    ],
+    [
+      { name: "EVAPORATED", opening: 3080 },
+      { name: "CONDENSEND (SKM)", opening: 0 }
+    ]
+  );
+
+  assert.equal(merged[0].opening, 3080);
+  assert.equal(merged[0].out, 30);
+  assert.equal(merged[1].opening, 0);
+  assert.equal(merged[2].opening, 1510);
+});
 
 test("staff access follows role, shift schedule, and Sunday rules without clock limits", () => {
   assert.deepEqual(
