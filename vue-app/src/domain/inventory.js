@@ -607,12 +607,16 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
         if (!item.name || String(item.name).toLowerCase().includes("token")) continue;
         const ending = inventoryValueOrNull(item.ending);
         if (ending !== null) stock.set(item.name, Math.max(0, ending));
-        else if (stock.has(item.name)) {
-          const movementItem = (day.movementItems.length
-            ? day.movementItems
-            : day.openingItems || []
-          ).find(row => row.name === item.name);
-          if (movementItem && !movementAfterClose) {
+        else {
+          const opening = inventoryValueOrNull(item.opening);
+          if (opening !== null) stock.set(item.name, Math.max(0, opening));
+          if (stock.has(item.name)) {
+            const movementItem = movementAfterClose
+              ? item
+              : (day.movementItems.length
+                ? day.movementItems
+                : day.openingItems || []
+              ).find(row => row.name === item.name) || item;
             stock.set(item.name, Math.max(0,
               stock.get(item.name) +
               inventoryNumber(movementItem.in) -
