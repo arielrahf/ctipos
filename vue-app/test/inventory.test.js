@@ -306,22 +306,24 @@ test("stock carries through a day without Opening and includes its submitted mov
   assert.equal(records[1].nextOpeningItems[0].ending, 88);
 });
 
-test("Closing snapshot carries stock forward when that day has no Opening submission or ending count", () => {
-  const [day] = buildInventoryHistoryRecords([{
-    operational_date: "2026-12-01",
-    area: "barista",
-    shift: "Closing",
-    submitted_at: "2026-12-01T16:48:31Z",
-    is_submitted: true,
-    items: [
-      { name: "CONDENSEND ( SKM )", opening: 23020, in: "", out: 30, ending: "" },
-      { name: "CREAM BUBUK", opening: 154, in: "", out: "", ending: "" }
-    ]
-  }]);
+test("Closing-only stock carry-forward works for every inventory area", () => {
+  for (const area of ["waiter", "barista", "kitchen"]) {
+    const [day] = buildInventoryHistoryRecords([{
+      operational_date: "2026-12-01",
+      area,
+      shift: "Closing",
+      submitted_at: "2026-12-01T16:48:31Z",
+      is_submitted: true,
+      items: [
+        { name: "CONDENSEND ( SKM )", opening: 23020, in: "", out: 30, ending: "" },
+        { name: "CREAM BUBUK", opening: 154, in: "", out: "", ending: "" }
+      ]
+    }]);
 
-  const nextOpening = new Map(day.nextOpeningItems.map(item => [item.name, item.ending]));
-  assert.equal(nextOpening.get("CONDENSEND ( SKM )"), 22990);
-  assert.equal(nextOpening.get("CREAM BUBUK"), 154);
+    const nextOpening = new Map(day.nextOpeningItems.map(item => [item.name, item.ending]));
+    assert.equal(nextOpening.get("CONDENSEND ( SKM )"), 22990, area);
+    assert.equal(nextOpening.get("CREAM BUBUK"), 154, area);
+  }
 });
 
 test("checkout after a submitted Closing is retained separately and deducted next day", () => {
