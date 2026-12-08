@@ -9,6 +9,7 @@ import {
   formatSignedVariance,
   getInventoryShiftAccess,
   inventoryColumns,
+  mergeInventoryRecipeOutAfterClosing,
   mergeInventoryOpeningStock,
   mergeInventoryDraftItems,
   jakartaMinuteOfDay,
@@ -203,7 +204,14 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
   const latest = [...remoteSessions].sort((a, b) =>
     String(b.submitted_at || "").localeCompare(String(a.submitted_at || ""))
   )[0];
-  const baseItems = closing?.items || movement?.items || latest?.items || local?.items || [];
+  const movementUpdatedAt = Date.parse(movement?.updated_at || "");
+  const latestSubmittedAt = Date.parse(latest?.submitted_at || "");
+  const movementIsNewerThanSubmission = !latest ||
+    !Number.isFinite(latestSubmittedAt) ||
+    (Number.isFinite(movementUpdatedAt) && movementUpdatedAt > latestSubmittedAt);
+  const baseItems = closing?.items ||
+    (movementIsNewerThanSubmission ? movement?.items : latest?.items) ||
+    local?.items || [];
   const currentItems = ensureCustomFields(
     createInventoryItems(catalog.value, baseItems, previousItems.value)
   );
@@ -237,26 +245,18 @@ function makeDay({ date, area, remoteSessions = [], movement = null, local = nul
   };
   if (movement?.items) {
     const movementByName = new Map(movement.items.map(item => [item.name, item]));
-    if (!closing) {
+    if (!closing && movementIsNewerThanSubmission) {
       day.items = localIsDraft
         ? ensureCustomFields(mergeInventoryDraftItems(day.items, movement.items))
         : day.items.map(item => ({
           ...item,
           ...(movementByName.get(item.name) || {})
         }));
-    } else {
+    } else if (closing) {
       const movementAfterClosing = Date.parse(movement.updated_at || "") >
         Date.parse(closing.submitted_at || "");
       if (movementAfterClosing) {
-        day.items = day.items.map(item => {
-          const movementItem = movementByName.get(item.name);
-          if (!movementItem?.recipe_out_unit) return item;
-          return {
-            ...item,
-            out: (Number(item.out) || 0) + (Number(movementItem.kasir_recipe_out) || 0),
-            recipe_out_unit: movementItem.recipe_out_unit
-          };
-        });
+        day.items = mergeInventoryRecipeOutAfterClosing(day.items, movement.items);
       }
     }
   }

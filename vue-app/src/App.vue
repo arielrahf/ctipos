@@ -2671,7 +2671,7 @@ onUnmounted(() => {
 
         <DiscountPromoPage
           v-else-if="activePage === 'discountPromo'"
-          :editable="role === 'superadmin'"
+          :editable="role === 'admin' || role === 'superadmin'"
         />
 
         <PaymentMethodsPage

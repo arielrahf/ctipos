@@ -957,11 +957,15 @@ function applyPromotionCode() {
 }
 
 function clearAppliedPromotion() {
+  resetPromotionSelection();
+  checkoutRequestId.value = "";
+}
+
+function resetPromotionSelection() {
   appliedPromotion.value = null;
   promotionCodeInput.value = "";
   promotionError.value = "";
   cart.value = cart.value.map(item => ({ ...item, promoFreeQuantity: 0 }));
-  checkoutRequestId.value = "";
 }
 
 function setPromoFreeQuantity(item, value) {
@@ -3253,6 +3257,7 @@ async function confirmPayment() {
       ].filter(Boolean).join(" ");
     }
     completedOrder.value = fallbackReceipt;
+    resetPromotionSelection();
     void loadSavedOrderDetails(result.order_id, checkoutRequestId.value, fallbackReceipt);
   } catch (error) {
     console.error("Checkout Kasir gagal:", error);
@@ -5747,7 +5752,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-menu-title { margin-bottom: 12px; }
 .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; }
 .kasir-refresh { min-height: 34px; padding: 6px 11px; }
-.kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); column-gap: 12px; row-gap: 20px; }
+.kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); column-gap: 16px; row-gap: 24px; }
 .kasir-product { position: relative; isolation: isolate; display: flex; min-width: 0; min-height: 210px; aspect-ratio: 1; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; }
 .kasir-product::after { position: absolute; z-index: 1; inset: 32% 0 0; background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .8)); content: ""; pointer-events: none; }
 .kasir-product:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kasir-primary); background: #f7fbf9; }
@@ -6211,8 +6216,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
   .kasir-page.kasir-menu-view .kasir-products {
     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    column-gap: 7px;
-    row-gap: 20px;
+    column-gap: 14px;
+    row-gap: 24px;
   }
 
   .kasir-page.kasir-menu-view .kasir-product {
@@ -6247,7 +6252,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
 @media (min-width: 1050px) and (max-width: 1400px) {
   .kasir-page.kasir-menu-view .kasir-products {
-    grid-template-columns: repeat(4, minmax(0, min(185px, calc((100% - 21px) / 4))));
+    grid-template-columns: repeat(4, minmax(0, min(185px, calc((100% - 42px) / 4))));
     justify-content: space-between;
   }
 
@@ -6277,6 +6282,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-page.kasir-menu-view .kasir-layout {
     flex: 0 0 auto;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kasir-page.kasir-menu-view .kasir-products {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    column-gap: 14px;
+    row-gap: 24px;
   }
 }
 

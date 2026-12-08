@@ -2903,10 +2903,11 @@ on public.kasir_promotions for select to authenticated
 using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Superadmin can manage POS promotions" on public.kasir_promotions;
-create policy "Superadmin can manage POS promotions"
+drop policy if exists "Admin can manage POS promotions" on public.kasir_promotions;
+create policy "Admin can manage POS promotions"
 on public.kasir_promotions for all to authenticated
-using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin')
-with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin');
+using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'))
+with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS order promotions" on public.order_promotions;
 create policy "Kasir and admin can read POS order promotions"
@@ -4153,11 +4154,25 @@ as $$
     where ingredient ->> 'type' = 'choice'
   )
   select distinct catalog_item.name as item_name
-  from public.inventory_catalog_items as catalog_item
-  join ingredient_names
-    on ingredient_names.area = lower(trim(catalog_item.area))
-    and public.normalize_kasir_recipe_name(ingredient_names.ingredient_name) =
-      public.normalize_kasir_recipe_name(catalog_item.name)
+  from ingredient_names
+  cross join lateral (
+    select candidate.name, candidate.area
+    from public.inventory_catalog_items as candidate
+    where lower(trim(candidate.area)) = ingredient_names.area
+      and (
+        public.normalize_kasir_recipe_name(candidate.name) =
+          public.normalize_kasir_recipe_name(ingredient_names.ingredient_name)
+        or public.normalize_kasir_recipe_name(
+          public.kasir_recipe_inventory_name(candidate.name)
+        ) = public.normalize_kasir_recipe_name(ingredient_names.ingredient_name)
+      )
+    order by case
+      when public.normalize_kasir_recipe_name(candidate.name) =
+        public.normalize_kasir_recipe_name(ingredient_names.ingredient_name) then 0
+      else 1
+    end, candidate.name
+    limit 1
+  ) as catalog_item
   where auth.uid() is not null
     and lower(trim(p_area)) in ('waiter', 'barista', 'kitchen')
     and lower(trim(catalog_item.area)) = lower(trim(p_area));
@@ -4774,6 +4789,7 @@ declare
   inventory_name text;
   v_updated_by_name text;
   movement_items jsonb;
+  prior_movement_items jsonb;
   latest_session_items jsonb;
   latest_session_submitted_at timestamptz;
   latest_session_shift text;
@@ -4835,6 +4851,53 @@ begin
   if latest_session_shift = 'Closing'
     and movement_updated_at <= latest_session_submitted_at then
     movement_items := latest_session_items;
+  elsif latest_session_shift = 'Opening'
+    and movement_updated_at <= latest_session_submitted_at then
+    prior_movement_items := movement_items;
+    select coalesce(jsonb_agg(
+      case
+        when prior.value is not null then
+          jsonb_set(
+            jsonb_set(
+              session_item.value,
+              '{kasir_recipe_out}',
+              prior.value -> 'kasir_recipe_out',
+              true
+            ),
+            '{recipe_out_unit}',
+            coalesce(prior.value -> 'recipe_out_unit', '""'::jsonb),
+            true
+          )
+        else session_item.value
+      end
+      order by session_item.ordinality
+    ), '[]'::jsonb)
+    into movement_items
+    from jsonb_array_elements(latest_session_items)
+      with ordinality as session_item(value, ordinality)
+    left join lateral (
+      select old_item.value
+      from jsonb_array_elements(prior_movement_items) as old_item(value)
+      where public.normalize_kasir_recipe_name(old_item.value ->> 'name')
+        = public.normalize_kasir_recipe_name(session_item.value ->> 'name')
+        and coalesce(old_item.value ->> 'kasir_recipe_out', '') ~
+          '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$'
+        and (old_item.value ->> 'kasir_recipe_out')::numeric > 0
+      limit 1
+    ) as prior on true;
+    movement_items := movement_items || coalesce((
+      select jsonb_agg(old_item.value)
+      from jsonb_array_elements(prior_movement_items) as old_item(value)
+      where coalesce(old_item.value ->> 'kasir_recipe_out', '') ~
+        '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$'
+        and (old_item.value ->> 'kasir_recipe_out')::numeric > 0
+        and not exists (
+          select 1
+          from jsonb_array_elements(latest_session_items) as latest_item(value)
+          where public.normalize_kasir_recipe_name(latest_item.value ->> 'name')
+            = public.normalize_kasir_recipe_name(old_item.value ->> 'name')
+        )
+    ), '[]'::jsonb);
   end if;
 
   if jsonb_array_length(movement_items) > 0 then
@@ -5621,21 +5684,21 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         source_unit := expanded_ingredient.result_unit;
         ingredient_area := expanded_ingredient.result_area;
 
+        inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
         select id, name, unit
         into inventory_item_id, inventory_name, target_unit
         from public.inventory_catalog_items
         where area = ingredient_area
           and public.normalize_kasir_recipe_name(name)
-            = public.normalize_kasir_recipe_name(ingredient_name)
+            = public.normalize_kasir_recipe_name(inventory_name)
         limit 1;
         if not found then
-          inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
           select id, name, unit
           into inventory_item_id, inventory_name, target_unit
           from public.inventory_catalog_items
           where area = ingredient_area
             and public.normalize_kasir_recipe_name(name)
-              = public.normalize_kasir_recipe_name(inventory_name)
+              = public.normalize_kasir_recipe_name(ingredient_name)
           limit 1;
         end if;
         if not found then
@@ -6319,21 +6382,21 @@ begin
       source_unit := expanded_ingredient.result_unit;
       ingredient_area := expanded_ingredient.result_area;
 
+      inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
       select id, name, unit
       into inventory_item_id, inventory_name, target_unit
       from public.inventory_catalog_items
       where area = ingredient_area
         and public.normalize_kasir_recipe_name(name)
-          = public.normalize_kasir_recipe_name(ingredient_name)
+          = public.normalize_kasir_recipe_name(inventory_name)
       limit 1;
       if not found then
-        inventory_name := public.kasir_recipe_inventory_name(ingredient_name);
         select id, name, unit
         into inventory_item_id, inventory_name, target_unit
         from public.inventory_catalog_items
         where area = ingredient_area
           and public.normalize_kasir_recipe_name(name)
-            = public.normalize_kasir_recipe_name(inventory_name)
+            = public.normalize_kasir_recipe_name(ingredient_name)
         limit 1;
       end if;
       if not found then

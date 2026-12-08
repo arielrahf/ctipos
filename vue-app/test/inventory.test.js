@@ -16,6 +16,7 @@ import {
   inventoryExportColumnDescriptors,
   inventoryColumns,
   mergeInventoryOpeningStock,
+  mergeInventoryRecipeOutAfterClosing,
   mergeInventoryDraftItems,
   normalizeInventoryColumnLayout,
   isSundayDate,
@@ -225,6 +226,41 @@ test("checkout movement creates an inventory history record without fake submiss
   assert.equal(day.movementSnapshotItems[0].out, 2);
 });
 
+test("a submitted stock correction takes precedence over an older movement snapshot in every area", () => {
+  for (const area of ["waiter", "barista", "kitchen"]) {
+    const [day] = buildInventoryHistoryRecords(
+      [{
+        operational_date: "2026-11-24",
+        area,
+        shift: "Opening",
+        submitted_at: "2026-11-24T13:00:00Z",
+        is_submitted: true,
+        items: [
+          { name: "UHT", opening: 0, in: 0, out: 0 },
+          { name: "UHT FULL CREAM", opening: 1900, in: 11400, out: 0 }
+        ]
+      }],
+      [{
+        operational_date: "2026-11-24",
+        area,
+        updated_at: "2026-11-24T12:00:00Z",
+        items: [
+          { name: "UHT", opening: 1900, in: 11400, out: 0 },
+          { name: "UHT FULL CREAM", opening: 0, in: 0, out: 0 }
+        ]
+      }]
+    );
+
+    assert.equal(day.items.find(item => item.name === "UHT").opening, 0, area);
+    assert.equal(day.items.find(item => item.name === "UHT").in, 0, area);
+    assert.equal(day.items.find(item => item.name === "UHT FULL CREAM").opening, 1900, area);
+    assert.equal(day.items.find(item => item.name === "UHT FULL CREAM").in, 11400, area);
+    assert.equal(day.hasMovement, false, area);
+    assert.equal(day.nextOpeningItems.find(item => item.name === "UHT").ending, 0, area);
+    assert.equal(day.nextOpeningItems.find(item => item.name === "UHT FULL CREAM").ending, 13300, area);
+  }
+});
+
 test("unclosed opening carries In/Out into later opening while leaving ending blank", () => {
   const records = buildInventoryHistoryRecords(
     [{
@@ -360,6 +396,49 @@ test("checkout after a submitted Closing is retained separately and deducted nex
   assert.equal(records[0].movementSource, "Otomatis dari checkout Kasir");
   assert.equal(records[1].items[0].opening, 5);
   assert.equal(records[1].items[0].ending, "");
+});
+
+test("checkout after Closing reduces the displayed ending without changing the saved snapshot", () => {
+  const closingItems = [{
+    name: "MONALISA",
+    opening: 985,
+    in: 2000,
+    out: 0,
+    ending: 2985
+  }];
+  const movementItems = [{
+    name: " monalisa ",
+    out: 125,
+    kasir_recipe_out: 125,
+    recipe_out_unit: "ml"
+  }];
+
+  const merged = mergeInventoryRecipeOutAfterClosing(closingItems, movementItems);
+
+  assert.equal(merged[0].out, 125);
+  assert.equal(merged[0].ending, 2860);
+  assert.equal(closingItems[0].ending, 2985);
+});
+
+test("checkout after Closing carries forward reduced stock despite name case and spacing", () => {
+  const [day] = buildInventoryHistoryRecords(
+    [{
+      operational_date: "2026-12-01",
+      area: "barista",
+      shift: "Closing",
+      submitted_at: "2026-12-01T11:00:00Z",
+      is_submitted: true,
+      items: [{ name: "MONALISA", opening: 985, in: 2000, out: 0, ending: 2985 }]
+    }],
+    [{
+      operational_date: "2026-12-01",
+      area: "barista",
+      updated_at: "2026-12-01T12:00:00Z",
+      items: [{ name: " monalisa ", out: 125, kasir_recipe_out: 125 }]
+    }]
+  );
+
+  assert.equal(day.nextOpeningItems.find(item => item.name === "MONALISA").ending, 2860);
 });
 
 test("inventory item names are sorted A-Z, including newly added catalog items", () => {

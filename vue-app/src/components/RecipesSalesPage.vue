@@ -2565,65 +2565,6 @@ onBeforeUnmount(() => {
             </button>
           </header>
 
-          <form v-if="isEditingVariantGroup" class="variant-group-form" @submit.prevent="saveVariantGroup">
-            <label>
-              {{ translate("Nama grup") }}
-              <input
-                v-model="variantGroupNameDraft"
-                maxlength="80"
-                :placeholder="translate('Contoh: Cheese Roll Stick')"
-                :disabled="applying"
-                required
-              />
-            </label>
-            <label>
-              {{ translate("Cari menu untuk dimasukkan") }}
-              <input
-                v-model="variantGroupSearch"
-                type="search"
-                :placeholder="translate('Nama menu')"
-                :disabled="applying"
-              />
-            </label>
-            <p class="muted">
-              {{ selectedVariantRecipeIds.length }} {{ translate("menu dipilih") }}.
-              {{ translate("Semua menu dalam grup harus berada pada kelompok Makanan atau Minuman yang sama.") }}
-            </p>
-            <div v-if="variantGroupMenuChoices.length" class="variant-group-menu-list">
-              <label
-                v-for="recipe in variantGroupMenuChoices"
-                :key="recipe.id"
-                class="variant-group-menu-option"
-                :class="{ disabled: isVariantMenuDisabled(recipe) }"
-              >
-                <input
-                  v-model="selectedVariantRecipeIds"
-                  type="checkbox"
-                  :value="recipe.id"
-                  :disabled="applying || isVariantMenuDisabled(recipe)"
-                />
-                <span>
-                  <strong>{{ recipe.name }}</strong>
-                  <small>{{ recipe.menu_group }} · {{ recipe.category || translate("Tanpa subkategori") }}</small>
-                </span>
-                <small
-                  v-if="recipe.variant_group_name && recipeKey(recipe.variant_group_name) !== recipeKey(variantGroupOldName)"
-                  class="variant-group-owner"
-                >
-                  {{ translate("Sudah masuk grup:") }} {{ recipe.variant_group_name }}
-                </small>
-              </label>
-            </div>
-            <p v-else class="muted">{{ translate("Tidak ada menu yang cocok.") }}</p>
-            <div class="variant-group-form-actions">
-              <button class="secondary-button" type="button" :disabled="applying" @click="closeVariantGroupEditor">
-                {{ translate("Batal") }}
-              </button>
-              <button class="primary-button" type="submit" :disabled="applying || selectedVariantRecipeIds.length < 2">
-                {{ applying ? translate("Menyimpan...") : translate("Simpan grup") }}
-              </button>
-            </div>
-          </form>
         </section>
 
         <section class="card variant-group-list-card">
@@ -2743,6 +2684,99 @@ onBeforeUnmount(() => {
             </article>
           </div>
         </section>
+        <Transition name="variant-group-modal">
+          <div
+            v-if="isEditingVariantGroup"
+            class="variant-group-modal-backdrop"
+            @click.self="closeVariantGroupEditor"
+          >
+            <section
+              class="card variant-group-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="variant-group-editor-title"
+            >
+              <header class="variant-group-dialog-heading">
+                <div>
+                  <h2 id="variant-group-editor-title">
+                    {{ translate(variantGroupOldName ? "Edit grup varian" : "Tambah grup varian") }}
+                  </h2>
+                  <p class="muted">
+                    {{ translate("Pilih minimal dua menu dari kelompok yang sama.") }}
+                  </p>
+                </div>
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :aria-label="translate('Tutup')"
+                  :disabled="applying"
+                  @click="closeVariantGroupEditor"
+                >
+                  {{ translate("Tutup") }}
+                </button>
+              </header>
+              <form class="variant-group-form" @submit.prevent="saveVariantGroup">
+                <label>
+                  {{ translate("Nama grup") }}
+                  <input
+                    v-model="variantGroupNameDraft"
+                    maxlength="80"
+                    :placeholder="translate('Contoh: Cheese Roll Stick')"
+                    :disabled="applying"
+                    required
+                  />
+                </label>
+                <label>
+                  {{ translate("Cari menu untuk dimasukkan") }}
+                  <input
+                    v-model="variantGroupSearch"
+                    type="search"
+                    :placeholder="translate('Nama menu')"
+                    :disabled="applying"
+                  />
+                </label>
+                <p class="muted">
+                  {{ selectedVariantRecipeIds.length }} {{ translate("menu dipilih") }}.
+                  {{ translate("Semua menu dalam grup harus berada pada kelompok Makanan atau Minuman yang sama.") }}
+                </p>
+                <div v-if="variantGroupMenuChoices.length" class="variant-group-menu-list">
+                  <label
+                    v-for="recipe in variantGroupMenuChoices"
+                    :key="recipe.id"
+                    class="variant-group-menu-option"
+                    :class="{ disabled: isVariantMenuDisabled(recipe) }"
+                  >
+                    <input
+                      v-model="selectedVariantRecipeIds"
+                      type="checkbox"
+                      :value="recipe.id"
+                      :disabled="applying || isVariantMenuDisabled(recipe)"
+                    />
+                    <span>
+                      <strong>{{ recipe.name }}</strong>
+                      <small>{{ recipe.menu_group }} · {{ recipe.category || translate("Tanpa subkategori") }}</small>
+                    </span>
+                    <small
+                      v-if="recipe.variant_group_name && recipeKey(recipe.variant_group_name) !== recipeKey(variantGroupOldName)"
+                      class="variant-group-owner"
+                    >
+                      {{ translate("Sudah masuk grup:") }} {{ recipe.variant_group_name }}
+                    </small>
+                  </label>
+                </div>
+                <p v-else class="muted">{{ translate("Tidak ada menu yang cocok.") }}</p>
+                <div class="variant-group-form-actions">
+                  <button class="secondary-button" type="button" :disabled="applying" @click="closeVariantGroupEditor">
+                    {{ translate("Batal") }}
+                  </button>
+                  <button class="primary-button" type="submit" :disabled="applying || selectedVariantRecipeIds.length < 2">
+                    {{ applying ? translate("Menyimpan...") : translate("Simpan grup") }}
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </Transition>
       </section>
 
       <template v-else>
@@ -3724,16 +3758,26 @@ onBeforeUnmount(() => {
 .muted { color: #64748b; }
 .card { min-width: 0; padding: 16px; border: 1px solid #dfe7eb; border-radius: 12px; background: #fff; }
 .variant-groups-page, .variant-group-form, .variant-group-list { display: grid; gap: 14px; }
+.variant-group-modal-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 16px; background: rgb(15 23 42 / 55%); }
+.variant-group-dialog { width: min(940px, 100%); max-height: min(90vh, 850px); overflow-y: auto; box-shadow: 0 24px 70px rgb(15 23 42 / 28%); }
+.variant-group-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.variant-group-dialog-heading h2 { margin: 0; }
+.variant-group-dialog-heading p { margin: 5px 0 0; }
+.variant-group-modal-enter-active, .variant-group-modal-leave-active { transition: opacity .2s ease; }
+.variant-group-modal-enter-from, .variant-group-modal-leave-to { opacity: 0; }
+.variant-group-modal-enter-active .variant-group-dialog, .variant-group-modal-leave-active .variant-group-dialog { transition: opacity .2s ease, transform .2s ease; }
+.variant-group-modal-enter-from .variant-group-dialog, .variant-group-modal-leave-to .variant-group-dialog { opacity: 0; transform: translateY(12px) scale(.98); }
 .variant-groups-heading, .variant-group-entry-heading, .variant-group-stock { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .variant-groups-heading h2, .variant-group-entry-heading h3 { margin: 0; }
 .variant-groups-heading p { margin: 5px 0 0; }
-.variant-group-menu-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; max-height: 420px; overflow-y: auto; }
+.variant-group-menu-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; max-height: min(420px, 46vh); overflow-y: auto; }
 .variant-group-menu-option { display: flex !important; min-width: 0; align-items: center; gap: 10px !important; padding: 10px; border: 1px solid #dfe7eb; border-radius: 9px; background: #fff; cursor: pointer; }
 .variant-group-menu-option input[type="checkbox"] { width: 18px; min-width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; padding: 0; accent-color: #0f766e; }
 .variant-group-menu-option > span { display: grid; min-width: 0; gap: 3px; flex: 1; }
 .variant-group-menu-option small, .variant-group-owner { color: #64748b; font-size: .78rem; }
 .variant-group-menu-option.disabled { background: #f8fafc; cursor: not-allowed; opacity: .68; }
 .variant-group-form-actions, .variant-group-entry-actions, .variant-group-stock-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.variant-group-form-actions { justify-content: flex-end; padding-top: 12px; border-top: 1px solid #e8eef1; }
 .variant-group-entry { display: grid; gap: 10px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; }
 .variant-group-entry-heading small, .variant-group-stock small { display: block; margin-top: 3px; color: #64748b; }
 .variant-group-variants { display: grid; gap: 8px; }
@@ -3856,5 +3900,10 @@ tbody tr:last-child td { border-bottom: 0; }
   .recipe-header-actions { flex-direction: column; }
   .recipe-header-actions > button { width: 100%; }
   th, td { padding: 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .variant-group-modal-enter-active, .variant-group-modal-leave-active,
+  .variant-group-modal-enter-active .variant-group-dialog,
+  .variant-group-modal-leave-active .variant-group-dialog { transition-duration: .01ms; }
 }
 </style>

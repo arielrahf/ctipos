@@ -274,6 +274,31 @@ function inventoryNumber(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function inventoryNameKey(name) {
+  return String(name || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+}
+
+export function mergeInventoryRecipeOutAfterClosing(items, movementItems) {
+  const movementByName = new Map(
+    (Array.isArray(movementItems) ? movementItems : [])
+      .filter(item => item?.name)
+      .map(item => [inventoryNameKey(item.name), item])
+  );
+  return (Array.isArray(items) ? items : []).map(item => {
+    const movementItem = movementByName.get(inventoryNameKey(item?.name));
+    if (!movementItem?.recipe_out_unit) return { ...item };
+
+    const recipeOut = inventoryNumber(movementItem.kasir_recipe_out);
+    const submittedEnding = inventoryValueOrNull(item.ending);
+    return {
+      ...item,
+      out: inventoryNumber(item.out) + recipeOut,
+      ending: Math.max(0, (submittedEnding ?? calcStockEnding(item)) - recipeOut),
+      recipe_out_unit: movementItem.recipe_out_unit
+    };
+  });
+}
+
 export function summarizeInventoryMovements(records, area) {
   const totals = new Map();
   const usesClosingVariance = ["barista", "waiter", "kitchen"].includes(area);
@@ -487,11 +512,20 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
     const closeSubmittedAt = day.closingSubmittedAt || day.dailySubmittedAt;
     const movementAfterClose = !closeSubmittedAt ||
       Date.parse(day.movementUpdatedAt || "") > Date.parse(closeSubmittedAt);
+    const latestSubmittedAt = [
+      day.openingSubmittedAt,
+      day.closingSubmittedAt,
+      day.dailySubmittedAt
+    ].filter(Boolean).sort().pop();
+    const movementAfterLatestSubmission = !latestSubmittedAt ||
+      Date.parse(day.movementUpdatedAt || "") > Date.parse(latestSubmittedAt);
     const activeMovementItems = closeSubmittedAt
       ? movementAfterClose
         ? changedItems.filter(item => inventoryNumber(item.kasir_recipe_out) > 0)
         : []
-      : changedItems;
+      : movementAfterLatestSubmission
+        ? changedItems
+        : [];
     day.hasMovement = activeMovementItems.length > 0;
     day.hasKasirMovement = activeMovementItems.some(item =>
       inventoryNumber(item.kasir_recipe_out) > 0
@@ -519,7 +553,7 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
         }
       }
     } else {
-      for (const item of changedItems) {
+      for (const item of activeMovementItems) {
         let target = day.items.find(row => row.name === item.name);
         if (!target) {
           target = { ...item, opening: "", ending: "" };
@@ -631,14 +665,17 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
       if (movementAfterClose) {
         for (const item of day.movementItems) {
           const quantity = inventoryNumber(item.kasir_recipe_out);
-          if (quantity > 0 && stock.has(item.name)) {
-            stock.set(item.name, Math.max(0, stock.get(item.name) - quantity));
+          const stockName = [...stock.keys()].find(name =>
+            inventoryNameKey(name) === inventoryNameKey(item.name)
+          );
+          if (quantity > 0 && stockName) {
+            stock.set(stockName, Math.max(0, stock.get(stockName) - quantity));
           }
         }
       }
     } else {
-      for (const item of day.movementItems.length
-        ? day.movementItems
+      for (const item of day.movementSnapshotItems.length
+        ? day.movementSnapshotItems
         : day.openingItems || []) {
         if (!item.name || String(item.name).toLowerCase().includes("token") || !stock.has(item.name)) {
           continue;
