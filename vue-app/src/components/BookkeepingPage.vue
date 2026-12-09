@@ -1386,7 +1386,8 @@ onMounted(() => {
   .bookkeeping-yearly-heading { align-items: stretch; flex-direction: column; }
   .bookkeeping-yearly-controls { width: 100%; }
   .bookkeeping-yearly-controls .bookkeeping-year-picker { width: 100%; max-width: none; }
-  .bookkeeping-filter { align-items: stretch; flex-direction: column; }
+  .bookkeeping-filter { flex: 0 0 auto; align-items: stretch; flex-direction: column; }
+  .bookkeeping-filter :deep(.date-range-picker) { width: 100%; min-width: 0; max-width: none; flex: 0 0 auto; }
   .bookkeeping-recap-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {
