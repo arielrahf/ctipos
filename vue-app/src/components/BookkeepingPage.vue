@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import {
+  buildBookkeepingSalesSummary,
   buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
   buildBookkeepingSalesTypeRows,
@@ -100,9 +101,6 @@ const averageSalesPerItem = computed(() => {
   const netItemsSold = report.value.totals.quantitySold - report.value.totals.quantityRefunded;
   return netItemsSold > 0 ? report.value.totals.netSales / netItemsSold : null;
 });
-const totalNetItemSalesAmount = computed(() =>
-  report.value.itemRows.reduce((total, item) => total + item.netItemSalesAmount, 0)
-);
 const totalItemSalesAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.grossItemSalesAmount, 0)
 );
@@ -114,9 +112,6 @@ const totalCategoryNetBeforeRefund = computed(() =>
 );
 const totalNetItemSalesBeforeRefundAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.netItemSalesBeforeRefundAmount, 0)
-);
-const totalItemRefundAmount = computed(() =>
-  report.value.itemRows.reduce((total, item) => total + item.refundAmount, 0)
 );
 const totalItemRefundTaxAmount = computed(() =>
   report.value.itemRows.reduce((total, item) => total + item.refundTaxAmount, 0)
@@ -173,24 +168,9 @@ const dailyAdditionalFeeRows = computed(() => {
 const totalAdditionalFee = computed(() =>
   dailyAdditionalFeeRows.value.reduce((total, row) => total + row.amount, 0)
 );
-const totalTaxAmount = computed(() =>
-  report.value.transactionRows.reduce((total, row) => total + Number(row.tax || 0), 0)
+const salesSummaryRows = computed(() =>
+  buildBookkeepingSalesSummary(report.value)
 );
-const summaryGrossSales = computed(() =>
-  report.value.transactionRows.reduce((total, row) => total + Number(row.grossSales || 0), 0)
-);
-const collectedAmount = computed(() =>
-  paymentTotals.value.grossAmount - paymentTotals.value.refundAmount
-);
-const salesSummaryRows = computed(() => [
-  { label: "Penjualan Kotor", amount: summaryGrossSales.value },
-  { label: "Diskon/Promo", amount: report.value.totals.discount },
-  { label: "Refund Bersih (nilai item)", amount: totalItemRefundAmount.value },
-  { label: "Penjualan Bersih", amount: totalNetItemSalesAmount.value, emphasis: true },
-  { label: "Biaya Tambahan", amount: totalAdditionalFee.value },
-  { label: "Pajak", amount: totalTaxAmount.value },
-  { label: "Total Terkumpul", amount: collectedAmount.value, emphasis: true }
-]);
 
 const chart = computed(() => {
   const width = 760;
@@ -606,9 +586,16 @@ onMounted(() => {
         <div
           v-for="row in salesSummaryRows"
           :key="row.label"
-          :class="{ 'bookkeeping-sales-summary-emphasis': row.emphasis }"
+          :class="{
+            'bookkeeping-sales-summary-emphasis': row.emphasis,
+            'bookkeeping-sales-summary-tax-refund': row.refundChargeType
+          }"
         >
-          <dt>{{ translate(row.label) }}</dt>
+          <dt>
+            {{ row.refundChargeType
+              ? `${translate(row.refundChargeType === 'tax' ? 'Pajak refund' : 'Biaya tambahan refund')} · ${translate(row.label)}`
+              : translate(row.label) }}
+          </dt>
           <dd>{{ formatCurrency(row.amount) }}</dd>
         </div>
       </dl>
@@ -1357,6 +1344,9 @@ onMounted(() => {
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis { margin-top: 4px; padding-top: 14px; border-top: 1px solid #dce3e1; }
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dt,
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dd { color: #263b52; font-weight: 750; }
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-tax-refund { padding-top: 4px; padding-bottom: 4px; border-bottom: 0; }
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-tax-refund dt { padding-left: 18px; font-size: 12px; }
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-tax-refund dd { font-size: 12px; font-weight: 500; }
 .bookkeeping-card { display: grid; gap: 14px; }
 .bookkeeping-card-heading h2 { margin: 0; font-size: 17px; }
 .bookkeeping-card-heading p { margin: 5px 0 0; color: #64746d; font-size: 12px; }

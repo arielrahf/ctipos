@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  buildBookkeepingSalesSummary,
   buildBookkeepingSalesTypeRows,
   buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
@@ -638,6 +639,12 @@ test("bookkeeping keeps promotion discounts in sales rows and refunds net item v
     ["PPN", 450]
   ]);
   assert.equal(report.itemRows[0].netItemSalesAmount, 4500);
+  assert.deepEqual(
+    buildBookkeepingSalesSummary(report)
+      .filter(row => row.refundChargeType === "tax")
+      .map(({ label, amount }) => [label, amount]),
+    [["PPN", 450]]
+  );
 });
 
 test("bookkeeping groups sales by order type and counts each order once", () => {
@@ -694,4 +701,87 @@ test("bookkeeping groups sales by order type and counts each order once", () => 
       orderCount: 1
     }
   ]);
+});
+
+test("bookkeeping sales summary includes tax in gross sales but keeps additional fee separate", () => {
+  const report = buildBookkeepingReport([{
+    id: 41,
+    created_at: "2026-12-09T03:00:00.000Z",
+    subtotal: 202000,
+    discount_amount: 0,
+    tax: 21210,
+    additional_fee: 10100,
+    total: 233310,
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", amount: 21210 },
+      { charge_type: "additional_fee", charge_title: "Tax Service", amount: 10100 }
+    ],
+    payment_method_title: "QRIS",
+    order_items: [{
+      id: 410,
+      product_id: 1,
+      product_name: "Kopi",
+      quantity: 1,
+      price: 202000,
+      subtotal: 202000
+    }]
+  }], [], "2026-12-09", "2026-12-09");
+
+  const summary = buildBookkeepingSalesSummary(report);
+  assert.deepEqual(summary.map(row => [row.label, row.amount]), [
+    ["Penjualan Kotor", 223210],
+    ["Diskon/Promo", 0],
+    ["Refund Bersih (nilai item)", 0],
+    ["Penjualan Bersih", 202000],
+    ["Biaya Tambahan", 10100],
+    ["Pajak", 21210],
+    ["Total Terkumpul", 233310]
+  ]);
+  assert.equal(summary.some(row => row.refundChargeType), false);
+});
+
+test("bookkeeping sales summary breaks refunded tax and additional fees down by charge", () => {
+  const order = {
+    id: 51,
+    created_at: "2026-12-09T03:00:00.000Z",
+    subtotal: 20000,
+    discount_amount: 0,
+    tax: 2000,
+    additional_fee: 4000,
+    total: 26000,
+    order_charges: [
+      { charge_type: "tax", charge_title: "PPN", amount: 2000 },
+      { charge_type: "additional_fee", charge_title: "Tax Service", amount: 2000 },
+      { charge_type: "additional_fee", charge_title: "Biaya Kemasan", amount: 2000 }
+    ],
+    payment_method_title: "QRIS",
+    order_items: [{
+      id: 510,
+      product_id: 1,
+      product_name: "Kopi",
+      quantity: 2,
+      price: 10000,
+      subtotal: 20000
+    }]
+  };
+  const report = buildBookkeepingReport([order], [{
+    created_at: "2026-12-09T04:00:00.000Z",
+    quantity: 1,
+    amount: 13000,
+    order_item: {
+      ...order.order_items[0],
+      order: { ...order, order_items: undefined }
+    }
+  }], "2026-12-09", "2026-12-09");
+
+  assert.deepEqual(
+    buildBookkeepingSalesSummary(report)
+      .filter(row => row.refundChargeType)
+      .map(({ label, amount, refundChargeType }) => [refundChargeType, label, amount]),
+    [
+        ["tax", "PPN", 1000],
+        ["additional_fee", "Tax Service", 1000],
+        ["additional_fee", "Biaya Kemasan", 1000]
+    ]
+  );
 });

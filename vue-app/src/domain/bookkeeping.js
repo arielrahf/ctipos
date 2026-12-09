@@ -111,6 +111,62 @@ export function buildBookkeepingSalesTypeRows(transactionRows) {
     .sort((left, right) => left.title.localeCompare(right.title, "id"));
 }
 
+export function buildBookkeepingSalesSummary(report) {
+  const transactionRows = Array.isArray(report?.transactionRows)
+    ? report.transactionRows
+    : [];
+  const taxAmount = transactionRows.reduce(
+    (total, row) => total + numberValue(row.tax),
+    0
+  );
+  const additionalFeeAmount = transactionRows.reduce(
+    (total, row) => total + numberValue(row.additionalFee),
+    0
+  );
+  const grossSales = transactionRows.reduce(
+    (total, row) => total + numberValue(row.grossSales),
+    0
+  ) + taxAmount;
+  const netSales = (Array.isArray(report?.itemRows) ? report.itemRows : [])
+    .reduce((total, item) => total + numberValue(item.netItemSalesAmount), 0);
+  const netRefundAmount = (Array.isArray(report?.itemRows) ? report.itemRows : [])
+    .reduce((total, item) => total + numberValue(item.refundAmount), 0);
+  const totalCollected = (Array.isArray(report?.paymentRows) ? report.paymentRows : [])
+    .reduce((total, payment) =>
+      total + numberValue(payment.grossAmount) - numberValue(payment.refundAmount), 0);
+  const refundChargeMap = new Map();
+  if (netRefundAmount > 0) {
+    for (const item of Array.isArray(report?.itemRows) ? report.itemRows : []) {
+      for (const detail of Array.isArray(item.refundTaxDetails) ? item.refundTaxDetails : []) {
+        if (
+          !["tax", "additional_fee"].includes(detail.type) ||
+          numberValue(detail.amount) <= 0
+        ) continue;
+        const key = `${detail.type}:${detail.key}`;
+        const row = refundChargeMap.get(key) || {
+          label: detail.title,
+          amount: 0,
+          refundChargeType: detail.type
+        };
+        row.amount += numberValue(detail.amount);
+        refundChargeMap.set(key, row);
+      }
+    }
+  }
+  const refundChargeRows = [...refundChargeMap.values()];
+
+  return [
+    { label: "Penjualan Kotor", amount: grossSales },
+    { label: "Diskon/Promo", amount: numberValue(report?.totals?.discount) },
+    { label: "Refund Bersih (nilai item)", amount: netRefundAmount },
+    ...refundChargeRows,
+    { label: "Penjualan Bersih", amount: netSales, emphasis: true },
+    { label: "Biaya Tambahan", amount: additionalFeeAmount },
+    { label: "Pajak", amount: taxAmount },
+    { label: "Total Terkumpul", amount: totalCollected, emphasis: true }
+  ];
+}
+
 export function buildBookkeepingMonthlyReport(orders, refunds, year, month) {
   const { startDate, endDate } = getBookkeepingMonthDateRange(year, month);
   const monthKey = startDate.slice(0, 7);
@@ -576,6 +632,31 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       allocatedTax + allocatedFee -
         recapChargeAmounts.reduce((total, value) => total + value, 0)
     );
+    const feeCharges = (Array.isArray(order.order_charges) ? order.order_charges : [])
+        .filter(charge =>
+          String(charge?.charge_type || "").trim().toLocaleLowerCase("id-ID") === "additional_fee"
+        )
+        .map(charge => ({
+          key: String(charge?.charge_title || charge?.title || "Biaya Tambahan")
+            .trim()
+            .toLocaleLowerCase("id-ID"),
+          title: String(charge?.charge_title || charge?.title || "Biaya Tambahan").trim(),
+          type: "additional_fee",
+          amount: allocateItemCharge(charge.amount, itemSubtotal, orderSubtotal)
+        }));
+    const listedFeeAmount = feeCharges.reduce((total, charge) => total + charge.amount, 0);
+    if (allocatedFee > listedFeeAmount) {
+        feeCharges.push({
+          key: "biaya tambahan",
+          title: "Biaya Tambahan",
+          type: "additional_fee",
+          amount: allocatedFee - listedFeeAmount
+        });
+    }
+    const refundedFeeAmounts = allocateAmount(
+        refundedCharges.fee,
+        feeCharges.map(charge => charge.amount)
+    );
     const refundedRecapCharges = allocateAmount(
       refundedCharges.charges,
       [...recapChargeAmounts, unlistedCharges]
@@ -585,12 +666,15 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
         ...charge,
         amount: -(refundedRecapCharges[index] || 0)
       })),
-      refundTaxDetails: recapCharges.map((charge, index) => ({
-        key: charge.key,
-        title: charge.title,
-        type: charge.type,
-        amount: refundedRecapCharges[index] || 0
-      }))
+      refundTaxDetails: [
+        ...recapCharges
+          .map((charge, index) => ({ ...charge, amount: refundedRecapCharges[index] || 0 }))
+          .filter(charge => charge.type === "tax"),
+        ...feeCharges.map((charge, index) => ({
+          ...charge,
+          amount: refundedFeeAmounts[index] || 0
+        }))
+      ]
     });
     recapCharges.forEach((charge, chargeIndex) => {
       const refundAmount = refundedRecapCharges[chargeIndex] || 0;

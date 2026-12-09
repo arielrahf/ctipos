@@ -964,6 +964,8 @@ const translations = {
     "Ringkasan penjualan untuk rentang tanggal yang dipilih.": "Sales summary for the selected date range.",
     "Penjualan dikelompokkan berdasarkan jenis pesanan.": "Sales grouped by order type.",
     "Refund Bersih (nilai item)": "Net Refund (item value)",
+    "Pajak refund": "Refund Tax",
+    "Biaya tambahan refund": "Refund Additional Fee",
     "Total Terkumpul": "Total Collected",
     "Total diskon dan promo pada tanggal transaksi.": "Discounts and promotions by transaction date.",
     "Biaya tambahan bersih; pengembalian biaya mengikuti tanggal refund.": "Net additional fees; refunded fees follow the refund date.",
