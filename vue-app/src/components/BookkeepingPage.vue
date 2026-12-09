@@ -5,6 +5,7 @@ import { language, translate } from "../domain/language.js";
 import {
   buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
+  buildBookkeepingSalesTypeRows,
   getBookkeepingDateRange,
   getBookkeepingMonthDateRange,
   getBookkeepingRefundTaxColumnTitles,
@@ -21,14 +22,18 @@ import DateRangePicker from "./DateRangePicker.vue";
 const today = getJakartaDate();
 const fromDate = ref(today);
 const toDate = ref(today);
-const selectedRecap = ref(null);
+const selectedRecap = ref("sales-summary");
 const recapOptions = [
-  { id: "menu-groups", label: "Rekap Kategori" },
-  { id: "items", label: "Rekap item" },
-  { id: "item-nominal", label: "Rekap nominal per item" },
+  { id: "sales-summary", label: "Ringkasan Penjualan" },
+  { id: "sales-type", label: "Jenis Penjualan" },
+  { id: "payments", label: "Metode Pembayaran" },
+  { id: "item-nominal", label: "Penjualan Item" },
+  { id: "menu-groups", label: "Penjualan per Kategori" },
+  { id: "discounts", label: "Diskon" },
+  { id: "taxes", label: "Pajak" },
+  { id: "additional-fees", label: "Biaya Tambahan" },
   { id: "daily", label: "Rekap harian" },
-  { id: "payments", label: "Rekap pembayaran" },
-  { id: "taxes", label: "Rekap pajak" }
+  { id: "items", label: "Jumlah Item" }
 ];
 const report = ref(buildBookkeepingReport([], [], today, today));
 const loading = ref(false);
@@ -147,6 +152,45 @@ const paymentTotals = computed(() =>
     netAmount: 0
   })
 );
+const salesTypeRows = computed(() =>
+  buildBookkeepingSalesTypeRows(report.value.transactionRows)
+);
+const dailyDiscountRows = computed(() =>
+  report.value.days.filter(day => day.discount !== 0)
+);
+const dailyAdditionalFeeRows = computed(() => {
+  const amountsByDate = new Map(report.value.days.map(day => [day.date, 0]));
+  report.value.transactionRows.forEach(transaction => {
+    amountsByDate.set(
+      transaction.date,
+      (amountsByDate.get(transaction.date) || 0) + Number(transaction.additionalFee || 0)
+    );
+  });
+  return report.value.days
+    .map(day => ({ date: day.date, amount: amountsByDate.get(day.date) || 0 }))
+    .filter(row => row.amount !== 0);
+});
+const totalAdditionalFee = computed(() =>
+  dailyAdditionalFeeRows.value.reduce((total, row) => total + row.amount, 0)
+);
+const totalTaxAmount = computed(() =>
+  report.value.transactionRows.reduce((total, row) => total + Number(row.tax || 0), 0)
+);
+const summaryGrossSales = computed(() =>
+  report.value.transactionRows.reduce((total, row) => total + Number(row.grossSales || 0), 0)
+);
+const collectedAmount = computed(() =>
+  paymentTotals.value.grossAmount - paymentTotals.value.refundAmount
+);
+const salesSummaryRows = computed(() => [
+  { label: "Penjualan Kotor", amount: summaryGrossSales.value },
+  { label: "Diskon/Promo", amount: report.value.totals.discount },
+  { label: "Refund Bersih (nilai item)", amount: totalItemRefundAmount.value },
+  { label: "Penjualan Bersih", amount: totalNetItemSalesAmount.value, emphasis: true },
+  { label: "Biaya Tambahan", amount: totalAdditionalFee.value },
+  { label: "Pajak", amount: totalTaxAmount.value },
+  { label: "Total Terkumpul", amount: collectedAmount.value, emphasis: true }
+]);
 
 const chart = computed(() => {
   const width = 760;
@@ -432,24 +476,6 @@ onMounted(() => {
         <h1>{{ translate("Pembukuan") }}</h1>
         <p class="muted">{{ translate("Rekap penjualan, refund, dan jumlah item berdasarkan tanggal transaksi.") }}</p>
       </div>
-      <div class="bookkeeping-export-actions">
-        <button
-          type="button"
-          class="primary-button bookkeeping-export"
-          :disabled="loading || exporting"
-          @click="exportReport"
-        >
-          {{ exporting ? translate("Membuat Excel...") : translate("Export Excel") }}
-        </button>
-        <button
-          type="button"
-          class="bookkeeping-monthly-trigger"
-          :disabled="loading || exporting || monthlyExporting"
-          @click="openMonthlyExport"
-        >
-          {{ translate("Export Laporan Bulanan") }}
-        </button>
-      </div>
     </div>
 
     <Transition name="bookkeeping-modal">
@@ -514,6 +540,35 @@ onMounted(() => {
       </div>
     </Transition>
 
+    <div class="bookkeeping-toolbar">
+      <div class="card bookkeeping-filter">
+        <DateRangePicker
+          :start-date="fromDate"
+          :end-date="toDate"
+          :loading="loading"
+          @select="handleDateRangeSelected"
+        />
+      </div>
+      <div class="bookkeeping-export-actions">
+        <button
+          type="button"
+          class="primary-button bookkeeping-export"
+          :disabled="loading || exporting"
+          @click="exportReport"
+        >
+          {{ exporting ? translate("Membuat Excel...") : translate("Export Excel") }}
+        </button>
+        <button
+          type="button"
+          class="bookkeeping-monthly-trigger"
+          :disabled="loading || exporting || monthlyExporting"
+          @click="openMonthlyExport"
+        >
+          {{ translate("Export Laporan Bulanan") }}
+        </button>
+      </div>
+    </div>
+
     <nav class="bookkeeping-recap-nav" :aria-label="translate('Pilih jenis rekap')">
       <button
         v-for="recap in recapOptions"
@@ -521,20 +576,11 @@ onMounted(() => {
         type="button"
         class="bookkeeping-recap-tab"
         :aria-pressed="selectedRecap === recap.id"
-        @click="selectedRecap = selectedRecap === recap.id ? null : recap.id"
+        @click="selectedRecap = recap.id"
       >
         {{ translate(recap.label) }}
       </button>
     </nav>
-
-    <div class="card bookkeeping-filter">
-      <DateRangePicker
-        :start-date="fromDate"
-        :end-date="toDate"
-        :loading="loading"
-        @select="handleDateRangeSelected"
-      />
-    </div>
 
     <p v-if="errorMessage" class="bookkeeping-message bookkeeping-error" role="alert">
       {{ translate(errorMessage) }}
@@ -545,10 +591,29 @@ onMounted(() => {
 
     <Transition name="bookkeeping-recap" mode="out-in">
       <div
-        :key="selectedRecap || 'overview'"
+        :key="selectedRecap"
         class="bookkeeping-recap-view"
       >
-    <template v-if="!selectedRecap">
+    <template v-if="selectedRecap === 'sales-summary'">
+    <section class="card bookkeeping-card bookkeeping-sales-summary">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>{{ translate("Ringkasan Penjualan") }}</h2>
+          <p>{{ translate("Ringkasan penjualan untuk rentang tanggal yang dipilih.") }}</p>
+        </div>
+      </div>
+      <dl class="bookkeeping-sales-summary-list">
+        <div
+          v-for="row in salesSummaryRows"
+          :key="row.label"
+          :class="{ 'bookkeeping-sales-summary-emphasis': row.emphasis }"
+        >
+          <dt>{{ translate(row.label) }}</dt>
+          <dd>{{ formatCurrency(row.amount) }}</dd>
+        </div>
+      </dl>
+    </section>
+
     <div class="bookkeeping-stats">
       <article class="card bookkeeping-stat">
         <small>{{ translate("Transaksi") }}</small>
@@ -742,6 +807,123 @@ onMounted(() => {
       </div>
     </section>
     </template>
+
+    <section v-if="selectedRecap === 'sales-type'" class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>{{ translate("Jenis Penjualan") }}</h2>
+          <p>{{ translate("Penjualan dikelompokkan berdasarkan jenis pesanan.") }}</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table">
+          <thead>
+            <tr>
+              <th>{{ translate("Jenis pesanan") }}</th>
+              <th>{{ translate("Transaksi") }}</th>
+              <th>{{ translate("Penjualan Kotor") }}</th>
+              <th>{{ translate("Diskon/Promo") }}</th>
+              <th>{{ translate("Refund") }}</th>
+              <th>{{ translate("Penjualan Bersih") }}</th>
+              <th>{{ translate("Total Terkumpul") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in salesTypeRows" :key="row.title">
+              <td>{{ translate(row.title) }}</td>
+              <td>{{ formatCount(row.orderCount) }}</td>
+              <td>{{ formatCurrency(row.grossSales) }}</td>
+              <td>{{ formatCurrency(row.discount) }}</td>
+              <td>{{ formatCurrency(row.refundAmount) }}</td>
+              <td>{{ formatCurrency(row.netSales) }}</td>
+              <td>{{ formatCurrency(row.totalAmount) }}</td>
+            </tr>
+            <tr v-if="!salesTypeRows.length">
+              <td colspan="7" class="bookkeeping-empty">{{ translate("Tidak ada transaksi pada rentang tanggal ini.") }}</td>
+            </tr>
+          </tbody>
+          <tfoot v-if="salesTypeRows.length">
+            <tr>
+              <th>{{ translate("Total") }}:</th>
+              <th>{{ formatCount(salesTypeRows.reduce((total, row) => total + row.orderCount, 0)) }}</th>
+              <th>{{ formatCurrency(salesTypeRows.reduce((total, row) => total + row.grossSales, 0)) }}</th>
+              <th>{{ formatCurrency(salesTypeRows.reduce((total, row) => total + row.discount, 0)) }}</th>
+              <th>{{ formatCurrency(salesTypeRows.reduce((total, row) => total + row.refundAmount, 0)) }}</th>
+              <th>{{ formatCurrency(salesTypeRows.reduce((total, row) => total + row.netSales, 0)) }}</th>
+              <th>{{ formatCurrency(salesTypeRows.reduce((total, row) => total + row.totalAmount, 0)) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section v-if="selectedRecap === 'discounts'" class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>{{ translate("Diskon") }}</h2>
+          <p>{{ translate("Total diskon dan promo pada tanggal transaksi.") }}</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table">
+          <thead>
+            <tr>
+              <th>{{ translate("Tanggal") }}</th>
+              <th>{{ translate("Diskon/Promo") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in dailyDiscountRows" :key="row.date">
+              <td>{{ formatDate(row.date) }}</td>
+              <td>{{ formatCurrency(row.discount) }}</td>
+            </tr>
+            <tr v-if="!dailyDiscountRows.length">
+              <td colspan="2" class="bookkeeping-empty">{{ translate("Tidak ada diskon pada rentang tanggal ini.") }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>{{ translate("Total") }}:</th>
+              <th>{{ formatCurrency(report.totals.discount) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+
+    <section v-if="selectedRecap === 'additional-fees'" class="card bookkeeping-card">
+      <div class="bookkeeping-card-heading">
+        <div>
+          <h2>{{ translate("Biaya Tambahan") }}</h2>
+          <p>{{ translate("Biaya tambahan bersih; pengembalian biaya mengikuti tanggal refund.") }}</p>
+        </div>
+      </div>
+      <div class="bookkeeping-table-wrap">
+        <table class="bookkeeping-table">
+          <thead>
+            <tr>
+              <th>{{ translate("Tanggal") }}</th>
+              <th>{{ translate("Biaya Tambahan") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in dailyAdditionalFeeRows" :key="row.date">
+              <td>{{ formatDate(row.date) }}</td>
+              <td>{{ formatCurrency(row.amount) }}</td>
+            </tr>
+            <tr v-if="!dailyAdditionalFeeRows.length">
+              <td colspan="2" class="bookkeeping-empty">{{ translate("Tidak ada biaya tambahan pada rentang tanggal ini.") }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>{{ translate("Total") }}:</th>
+              <th>{{ formatCurrency(totalAdditionalFee) }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
 
     <section v-if="selectedRecap === 'menu-groups'" class="card bookkeeping-card">
       <div class="bookkeeping-card-heading">
@@ -1123,12 +1305,15 @@ onMounted(() => {
 .bookkeeping-heading { margin-bottom: 0; }
 .bookkeeping-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .bookkeeping-heading > div:first-child { flex: 1 1 320px; }
-.bookkeeping-export-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.bookkeeping-heading .bookkeeping-export, .bookkeeping-heading .bookkeeping-monthly-trigger { flex: 0 0 auto; }
-.bookkeeping-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.bookkeeping-recap-nav { display: flex; flex-wrap: wrap; gap: 8px; }
-.bookkeeping-recap-tab { min-height: 40px; padding: 9px 14px; border: 1px solid #cbd9d2; border-radius: 9px; background: #fff; color: #176b58; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; }
-.bookkeeping-recap-tab[aria-pressed="true"] { border-color: #176b58; background: #176b58; color: #fff; }
+.bookkeeping-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bookkeeping-export-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.bookkeeping-export-actions .bookkeeping-export, .bookkeeping-export-actions .bookkeeping-monthly-trigger { flex: 0 0 auto; }
+.bookkeeping-filter { display: flex; flex: 1 1 420px; align-items: center; gap: 12px; padding: 10px 14px; }
+.bookkeeping-filter :deep(.date-range-picker) { flex: 1 1 360px; max-width: 520px; }
+.bookkeeping-recap-nav { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #d5d5d5; }
+.bookkeeping-recap-tab { min-width: 0; min-height: 36px; padding: 7px 9px; border: 0; border-radius: 3px 3px 0 0; background: #fafafa; color: #30445b; box-shadow: 0 -2px 6px rgb(0 0 0 / 12%); cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; }
+.bookkeeping-recap-tab[aria-pressed="true"] { background: #16735f; color: #fff; }
+.bookkeeping-recap-tab[aria-pressed="true"]:hover { background: #105d4d; }
 .bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: white; cursor: pointer; font: inherit; font-weight: 700; }
 .bookkeeping-export:disabled { cursor: wait; opacity: .6; }
 .bookkeeping-monthly-trigger, .bookkeeping-cancel { min-height: 40px; padding: 9px 14px; border: 1px solid #cbd9d2; border-radius: 9px; background: #fff; color: #176b58; cursor: pointer; font: inherit; font-weight: 700; }
@@ -1164,6 +1349,14 @@ onMounted(() => {
 .bookkeeping-stat { display: grid; min-width: 0; gap: 8px; }
 .bookkeeping-stat small { color: #64746d; }
 .bookkeeping-stat strong { overflow-wrap: anywhere; font-size: clamp(17px, 2vw, 22px); }
+.bookkeeping-sales-summary-list { display: grid; margin: 0; padding: 8px 18px; border-radius: 10px; background: #fff; }
+.bookkeeping-sales-summary-list > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 4px; border-bottom: 1px solid #edf0ef; }
+.bookkeeping-sales-summary-list > div:last-child { border-bottom: 0; }
+.bookkeeping-sales-summary-list dt { color: #66758a; font-size: 13px; }
+.bookkeeping-sales-summary-list dd { margin: 0; color: #263b52; font-size: 13px; font-weight: 650; text-align: right; }
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis { margin-top: 4px; padding-top: 14px; border-top: 1px solid #dce3e1; }
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dt,
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dd { color: #263b52; font-weight: 750; }
 .bookkeeping-card { display: grid; gap: 14px; }
 .bookkeeping-card-heading h2 { margin: 0; font-size: 17px; }
 .bookkeeping-card-heading p { margin: 5px 0 0; color: #64746d; font-size: 12px; }
@@ -1197,16 +1390,17 @@ onMounted(() => {
 .bookkeeping-empty { padding: 18px !important; color: #64746d; text-align: center !important; }
 @media (max-width: 760px) {
   .bookkeeping-heading { align-items: stretch; }
+  .bookkeeping-toolbar { align-items: stretch; flex-direction: column; }
   .bookkeeping-export-actions { width: 100%; }
-  .bookkeeping-heading .bookkeeping-export, .bookkeeping-heading .bookkeeping-monthly-trigger { flex: 1 1 100%; width: 100%; }
+  .bookkeeping-export-actions .bookkeeping-export, .bookkeeping-export-actions .bookkeeping-monthly-trigger { flex: 1 1 100%; width: 100%; }
   .bookkeeping-yearly-heading { align-items: stretch; flex-direction: column; }
   .bookkeeping-yearly-controls { width: 100%; }
   .bookkeeping-yearly-controls .bookkeeping-year-picker { width: 100%; max-width: none; }
   .bookkeeping-filter { align-items: stretch; flex-direction: column; }
-  .bookkeeping-recap-nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
-  .bookkeeping-recap-tab { flex: 0 0 auto; }
+  .bookkeeping-recap-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {
+  .bookkeeping-recap-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bookkeeping-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bookkeeping-stat { padding: 13px; }
   .bookkeeping-monthly-sales-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

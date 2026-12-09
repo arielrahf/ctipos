@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  buildBookkeepingSalesTypeRows,
   buildBookkeepingMonthlyReport,
   buildBookkeepingReport,
   getBookkeepingDateRange,
@@ -637,4 +638,60 @@ test("bookkeeping keeps promotion discounts in sales rows and refunds net item v
     ["PPN", 450]
   ]);
   assert.equal(report.itemRows[0].netItemSalesAmount, 4500);
+});
+
+test("bookkeeping groups sales by order type and counts each order once", () => {
+  const rows = buildBookkeepingSalesTypeRows([
+    {
+      orderId: 1,
+      orderType: "Dine In",
+      grossSales: 300,
+      discount: 10,
+      netSales: 290,
+      totalAmount: 330
+    },
+    {
+      orderId: 1,
+      orderType: "Dine In",
+      grossSales: 200,
+      discount: 20,
+      netSales: 180,
+      totalAmount: 210
+    },
+    {
+      orderId: 1,
+      orderType: "Dine In",
+      refundAmount: 50,
+      netSales: -40,
+      totalAmount: -50
+    },
+    {
+      orderId: 2,
+      orderType: "Take Away",
+      grossSales: 100,
+      netSales: 100,
+      totalAmount: 110
+    }
+  ]);
+
+  assert.deepEqual(rows, [
+    {
+      title: "Dine In",
+      grossSales: 500,
+      discount: 30,
+      refundAmount: 50,
+      netSales: 430,
+      totalAmount: 490,
+      orderCount: 1
+    },
+    {
+      title: "Take Away",
+      grossSales: 100,
+      discount: 0,
+      refundAmount: 0,
+      netSales: 100,
+      totalAmount: 110,
+      orderCount: 1
+    }
+  ]);
 });

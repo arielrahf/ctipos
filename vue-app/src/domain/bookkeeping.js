@@ -81,6 +81,36 @@ export function getBookkeepingRefundTaxColumnTitles(taxColumns) {
   };
 }
 
+export function buildBookkeepingSalesTypeRows(transactionRows) {
+  const rows = new Map();
+  for (const transaction of Array.isArray(transactionRows) ? transactionRows : []) {
+    const title = String(transaction.orderType || "").trim() || "Tidak diketahui";
+    if (!rows.has(title)) {
+      rows.set(title, {
+        title,
+        orderIds: new Set(),
+        grossSales: 0,
+        discount: 0,
+        refundAmount: 0,
+        netSales: 0,
+        totalAmount: 0
+      });
+    }
+    const row = rows.get(title);
+    if (transaction.orderId !== null && transaction.orderId !== undefined) {
+      row.orderIds.add(String(transaction.orderId));
+    }
+    row.grossSales += numberValue(transaction.grossSales);
+    row.discount += numberValue(transaction.discount);
+    row.refundAmount += numberValue(transaction.refundAmount);
+    row.netSales += numberValue(transaction.netSales);
+    row.totalAmount += numberValue(transaction.totalAmount);
+  }
+  return [...rows.values()]
+    .map(({ orderIds, ...row }) => ({ ...row, orderCount: orderIds.size }))
+    .sort((left, right) => left.title.localeCompare(right.title, "id"));
+}
+
 export function buildBookkeepingMonthlyReport(orders, refunds, year, month) {
   const { startDate, endDate } = getBookkeepingMonthDateRange(year, month);
   const monthKey = startDate.slice(0, 7);
