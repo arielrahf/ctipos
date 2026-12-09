@@ -369,6 +369,9 @@ td input { min-width: 100px; }
   .app-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .inventory-page { width: calc(100% + 24px); margin-left: -12px; }
   .inventory-page .inventory-controls, .inventory-page .inventory-card { padding: 10px; }
+  .inventory-page .table-scroll { max-height: calc(100dvh - 180px); }
+  .inventory-page .inventory-table th { position: sticky; top: 0; z-index: 3; background: #f7faf9; }
+  .inventory-page .inventory-table th:first-child { z-index: 4; }
   .navigation { display: flex; overflow-x: auto; overflow-y: hidden; }
   .navigation button { flex: 0 0 auto; width: auto; white-space: nowrap; }
   .nav-dropdown { position: relative; flex: 0 0 auto; }

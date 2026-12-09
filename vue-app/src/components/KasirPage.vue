@@ -4110,6 +4110,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <div v-else class="kasir-product-image kasir-product-placeholder">
               {{ product.menu_group === "Makanan" ? "🍽️" : "☕" }}
             </div>
+            <span
+              v-if="product.is_sold_out || (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0)"
+              class="kasir-product-stock-status"
+            >
+              {{ product.is_sold_out ? translate("Sold Out") : translate("Stok habis") }}
+            </span>
             <div class="kasir-product-info">
               <h3>{{ product.name }}</h3>
               <p>{{ product.is_variant_group ? translate("Pilih rasa/varian") : product.description || product.category_name || "-" }}</p>
@@ -4125,9 +4131,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <small v-if="selectedMenuGroup === 'Best Seller'">
                 {{ translate("Terjual bersih:") }} {{ product.bestSellerQuantity }}
               </small>
-              <small v-if="product.is_sold_out">{{ translate("Sold Out") }}</small>
-              <small v-else-if="product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0">{{ translate("Stok habis") }}</small>
-              <small v-else-if="Number(product.price) <= 0">{{ translate("Harga belum diatur") }}</small>
+              <small v-if="!product.is_sold_out && !(product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0) && Number(product.price) <= 0">
+                {{ translate("Harga belum diatur") }}
+              </small>
               <small
                 v-if="product.menu_stock_limit > 0"
               >
@@ -5752,7 +5758,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-menu-title { margin-bottom: 12px; }
 .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; }
 .kasir-refresh { min-height: 34px; padding: 6px 11px; }
-.kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); column-gap: 16px; row-gap: 24px; }
+.kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; align-items: start; column-gap: 16px; row-gap: 24px; }
 .kasir-product { position: relative; isolation: isolate; display: flex; min-width: 0; min-height: 210px; aspect-ratio: 1; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; }
 .kasir-product::after { position: absolute; z-index: 1; inset: 32% 0 0; background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .8)); content: ""; pointer-events: none; }
 .kasir-product:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kasir-primary); background: #f7fbf9; }
@@ -5760,6 +5766,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-product:disabled { cursor: not-allowed; opacity: .65; }
 .kasir-product-image { position: absolute; z-index: 0; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; object-fit: cover; background: var(--kasir-soft); }
 .kasir-product-placeholder { display: grid; place-items: center; background: linear-gradient(145deg, #dcefe9, #f1e7db); font-size: 72px; }
+.kasir-product-stock-status { position: absolute; z-index: 3; top: 8px; left: 50%; width: max-content; transform: translateX(-50%); border-radius: 6px; background: #dc2626; color: #fff; font-size: 12px; font-weight: 700; line-height: 1.2; padding: 5px 8px; text-shadow: none; white-space: nowrap; }
 .kasir-product-info { position: relative; z-index: 2; display: grid; width: 100%; flex: 1; align-content: end; gap: 6px; padding: 14px; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); }
 .kasir-product-info h3 { margin: 0; color: #fff; font-size: 14px; }
 .kasir-product-info p, .kasir-product-info small { margin: 0; color: rgba(255, 255, 255, .9); font-size: 12px; }
@@ -6252,12 +6259,14 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
 @media (min-width: 1050px) and (max-width: 1400px) {
   .kasir-page.kasir-menu-view .kasir-products {
-    grid-template-columns: repeat(4, minmax(0, min(185px, calc((100% - 42px) / 4))));
-    justify-content: space-between;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    column-gap: 18px;
+    row-gap: 24px;
+    justify-content: stretch;
   }
 
   .kasir-page.kasir-menu-view .kasir-product {
-    min-height: 150px;
+    min-height: 0;
     aspect-ratio: 1.2;
   }
 }
@@ -6285,9 +6294,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   }
 
   .kasir-page.kasir-menu-view .kasir-products {
+    min-width: 0;
+    width: 100%;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 14px;
+    column-gap: 18px;
     row-gap: 24px;
+  }
+
+  .kasir-page.kasir-menu-view .kasir-product {
+    min-height: 0;
+    aspect-ratio: 1;
   }
 }
 
