@@ -641,6 +641,15 @@ test("bookkeeping keeps promotion discounts in sales rows and refunds net item v
   assert.equal(report.itemRows[0].netItemSalesAmount, 4500);
   assert.deepEqual(
     buildBookkeepingSalesSummary(report)
+      .filter(row => ["Penjualan Kotor", "Penjualan Bersih"].includes(row.label))
+      .map(({ label, amount }) => [label, amount]),
+    [
+      ["Penjualan Kotor", 10000],
+      ["Penjualan Bersih", 4500]
+    ]
+  );
+  assert.deepEqual(
+    buildBookkeepingSalesSummary(report)
       .filter(row => row.refundChargeType === "tax")
       .map(({ label, amount }) => [label, amount]),
     [["PPN", 450]]
@@ -703,7 +712,7 @@ test("bookkeeping groups sales by order type and counts each order once", () => 
   ]);
 });
 
-test("bookkeeping sales summary includes tax in gross sales but keeps additional fee separate", () => {
+test("bookkeeping sales summary uses menu prices and keeps tax and additional fee separate", () => {
   const report = buildBookkeepingReport([{
     id: 41,
     created_at: "2026-12-09T03:00:00.000Z",
@@ -729,7 +738,7 @@ test("bookkeeping sales summary includes tax in gross sales but keeps additional
 
   const summary = buildBookkeepingSalesSummary(report);
   assert.deepEqual(summary.map(row => [row.label, row.amount]), [
-    ["Penjualan Kotor", 223210],
+    ["Penjualan Kotor", 202000],
     ["Diskon/Promo", 0],
     ["Refund Bersih (nilai item)", 0],
     ["Penjualan Bersih", 202000],

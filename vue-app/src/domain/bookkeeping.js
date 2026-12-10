@@ -126,7 +126,7 @@ export function buildBookkeepingSalesSummary(report) {
   const grossSales = transactionRows.reduce(
     (total, row) => total + numberValue(row.grossSales),
     0
-  ) + taxAmount;
+  );
   const netSales = (Array.isArray(report?.itemRows) ? report.itemRows : [])
     .reduce((total, item) => total + numberValue(item.netItemSalesAmount), 0);
   const netRefundAmount = (Array.isArray(report?.itemRows) ? report.itemRows : [])
