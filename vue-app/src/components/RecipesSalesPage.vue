@@ -107,6 +107,7 @@ const isAddingSubcategory = ref(false);
 const subcategoryDraft = ref("");
 const isManagingVariantGroups = ref(false);
 const isEditingVariantGroup = ref(false);
+const expandedVariantGroupKeys = ref(new Set());
 const variantGroupOldName = ref("");
 const variantGroupNameDraft = ref("");
 const selectedVariantRecipeIds = ref([]);
@@ -205,6 +206,19 @@ const variantGroups = computed(() => {
     left.name.localeCompare(right.name, "id")
   );
 });
+function variantGroupPanelId(group) {
+  return `variant-group-panel-${encodeURIComponent(recipeKey(group.name))}`;
+}
+function isVariantGroupExpanded(group) {
+  return expandedVariantGroupKeys.value.has(recipeKey(group.name));
+}
+function toggleVariantGroup(group) {
+  const key = recipeKey(group.name);
+  const next = new Set(expandedVariantGroupKeys.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expandedVariantGroupKeys.value = next;
+}
 const variantGroupMenuChoices = computed(() => {
   const query = recipeKey(variantGroupSearch.value);
   return sharedRecipes.value
@@ -2576,11 +2590,47 @@ onBeforeUnmount(() => {
           <div v-else class="variant-group-list">
             <article v-for="group in variantGroups" :key="recipeKey(group.name)" class="variant-group-entry">
               <header class="variant-group-entry-heading">
-                <div>
-                  <h3>{{ group.name }}</h3>
-                  <small>{{ group.recipes.length }} {{ translate("menu") }}</small>
+                <div class="variant-group-entry-main">
+                  <div class="variant-group-entry-title">
+                    <h3>{{ group.name }}</h3>
+                  </div>
+                  <div v-if="kasirProductForRecipe(group.recipes[0])" class="variant-group-entry-shared-controls">
+                    <input
+                      v-model="kasirStockDrafts[String(kasirProductForRecipe(group.recipes[0]).id)]"
+                      type="number"
+                      min="0"
+                      :max="MAX_KASIR_MENU_STOCK"
+                      step="1"
+                      :aria-label="`${translate('Atur stok')} ${group.name}`"
+                      :placeholder="translate('Kosong/0 = unlimited')"
+                      :disabled="applying"
+                    />
+                    <button class="secondary-button" type="button" :disabled="applying" @click="saveMenuStock(group.recipes[0])">
+                      {{ translate("Atur Stok") }}
+                    </button>
+                    <button
+                      :class="kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out ? 'secondary-button' : 'sold-out-button'"
+                      type="button"
+                      :disabled="applying"
+                      @click="setVariantGroupSoldOut(group.recipes[0], !kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out)"
+                    >
+                      {{ translate(kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out
+                        ? "Batalkan Sold Out stok bersama"
+                        : "Sold Out stok bersama") }}
+                    </button>
+                  </div>
                 </div>
                 <div class="variant-group-entry-actions">
+                  <button
+                    class="variant-group-toggle"
+                    type="button"
+                    :aria-label="`${translate(isVariantGroupExpanded(group) ? 'Sembunyikan menu grup' : 'Tampilkan menu grup')} ${group.name}`"
+                    :aria-expanded="isVariantGroupExpanded(group)"
+                    :aria-controls="variantGroupPanelId(group)"
+                    @click="toggleVariantGroup(group)"
+                  >
+                    <span aria-hidden="true" :class="{ expanded: isVariantGroupExpanded(group) }"></span>
+                  </button>
                   <button class="secondary-button" type="button" :disabled="applying" @click="editVariantGroup(group)">
                     {{ translate("Edit") }}
                   </button>
@@ -2589,13 +2639,20 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </header>
-              <div class="variant-group-variants">
-                <article v-for="recipe in group.recipes" :key="recipe.id" class="variant-group-variant">
-                  <div>
-                    <strong>{{ recipe.name }}</strong>
-                    <small>{{ recipe.category || translate("Tanpa subkategori") }}</small>
-                  </div>
-                  <div v-if="kasirProductForRecipe(recipe)" class="variant-group-variant-availability">
+              <Transition name="variant-group-details">
+                <div
+                  v-if="isVariantGroupExpanded(group)"
+                  :id="variantGroupPanelId(group)"
+                  class="variant-group-details"
+                >
+                  <div class="variant-group-details-inner">
+                      <div class="variant-group-variants">
+                        <article v-for="recipe in group.recipes" :key="recipe.id" class="variant-group-variant">
+                          <div>
+                            <strong>{{ recipe.name }}</strong>
+                            <small>{{ recipe.category || translate("Tanpa subkategori") }}</small>
+                          </div>
+                          <div v-if="kasirProductForRecipe(recipe)" class="variant-group-variant-availability">
                     <small>
                       {{ kasirProductForRecipe(recipe).variant_group_is_sold_out
                         ? translate("Stok bersama Sold Out")
@@ -2640,47 +2697,23 @@ onBeforeUnmount(() => {
                     >
                       {{ translate(kasirProductForRecipe(recipe).is_sold_out ? "Cancel Sold Out" : "Sold Out") }}
                     </button>
+                        </div>
+                      </article>
+                    </div>
+                    <div v-if="kasirProductForRecipe(group.recipes[0])" class="variant-group-stock-summary">
+                      <strong>{{ translate("Stok bersama") }}</strong>
+                      <small>
+                        {{ kasirProductForRecipe(group.recipes[0]).menu_stock_limit > 0
+                          ? `${translate("Sisa")} ${kasirProductForRecipe(group.recipes[0]).menu_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(group.recipes[0]).menu_stock_limit}`
+                          : translate("Stok unlimited") }}
+                      </small>
+                      <small>{{ kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out
+                        ? translate("Stok bersama Sold Out untuk semua varian.")
+                        : translate("Sold Out bisa diatur per varian atau seluruh grup.") }}</small>
+                    </div>
                   </div>
-                </article>
-              </div>
-              <div v-if="kasirProductForRecipe(group.recipes[0])" class="variant-group-stock">
-                <div>
-                  <strong>{{ translate("Stok bersama") }}</strong>
-                  <small>
-                    {{ kasirProductForRecipe(group.recipes[0]).menu_stock_limit > 0
-                      ? `${translate("Sisa")} ${kasirProductForRecipe(group.recipes[0]).menu_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(group.recipes[0]).menu_stock_limit}`
-                      : translate("Stok unlimited") }}
-                  </small>
-                  <small>{{ kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out
-                    ? translate("Stok bersama Sold Out untuk semua varian.")
-                    : translate("Sold Out bisa diatur per varian atau seluruh grup.") }}</small>
                 </div>
-                <div class="variant-group-stock-actions">
-                  <input
-                    v-model="kasirStockDrafts[String(kasirProductForRecipe(group.recipes[0]).id)]"
-                    type="number"
-                    min="0"
-                    :max="MAX_KASIR_MENU_STOCK"
-                    step="1"
-                    :aria-label="`${translate('Atur stok')} ${group.name}`"
-                    :placeholder="translate('Kosong/0 = unlimited')"
-                    :disabled="applying"
-                  />
-                  <button class="secondary-button" type="button" :disabled="applying" @click="saveMenuStock(group.recipes[0])">
-                    {{ translate("Atur Stok") }}
-                  </button>
-                  <button
-                    :class="kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out ? 'secondary-button' : 'sold-out-button'"
-                    type="button"
-                    :disabled="applying"
-                    @click="setVariantGroupSoldOut(group.recipes[0], !kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out)"
-                  >
-                    {{ translate(kasirProductForRecipe(group.recipes[0]).variant_group_is_sold_out
-                      ? "Batalkan Sold Out stok bersama"
-                      : "Sold Out stok bersama") }}
-                  </button>
-                </div>
-              </div>
+              </Transition>
             </article>
           </div>
         </section>
@@ -3757,7 +3790,8 @@ onBeforeUnmount(() => {
 .eyebrow { margin: 0 0 5px; color: #64748b; font-size: .75rem; font-weight: 700; letter-spacing: .08em; }
 .muted { color: #64748b; }
 .card { min-width: 0; padding: 16px; border: 1px solid #dfe7eb; border-radius: 12px; background: #fff; }
-.variant-groups-page, .variant-group-form, .variant-group-list { display: grid; gap: 14px; }
+.variant-groups-page, .variant-group-form { display: grid; gap: 14px; }
+.variant-group-list { display: grid; align-content: start; align-items: start; gap: 14px; }
 .variant-group-modal-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 16px; background: rgb(15 23 42 / 55%); }
 .variant-group-dialog { width: min(940px, 100%); max-height: min(90vh, 850px); overflow-y: auto; box-shadow: 0 24px 70px rgb(15 23 42 / 28%); }
 .variant-group-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
@@ -3767,8 +3801,18 @@ onBeforeUnmount(() => {
 .variant-group-modal-enter-from, .variant-group-modal-leave-to { opacity: 0; }
 .variant-group-modal-enter-active .variant-group-dialog, .variant-group-modal-leave-active .variant-group-dialog { transition: opacity .2s ease, transform .2s ease; }
 .variant-group-modal-enter-from .variant-group-dialog, .variant-group-modal-leave-to .variant-group-dialog { opacity: 0; transform: translateY(12px) scale(.98); }
-.variant-groups-heading, .variant-group-entry-heading, .variant-group-stock { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.variant-groups-heading, .variant-group-entry-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .variant-groups-heading h2, .variant-group-entry-heading h3 { margin: 0; }
+.variant-group-entry-heading { flex-wrap: wrap; }
+.variant-group-entry-main { display: flex; min-width: 0; flex: 1 1 540px; flex-wrap: wrap; align-items: center; gap: 12px; }
+.variant-group-entry-title { min-width: 0; flex: 0 1 180px; }
+.variant-group-entry-title h3 { overflow-wrap: anywhere; }
+.variant-group-entry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.variant-group-entry-shared-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.variant-group-entry-shared-controls input { width: 140px !important; min-height: 38px; }
+.variant-group-toggle { display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; padding: 0; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #1e293b; cursor: pointer; }
+.variant-group-toggle span { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); transition: transform .2s ease; }
+.variant-group-toggle span.expanded { transform: rotate(225deg); }
 .variant-groups-heading p { margin: 5px 0 0; }
 .variant-group-menu-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; max-height: min(420px, 46vh); overflow-y: auto; }
 .variant-group-menu-option { display: flex !important; min-width: 0; align-items: center; gap: 10px !important; padding: 10px; border: 1px solid #dfe7eb; border-radius: 9px; background: #fff; cursor: pointer; }
@@ -3778,15 +3822,19 @@ onBeforeUnmount(() => {
 .variant-group-menu-option.disabled { background: #f8fafc; cursor: not-allowed; opacity: .68; }
 .variant-group-form-actions, .variant-group-entry-actions, .variant-group-stock-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .variant-group-form-actions { justify-content: flex-end; padding-top: 12px; border-top: 1px solid #e8eef1; }
-.variant-group-entry { display: grid; gap: 10px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; }
-.variant-group-entry-heading small, .variant-group-stock small { display: block; margin-top: 3px; color: #64748b; }
+.variant-group-entry { display: grid; align-self: start; align-content: start; gap: 10px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; }
+.variant-group-entry-heading { width: 100%; align-self: start; }
+.variant-group-stock-summary { display: grid; gap: 3px; padding-top: 10px; border-top: 1px solid #e8eef1; }
+.variant-group-stock-summary small { color: #64748b; }
+.variant-group-details-inner { min-height: 0; overflow: hidden; }
+.variant-group-details-enter-active, .variant-group-details-leave-active { display: grid; overflow: hidden; transition: grid-template-rows .24s ease, opacity .18s ease; }
+.variant-group-details-enter-from, .variant-group-details-leave-to { grid-template-rows: 0fr; opacity: 0; }
+.variant-group-details-enter-to, .variant-group-details-leave-from { grid-template-rows: 1fr; opacity: 1; }
 .variant-group-variants { display: grid; gap: 8px; }
 .variant-group-variant { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 8px; }
 .variant-group-variant > div:first-child, .variant-group-variant-availability { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .variant-group-variant-availability input { width: 130px; }
 .variant-group-variant small { color: #64748b; }
-.variant-group-stock { flex-wrap: wrap; padding-top: 10px; border-top: 1px solid #e8eef1; }
-.variant-group-stock-actions input { width: 150px !important; }
 .toolbar { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(180px, 1fr) auto; align-items: end; gap: 12px; }
 .toolbar-barista { grid-template-columns: minmax(180px, .8fr) minmax(220px, 1fr); }
 .toolbar-admin { grid-template-columns: minmax(150px, .7fr) minmax(180px, .8fr) minmax(220px, 1fr); }
@@ -3886,7 +3934,12 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 720px) {
   .toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toolbar-admin { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .variant-groups-heading, .variant-group-entry-heading, .variant-group-stock { align-items: stretch; flex-direction: column; }
+  .variant-groups-heading, .variant-group-entry-heading { align-items: stretch; flex-direction: column; }
+  .variant-group-entry-main { width: 100%; flex: 0 1 auto; align-items: stretch; flex-direction: column; }
+  .variant-group-entry-title { flex: 0 1 auto; }
+  .variant-group-entry-shared-controls { width: 100%; }
+  .variant-group-entry-shared-controls input { width: 120px !important; }
+  .variant-group-entry-actions { width: 100%; justify-content: flex-end; }
   .variant-group-menu-list { grid-template-columns: 1fr; }
   .search-field { grid-column: 1 / -1; }
   .upload-toolbar { grid-template-columns: 1fr; }
@@ -3905,5 +3958,7 @@ tbody tr:last-child td { border-bottom: 0; }
   .variant-group-modal-enter-active, .variant-group-modal-leave-active,
   .variant-group-modal-enter-active .variant-group-dialog,
   .variant-group-modal-leave-active .variant-group-dialog { transition-duration: .01ms; }
+  .variant-group-details-enter-active, .variant-group-details-leave-active,
+  .variant-group-toggle span { transition-duration: .01ms; }
 }
 </style>

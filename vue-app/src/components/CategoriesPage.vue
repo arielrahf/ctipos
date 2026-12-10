@@ -16,6 +16,9 @@ const sharedRecipes = ref([]);
 const kasirProducts = ref([]);
 const newCategory = ref({ name: "", menu_group: "Minuman" });
 const editingCategoryId = ref(null);
+const editingCategory = computed(() =>
+  categories.value.find(item => item.id === editingCategoryId.value) || null
+);
 const editDraft = ref({ name: "", menu_group: "Minuman" });
 const selectedRecipeIds = ref([]);
 const keptCategoryRecipeIds = ref([]);
@@ -516,7 +519,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+    <p v-if="statusMessage && !editingCategory" class="notice" role="status">{{ statusMessage }}</p>
 
     <section class="card category-create-card">
       <h2>{{ translate("Tambah subkategori") }}</h2>
@@ -553,7 +556,58 @@ onBeforeUnmount(() => {
       <p v-else-if="!categories.length" class="muted">{{ translate("Belum ada subkategori.") }}</p>
       <div v-else class="category-list">
         <article v-for="category in categories" :key="category.id" class="category-entry">
-          <template v-if="editingCategoryId === category.id">
+          <div class="category-entry-details">
+            <strong>{{ category.name }}</strong>
+            <span>{{ translate(category.menu_group) }} · {{ category.recipeCount }} {{ translate("resep") }} · {{ category.productCount }} {{ translate("produk") }}</span>
+          </div>
+          <div class="category-actions">
+            <button class="secondary-button" type="button" :disabled="saving" @click="startEditing(category)">
+              {{ translate("Edit") }}
+            </button>
+            <button
+              class="category-delete-button"
+              type="button"
+              :disabled="saving || category.recipeCount > 0 || category.productCount > 0"
+              @click="deleteCategory(category)"
+            >
+              {{ translate("Hapus") }}
+            </button>
+          </div>
+          <small v-if="category.recipeCount || category.productCount" class="category-delete-note">
+            {{ translate("Pindahkan resep/produk terlebih dahulu untuk menghapus kategori ini.") }}
+          </small>
+        </article>
+      </div>
+    </section>
+
+    <Transition name="category-modal">
+      <div
+        v-if="editingCategory"
+        class="category-modal-backdrop"
+        @click.self="!saving && cancelEditing()"
+      >
+        <section
+          class="category-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="category-modal-title"
+          @keydown.esc.stop="!saving && cancelEditing()"
+        >
+          <div class="category-modal-heading">
+            <div>
+              <h2 id="category-modal-title">{{ translate("Edit subkategori") }}</h2>
+              <p>{{ editingCategory.name }}</p>
+            </div>
+            <button
+              class="category-modal-close"
+              type="button"
+              :aria-label="translate('Tutup')"
+              :disabled="saving"
+              @click="cancelEditing"
+            >×</button>
+          </div>
+          <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+          <template v-if="editingCategory">
             <div class="category-edit-grid">
               <label>
                 {{ translate("Nama subkategori") }}
@@ -565,14 +619,6 @@ onBeforeUnmount(() => {
                   <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
                 </select>
               </label>
-              <div class="category-actions">
-                <button class="primary-button" type="button" :disabled="saving" @click="saveCategory(category)">
-                  {{ saving ? translate("Menyimpan...") : translate("Simpan") }}
-                </button>
-                <button class="secondary-button" type="button" :disabled="saving" @click="cancelEditing">
-                  {{ translate("Batal") }}
-                </button>
-              </div>
             </div>
             <section class="category-recipe-manager" :aria-label="translate('Menu resep kategori')">
               <div>
@@ -599,7 +645,7 @@ onBeforeUnmount(() => {
                   class="primary-button"
                   type="button"
                   :disabled="saving || !hasCategoryRecipeChanges"
-                  @click="saveCategoryRecipes(category)"
+                  @click="saveCategoryRecipes(editingCategory)"
                 >
                   {{ saving ? translate("Menyimpan...") : translate("Simpan perubahan menu") }}
                 </button>
@@ -631,7 +677,7 @@ onBeforeUnmount(() => {
                   class="primary-button"
                   type="button"
                   :disabled="saving || !hasCategoryProductChanges"
-                  @click="saveCategoryProducts(category)"
+                  @click="saveCategoryProducts(editingCategory)"
                 >
                   {{ saving ? translate("Menyimpan...") : translate("Simpan perubahan produk") }}
                 </button>
@@ -642,7 +688,7 @@ onBeforeUnmount(() => {
                   {{ translate("Pilih menu") }} {{ translate(editDraft.menu_group) }} {{ translate("yang ingin dimasukkan.") }}
                   {{ translate("Menu yang dipilih akan dipindahkan dari kategori sebelumnya.") }}
                 </p>
-                <p v-if="!canAssignRecipes(category)" class="category-recipe-save-note">
+                <p v-if="!canAssignRecipes(editingCategory)" class="category-recipe-save-note">
                   {{ translate("Simpan perubahan nama atau kelompok kategori sebelum menambahkan menu.") }}
                 </p>
                 <label class="category-recipe-search">
@@ -655,7 +701,7 @@ onBeforeUnmount(() => {
                       v-model="selectedRecipeIds"
                       type="checkbox"
                       :value="String(recipe.id)"
-                      :disabled="saving || !canAssignRecipes(category)"
+                      :disabled="saving || !canAssignRecipes(editingCategory)"
                     />
                     <span>{{ recipe.name }}</span>
                     <small>{{ recipe.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}</small>
@@ -667,46 +713,32 @@ onBeforeUnmount(() => {
                 <button
                   class="primary-button"
                   type="button"
-                  :disabled="saving || !selectedRecipeIds.length || !canAssignRecipes(category)"
-                  @click="assignRecipes(category)"
+                  :disabled="saving || !selectedRecipeIds.length || !canAssignRecipes(editingCategory)"
+                  @click="assignRecipes(editingCategory)"
                 >
                   {{ saving ? translate("Menyimpan...") : `${translate("Tambahkan menu terpilih")} (${selectedRecipeIds.length})` }}
                 </button>
               </div>
             </section>
           </template>
-          <template v-else>
-            <div class="category-entry-details">
-              <strong>{{ category.name }}</strong>
-              <span>{{ translate(category.menu_group) }} · {{ category.recipeCount }} {{ translate("resep") }} · {{ category.productCount }} {{ translate("produk") }}</span>
-            </div>
-            <div class="category-actions">
-              <button class="secondary-button" type="button" :disabled="saving" @click="startEditing(category)">
-                {{ translate("Edit") }}
-              </button>
-              <button
-                class="category-delete-button"
-                type="button"
-                :disabled="saving || category.recipeCount > 0 || category.productCount > 0"
-                @click="deleteCategory(category)"
-              >
-                {{ translate("Hapus") }}
-              </button>
-            </div>
-            <small v-if="category.recipeCount || category.productCount" class="category-delete-note">
-              {{ translate("Pindahkan resep/produk terlebih dahulu untuk menghapus kategori ini.") }}
-            </small>
-          </template>
-        </article>
+          <div class="category-modal-actions">
+            <button class="secondary-button" type="button" :disabled="saving" @click="cancelEditing">
+              {{ translate("Batal") }}
+            </button>
+            <button class="primary-button" type="button" :disabled="saving" @click="saveCategory(editingCategory)">
+              {{ saving ? translate("Menyimpan...") : translate("Simpan") }}
+            </button>
+          </div>
+        </section>
       </div>
-    </section>
+    </Transition>
   </section>
 </template>
 
 <style scoped>
 .category-create-card, .category-list-card { margin-bottom: 14px; }
 .category-create-card h2, .category-list-heading h2 { margin: 0; font-size: 17px; }
-.category-form, .category-edit-grid {
+.category-form {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) minmax(160px, .7fr) auto;
   align-items: end;
@@ -720,6 +752,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 650;
 }
+.category-edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .category-form button, .category-actions button { min-height: 42px; }
 .category-list-heading, .category-entry {
   display: flex;
@@ -771,9 +804,32 @@ onBeforeUnmount(() => {
 .category-recipe-option { display: flex; min-height: 36px; align-items: center; gap: 9px; cursor: pointer; }
 .category-recipe-option span { flex: 1; }
 .category-recipe-add > button { justify-self: start; }
+.category-modal-backdrop { position: fixed; z-index: 1200; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: rgb(18 38 41 / 52%); }
+.category-modal { display: grid; width: min(100%, 760px); max-height: calc(100dvh - 32px); gap: 16px; overflow-y: auto; padding: 20px; border: 1px solid #e1e9e9; border-radius: 16px; background: #fff; box-shadow: 0 24px 70px rgb(0 0 0 / 28%); }
+.category-modal-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.category-modal-heading h2, .category-modal-heading p { margin: 0; }
+.category-modal-heading h2 { font-size: 19px; }
+.category-modal-heading p { margin-top: 5px; color: #6b7b82; font-size: 13px; }
+.category-modal-close { width: 34px; height: 34px; flex: 0 0 auto; border: 0; border-radius: 50%; background: #f1f5f4; color: #53656c; font-size: 23px; cursor: pointer; }
+.category-modal-close:disabled { cursor: wait; opacity: .6; }
+.category-modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid #edf1f0; }
+.category-modal-actions button { min-height: 40px; }
+.category-modal-enter-active, .category-modal-leave-active { transition: opacity .18s ease; }
+.category-modal-enter-active .category-modal, .category-modal-leave-active .category-modal { transition: opacity .18s ease, transform .2s cubic-bezier(.2, .8, .2, 1); }
+.category-modal-enter-from, .category-modal-leave-to { opacity: 0; }
+.category-modal-enter-from .category-modal, .category-modal-leave-to .category-modal { opacity: 0; transform: translateY(10px) scale(.97); }
 @media (max-width: 720px) {
   .category-form, .category-edit-grid { grid-template-columns: 1fr; }
   .category-form > button { width: 100%; }
   .category-recipe-add > button { width: 100%; }
+  .category-modal { padding: 16px; }
+  .category-modal-actions { flex-direction: column-reverse; }
+  .category-modal-actions button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .category-modal-enter-active, .category-modal-leave-active,
+  .category-modal-enter-active .category-modal, .category-modal-leave-active .category-modal {
+    transition: none;
+  }
 }
 </style>
