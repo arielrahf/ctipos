@@ -99,6 +99,7 @@ const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
 const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
 const KASIR_SHIFTS_KEY = "kopinisihub.kasir.shifts.v1";
+const MAX_KASIR_MENU_STOCK = 2147483647;
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
 let cashierShiftHistorySyncRequest = 0;
@@ -112,6 +113,13 @@ const props = defineProps({
 const emit = defineEmits(["logout", "language-change"]);
 
 const activeView = ref("menu");
+const menuStockDrafts = ref({});
+const variantStockDrafts = ref({});
+const stockActionPending = ref(false);
+const stockEditorEntry = ref(null);
+const stockSearchQuery = ref("");
+const stockSelectedMenuGroup = ref("Semua");
+const stockSelectedSubcategory = ref("Semua");
 const activeReservation = ref(null);
 const searchQuery = ref("");
 const selectedMenuGroup = ref("Semua");
@@ -497,6 +505,77 @@ const displayedMenuProducts = computed(() => {
     });
   }
   return result;
+});
+const stockManagementEntries = computed(() => {
+  const groupedProducts = new Map();
+  const entries = [];
+  for (const product of products.value) {
+    const groupName = String(product.variant_group_name || "").trim();
+    if (!groupName) {
+      entries.push({ key: `product:${product.id}`, type: "product", product });
+      continue;
+    }
+
+    const key = kasirVariantGroupKey(product);
+    if (!groupedProducts.has(key)) {
+      groupedProducts.set(key, {
+        key,
+        type: "group",
+        name: groupName,
+        products: []
+      });
+    }
+    groupedProducts.get(key).products.push(product);
+  }
+  entries.push(...groupedProducts.values());
+  return entries.sort((left, right) =>
+    (left.name || left.product.name).localeCompare(
+      right.name || right.product.name,
+      "id"
+    )
+  );
+});
+const stockSubcategories = computed(() => {
+  if (stockSelectedMenuGroup.value === "Semua") return [];
+  if (stockSelectedMenuGroup.value === "Best Seller") return ["Makanan", "Minuman"];
+  const groupProducts = products.value.filter(product =>
+    product.menu_group === stockSelectedMenuGroup.value
+  );
+  const categories = [...new Set(groupProducts
+    .map(product => product.category_name)
+    .filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right, "id"));
+  if (groupProducts.some(product => !product.category_name)) {
+    categories.push(UNCATEGORIZED_SUBCATEGORY);
+  }
+  return categories;
+});
+const filteredStockManagementEntries = computed(() => {
+  const query = stockSearchQuery.value.trim().toLocaleLowerCase("id-ID");
+  return stockManagementEntries.value.filter(entry => {
+    const entryProducts = entry.type === "group" ? entry.products : [entry.product];
+    const matchesEntryName = Boolean(query && String(entry.name || "")
+      .toLocaleLowerCase("id-ID")
+      .includes(query));
+    return entryProducts.some(product => {
+      const isBestSeller = stockSelectedMenuGroup.value === "Best Seller";
+      const matchesMenuGroup = stockSelectedMenuGroup.value === "Semua" ||
+        isBestSeller ||
+        product.menu_group === stockSelectedMenuGroup.value;
+      const matchesSubcategory = stockSelectedMenuGroup.value === "Semua" ||
+        stockSelectedSubcategory.value === "Semua" ||
+        (isBestSeller
+          ? product.menu_group === stockSelectedSubcategory.value
+          : stockSelectedSubcategory.value === UNCATEGORIZED_SUBCATEGORY
+            ? !product.category_name
+            : product.category_name === stockSelectedSubcategory.value);
+      const matchesSearch = !query || matchesEntryName ||
+        String(product.name || "").toLocaleLowerCase("id-ID").includes(query);
+      const matchesBestSeller = !isBestSeller ||
+        (bestSellerQuantities.value[bestSellerProductKey(product.id, product.name)] || 0) > 0;
+      return matchesMenuGroup && matchesSubcategory && matchesSearch && matchesBestSeller;
+    });
+  });
 });
 const menuTitle = computed(() => {
   if (selectedMenuGroup.value === "Semua") return translate("Menu");
@@ -2411,6 +2490,144 @@ async function refreshMenu() {
   return results.every(Boolean);
 }
 
+function selectStockMenuGroup(group) {
+  stockSelectedMenuGroup.value = group;
+  stockSelectedSubcategory.value = "Semua";
+  if (group === "Best Seller") void loadBestSellerStats();
+}
+
+function openStockEditor(entry) {
+  errorMessage.value = "";
+  stockEditorEntry.value = entry;
+}
+
+function closeStockEditor() {
+  if (stockActionPending.value) return;
+  stockEditorEntry.value = null;
+  errorMessage.value = "";
+}
+
+function stockEntryStatus(entry) {
+  if (entry.type === "group") {
+    if (entry.products[0].variant_group_is_sold_out) return "Sold Out stok bersama";
+    return entry.products.every(product =>
+      product.is_sold_out ||
+      (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0) ||
+      (product.variant_stock_limit > 0 && product.variant_stock_remaining <= 0)
+    ) ? "Stok habis" : "";
+  }
+  if (entry.product.is_sold_out) return "Sold Out";
+  if (entry.product.menu_stock_limit > 0 && entry.product.menu_stock_remaining <= 0) return "Stok habis";
+  return "";
+}
+
+function kasirVariantGroupKey(product) {
+  const groupName = String(product.variant_group_name || "").trim();
+  return `${String(product.recipe_area || "").toLowerCase()}|${groupName.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`;
+}
+
+function parseMenuStockDraft(value) {
+  const rawStock = String(value ?? "").trim();
+  if (!rawStock) return 0;
+  const stock = Number(rawStock);
+  return Number.isSafeInteger(stock) && stock >= 0 && stock <= MAX_KASIR_MENU_STOCK
+    ? stock
+    : null;
+}
+
+function menuStockGroupProducts(product) {
+  if (!product.variant_group_name) {
+    return products.value.filter(item => String(item.id) === String(product.id));
+  }
+  const groupKey = kasirVariantGroupKey(product);
+  return products.value.filter(item =>
+    item.variant_group_name && kasirVariantGroupKey(item) === groupKey
+  );
+}
+
+async function saveKasirMenuStock(product, isVariant = false) {
+  const draftCollection = isVariant ? variantStockDrafts : menuStockDrafts;
+  const draft = draftCollection.value[String(product.id)];
+  const stock = parseMenuStockDraft(draft);
+  if (stock === null) {
+    errorMessage.value = `Stok ${isVariant ? "varian " : ""}${product.name} harus berupa bilangan bulat antara 0 dan ${MAX_KASIR_MENU_STOCK}.`;
+    return;
+  }
+  if (stockActionPending.value || !supabase) return;
+
+  errorMessage.value = "";
+  stockActionPending.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_barista_menu_availability", {
+      p_product_id: product.id,
+      p_action: isVariant ? "set_variant_stock" : "set_stock",
+      p_stock: stock
+    });
+    if (error) throw error;
+
+    const affectedProducts = isVariant ? [product] : menuStockGroupProducts(product);
+    for (const item of affectedProducts) {
+      if (isVariant) {
+        item.variant_stock_limit = stock;
+        item.variant_stock_remaining = stock;
+        delete variantStockDrafts.value[String(item.id)];
+      } else {
+        item.menu_stock_limit = stock;
+        item.menu_stock_remaining = stock;
+        delete menuStockDrafts.value[String(item.id)];
+      }
+    }
+    statusMessage.value = stock === 0
+      ? `Stok ${isVariant ? "varian " : ""}${product.name} diatur unlimited.`
+      : `Stok ${isVariant ? "varian " : ""}${product.name} diatur menjadi ${stock}.`;
+  } catch (error) {
+    errorMessage.value = `Gagal mengatur stok ${product.name}: ${error.message}`;
+  } finally {
+    stockActionPending.value = false;
+  }
+}
+
+async function setKasirMenuSoldOut(product, soldOut, isGroup = false) {
+  if (stockActionPending.value || !supabase) return;
+  errorMessage.value = "";
+  stockActionPending.value = true;
+  try {
+    const action = isGroup
+      ? soldOut ? "group_sold_out" : "group_cancel_sold_out"
+      : soldOut ? "sold_out" : "cancel_sold_out";
+    const { error } = await supabase.rpc("manage_barista_menu_availability", {
+      p_product_id: product.id,
+      p_action: action
+    });
+    if (error) throw error;
+
+    const affectedProducts = isGroup ? menuStockGroupProducts(product) : [product];
+    for (const item of affectedProducts) {
+      if (isGroup) {
+        item.variant_group_is_sold_out = soldOut;
+      } else {
+        item.is_sold_out = soldOut;
+        if (!soldOut && !item.variant_group_name) {
+          item.menu_stock_limit = 0;
+          item.menu_stock_remaining = 0;
+          delete menuStockDrafts.value[String(item.id)];
+        }
+      }
+    }
+    statusMessage.value = isGroup
+      ? soldOut
+        ? `Semua varian dalam grup ${product.variant_group_name} ditandai Sold Out.`
+        : `Sold Out grup ${product.variant_group_name} dibatalkan.`
+      : soldOut
+        ? `${product.name} ditandai Sold Out di Kasir.`
+        : `${product.name} tersedia kembali.`;
+  } catch (error) {
+    errorMessage.value = `Gagal mengubah status stok ${product.name}: ${error.message}`;
+  } finally {
+    stockActionPending.value = false;
+  }
+}
+
 async function loadProducts() {
   loadingProducts.value = true;
   errorMessage.value = "";
@@ -3769,6 +3986,9 @@ watch(bestSellerPeriod, () => {
   if (activeView.value === "menu" && selectedMenuGroup.value === "Best Seller") {
     void loadBestSellerStats();
   }
+  if (activeView.value === "stock" && stockSelectedMenuGroup.value === "Best Seller") {
+    void loadBestSellerStats();
+  }
 });
 
 watch(selectedShiftId, () => {
@@ -3883,6 +4103,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         >
           <span class="kasir-sidebar-icon" aria-hidden="true">☕</span>
           <span>{{ translate("Menu") }}</span>
+        </button>
+        <button
+          type="button"
+          class="kasir-sidebar-link"
+          :class="{ active: activeView === 'stock' }"
+          :aria-label="translate('Stok Menu')"
+          :aria-current="activeView === 'stock' ? 'page' : undefined"
+          @click="activeView = 'stock'"
+        >
+          <span class="kasir-sidebar-icon" aria-hidden="true">▦</span>
+          <span>{{ translate("Stok Menu") }}</span>
         </button>
         <button
           type="button"
@@ -4005,6 +4236,285 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       @select="selectReservation"
       @cancelled="resetCancelledReservation"
     />
+
+    <section v-else-if="activeView === 'stock'" class="kasir-orders kasir-stock-page">
+      <div class="kasir-subheading">
+        <div>
+          <h2>{{ translate("Stok Menu") }}</h2>
+          <p>{{ translate("Atur stok menu dan status Sold Out yang tampil di Kasir.") }}</p>
+        </div>
+        <button class="kasir-refresh" type="button" :disabled="loadingProducts || stockActionPending" @click="loadProducts">
+          {{ loadingProducts ? translate("Memuat...") : translate("Muat ulang") }}
+        </button>
+      </div>
+      <p v-if="errorMessage" class="kasir-notice error" role="alert">{{ translate(errorMessage) }}</p>
+      <div class="kasir-search">
+        <label class="sr-only" for="kasir-stock-search">{{ translate("Cari menu") }}</label>
+        <input
+          id="kasir-stock-search"
+          v-model="stockSearchQuery"
+          type="search"
+          :placeholder="translate('Cari menu...')"
+        />
+      </div>
+      <div class="kasir-categories" :aria-label="translate('Kelompok menu')">
+        <button
+          v-for="group in menuGroups"
+          :key="group"
+          type="button"
+          :class="{ active: stockSelectedMenuGroup === group }"
+          @click="selectStockMenuGroup(group)"
+        >
+          {{ translate(group) }}
+        </button>
+      </div>
+      <div
+        v-if="stockSubcategories.length"
+        class="kasir-categories kasir-subcategories"
+        :aria-label="translate('Subkategori menu')"
+      >
+        <button
+          type="button"
+          :class="{ active: stockSelectedSubcategory === 'Semua' }"
+          @click="stockSelectedSubcategory = 'Semua'"
+        >
+          {{ translate("Semua") }} {{ translate(stockSelectedMenuGroup) }}
+        </button>
+        <button
+          v-for="subcategory in stockSubcategories"
+          :key="subcategory"
+          type="button"
+          :class="{ active: stockSelectedSubcategory === subcategory }"
+          @click="stockSelectedSubcategory = subcategory"
+        >
+          {{ subcategory === UNCATEGORIZED_SUBCATEGORY ? "-" : subcategory }}
+        </button>
+      </div>
+      <div
+        v-if="stockSelectedMenuGroup === 'Best Seller'"
+        class="kasir-categories kasir-best-seller-period"
+        :aria-label="translate('Periode Best Seller')"
+      >
+        <button
+          type="button"
+          :class="{ active: bestSellerPeriod === 'month' }"
+          @click="bestSellerPeriod = 'month'"
+        >
+          {{ translate("Bulan ini") }}
+        </button>
+        <button
+          type="button"
+          :class="{ active: bestSellerPeriod === 'all' }"
+          @click="bestSellerPeriod = 'all'"
+        >
+          {{ translate("Sepanjang waktu") }}
+        </button>
+      </div>
+      <p v-if="loadingProducts && !products.length" class="kasir-empty">{{ translate("Memuat menu...") }}</p>
+      <p v-else-if="stockSelectedMenuGroup === 'Best Seller' && bestSellerLoading" class="kasir-empty">
+        {{ translate("Memuat peringkat Best Seller...") }}
+      </p>
+      <p v-else-if="stockSelectedMenuGroup === 'Best Seller' && bestSellerError" class="kasir-empty">
+        {{ translate(bestSellerError) }}
+      </p>
+      <p v-else-if="!stockManagementEntries.length" class="kasir-empty">{{ translate("Menu belum tersedia.") }}</p>
+      <p v-else-if="!filteredStockManagementEntries.length" class="kasir-empty">{{ translate("Menu tidak ditemukan.") }}</p>
+      <div v-else class="kasir-stock-list">
+        <button
+          v-for="entry in filteredStockManagementEntries"
+          :key="entry.key"
+          class="kasir-product kasir-stock-product"
+          type="button"
+          :aria-label="`${translate('Atur stok')} ${entry.name || entry.product.name}`"
+          @click="openStockEditor(entry)"
+        >
+          <template v-if="entry.type === 'group'">
+            <img
+              v-if="entry.products[0].image_url"
+              class="kasir-product-image"
+              :src="entry.products[0].image_url"
+              :alt="entry.name"
+              loading="lazy"
+              decoding="async"
+            />
+            <div v-else class="kasir-product-image kasir-product-placeholder">
+              {{ entry.products[0].menu_group === "Makanan" ? "🍽️" : "☕" }}
+            </div>
+            <span v-if="stockEntryStatus(entry)" class="kasir-product-stock-status">
+              {{ translate(stockEntryStatus(entry)) }}
+            </span>
+            <div class="kasir-product-info">
+              <h3>{{ entry.name }}</h3>
+              <p>{{ entry.products[0].recipe_area === "kitchen" ? "Kitchen" : "Barista" }}</p>
+              <strong>{{ entry.products.length }} {{ translate("varian") }}</strong>
+              <small>
+                {{ entry.products[0].menu_stock_limit > 0
+                  ? `${translate("Stok bersama")}: ${entry.products[0].menu_stock_remaining} ${translate("dari")} ${entry.products[0].menu_stock_limit}`
+                  : translate("Stok bersama unlimited") }}
+              </small>
+              <small>{{ translate("Ketuk untuk atur stok") }}</small>
+            </div>
+          </template>
+          <template v-else>
+            <img
+              v-if="entry.product.image_url"
+              class="kasir-product-image"
+              :src="entry.product.image_url"
+              :alt="entry.product.name"
+              loading="lazy"
+              decoding="async"
+            />
+            <div v-else class="kasir-product-image kasir-product-placeholder">
+              {{ entry.product.menu_group === "Makanan" ? "🍽️" : "☕" }}
+            </div>
+            <span v-if="stockEntryStatus(entry)" class="kasir-product-stock-status">
+              {{ translate(stockEntryStatus(entry)) }}
+            </span>
+            <div class="kasir-product-info">
+              <h3>{{ entry.product.name }}</h3>
+              <p>
+                {{ entry.product.recipe_area === "kitchen" ? "Kitchen" : "Barista" }}
+                · {{ entry.product.category_name || translate("Tanpa subkategori") }}
+              </p>
+              <strong>
+                {{ entry.product.menu_stock_limit > 0
+                  ? `${translate("Stok")}: ${entry.product.menu_stock_remaining} ${translate("dari")} ${entry.product.menu_stock_limit}`
+                  : translate("Stok unlimited") }}
+              </strong>
+              <small>{{ translate("Ketuk untuk atur stok") }}</small>
+            </div>
+          </template>
+        </button>
+      </div>
+
+    <Teleport to="body">
+      <Transition name="kasir-popup">
+        <div
+          v-if="stockEditorEntry"
+          class="kasir-customization-overlay"
+          @click.self="closeStockEditor"
+        >
+          <section
+            class="kasir-customization-dialog kasir-stock-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kasir-stock-dialog-title"
+          >
+            <header class="kasir-stock-dialog-heading">
+              <div>
+                <h2 id="kasir-stock-dialog-title">
+                  {{ translate("Atur Stok") }} {{ stockEditorEntry.name || stockEditorEntry.product.name }}
+                </h2>
+                <p>{{ translate("Atur jumlah stok dan status ketersediaan menu.") }}</p>
+              </div>
+              <button type="button" :aria-label="translate('Tutup')" :disabled="stockActionPending" @click="closeStockEditor">
+                ×
+              </button>
+            </header>
+            <p v-if="errorMessage" class="kasir-notice error" role="alert">{{ translate(errorMessage) }}</p>
+            <template v-if="stockEditorEntry.type === 'group'">
+              <div class="kasir-stock-dialog-actions">
+                <label class="kasir-customization-note">
+                  {{ translate("Stok bersama") }}
+                  <input
+                    v-model="menuStockDrafts[String(stockEditorEntry.products[0].id)]"
+                    type="number"
+                    min="0"
+                    :max="MAX_KASIR_MENU_STOCK"
+                    step="1"
+                    :placeholder="translate('Kosong/0 = unlimited')"
+                    :disabled="stockActionPending"
+                  />
+                </label>
+                <button class="kasir-checkout" type="button" :disabled="stockActionPending" @click="saveKasirMenuStock(stockEditorEntry.products[0])">
+                  {{ translate("Atur Stok") }}
+                </button>
+                <button
+                  class="kasir-stock-action"
+                  :class="{ danger: !stockEditorEntry.products[0].variant_group_is_sold_out }"
+                  type="button"
+                  :disabled="stockActionPending"
+                  @click="setKasirMenuSoldOut(stockEditorEntry.products[0], !stockEditorEntry.products[0].variant_group_is_sold_out, true)"
+                >
+                  {{ translate(stockEditorEntry.products[0].variant_group_is_sold_out ? "Batalkan Sold Out stok bersama" : "Sold Out stok bersama") }}
+                </button>
+              </div>
+              <div class="kasir-stock-variants">
+                <div v-for="product in stockEditorEntry.products" :key="product.id" class="kasir-stock-variant">
+                  <div>
+                    <strong>{{ product.name }}</strong>
+                    <small>
+                      {{ product.is_sold_out ? translate("Sold Out") : translate("Tersedia") }}
+                      · {{ product.variant_stock_limit > 0
+                        ? `${translate("Stok varian")}: ${product.variant_stock_remaining} ${translate("dari")} ${product.variant_stock_limit}`
+                        : translate("Stok varian unlimited") }}
+                    </small>
+                  </div>
+                  <div class="kasir-stock-controls">
+                    <label>
+                      {{ translate("Stok varian") }}
+                      <input
+                        v-model="variantStockDrafts[String(product.id)]"
+                        type="number"
+                        min="0"
+                        :max="MAX_KASIR_MENU_STOCK"
+                        step="1"
+                        :placeholder="translate('Kosong/0 = unlimited')"
+                        :disabled="stockActionPending"
+                      />
+                    </label>
+                    <button class="kasir-stock-action" type="button" :disabled="stockActionPending" @click="saveKasirMenuStock(product, true)">
+                      {{ translate("Atur Stok Varian") }}
+                    </button>
+                    <button
+                      class="kasir-stock-action"
+                      :class="{ danger: !product.is_sold_out }"
+                      type="button"
+                      :disabled="stockActionPending"
+                      @click="setKasirMenuSoldOut(product, !product.is_sold_out)"
+                    >
+                      {{ translate(product.is_sold_out ? "Cancel Sold Out" : "Sold Out") }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <template v-else>
+              <div class="kasir-stock-dialog-actions">
+                <label class="kasir-customization-note">
+                  {{ translate("Atur Stok") }}
+                  <input
+                    v-model="menuStockDrafts[String(stockEditorEntry.product.id)]"
+                    type="number"
+                    min="0"
+                    :max="MAX_KASIR_MENU_STOCK"
+                    step="1"
+                    :placeholder="translate('Kosong/0 = unlimited')"
+                    :disabled="stockActionPending"
+                  />
+                </label>
+                <button class="kasir-checkout" type="button" :disabled="stockActionPending" @click="saveKasirMenuStock(stockEditorEntry.product)">
+                  {{ translate("Atur Stok") }}
+                </button>
+                <button
+                  class="kasir-stock-action"
+                  :class="{ danger: !stockEditorEntry.product.is_sold_out }"
+                  type="button"
+                  :disabled="stockActionPending"
+                  @click="setKasirMenuSoldOut(stockEditorEntry.product, !stockEditorEntry.product.is_sold_out)"
+                >
+                  {{ translate(stockEditorEntry.product.is_sold_out ? "Cancel Sold Out" : "Sold Out") }}
+                </button>
+              </div>
+            </template>
+            <div class="kasir-customization-actions">
+              <button type="button" :disabled="stockActionPending" @click="closeStockEditor">{{ translate("Tutup") }}</button>
+            </div>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
+    </section>
 
     <div v-else-if="activeView === 'menu'" class="kasir-layout">
       <main class="kasir-menu">
@@ -5609,9 +6119,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 }
 
 .kasir-sidebar {
+  position: sticky;
+  top: 8px;
+  align-self: start;
   display: flex;
-  min-height: calc(100vh - 16px);
-  min-height: calc(100dvh - 16px);
+  height: calc(100vh - 16px);
+  height: calc(100dvh - 16px);
+  min-height: 0;
   flex-direction: column;
   align-items: center;
   gap: 14px;
@@ -5620,6 +6134,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   border: 1px solid var(--kasir-border);
   border-radius: 16px;
   background: #fff;
+  overflow: hidden;
 }
 
 .kasir-sidebar-logo {
@@ -5632,9 +6147,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   display: grid;
   width: 100%;
   min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
+.kasir-sidebar-nav::-webkit-scrollbar { display: none; }
 .kasir-sidebar-link {
   position: relative;
   display: flex;
@@ -5749,6 +6271,27 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   border-radius: 14px;
   background: #fff;
 }
+.kasir-stock-page { display: grid; align-content: start; gap: 16px; }
+.kasir-stock-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; align-content: start; align-items: start; column-gap: 16px; row-gap: 24px; }
+.kasir-stock-product { width: 100%; }
+.kasir-stock-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.kasir-stock-controls label { display: grid; min-width: min(190px, 100%); gap: 5px; color: var(--kasir-ink); font-size: 12px; font-weight: 700; }
+.kasir-stock-controls input { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; }
+.kasir-stock-action { min-height: 38px; padding: 8px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
+.kasir-stock-action:hover:not(:disabled) { border-color: var(--kasir-primary); background: var(--kasir-soft); }
+.kasir-stock-action.danger { border-color: #efc7c4; color: #a12621; }
+.kasir-stock-action:disabled { cursor: wait; opacity: .6; }
+.kasir-stock-dialog { width: min(100%, 560px); max-height: min(90vh, 760px); overflow-y: auto; }
+.kasir-stock-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.kasir-stock-dialog-heading > div { display: grid; gap: 6px; }
+.kasir-stock-dialog-heading > button { width: 34px; height: 34px; flex: 0 0 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 20px; line-height: 1; }
+.kasir-stock-dialog-heading > button:disabled { cursor: wait; opacity: .6; }
+.kasir-stock-dialog-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.kasir-stock-dialog-actions .kasir-customization-note { min-width: min(190px, 100%); flex: 1 1 190px; }
+.kasir-stock-dialog-actions .kasir-customization-note input { min-width: 0; }
+.kasir-stock-variants { display: grid; max-height: min(36vh, 300px); gap: 10px; overflow-y: auto; padding-top: 12px; border-top: 1px solid var(--kasir-border); }
+.kasir-stock-variant { display: flex; min-width: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.kasir-stock-variant > div:first-child { display: grid; min-width: 0; flex: 1 1 140px; gap: 4px; }
 .kasir-search { margin-bottom: 15px; }
 .kasir-search input { border-radius: 22px; }
 .kasir-categories { margin-bottom: 20px; }

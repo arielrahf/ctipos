@@ -1519,8 +1519,11 @@ function refreshAfterRealtimeReconnect() {
       role.value === "kitchen" || role.value === "tester") {
     tables.push("barista_recipes_shared");
   }
-  if (isAdmin.value || role.value === "Kasir" || role.value === "barista") {
+  if (isAdmin.value || role.value === "Kasir" ||
+      role.value === "barista" || role.value === "kitchen") {
     tables.push("products");
+  }
+  if (isAdmin.value || role.value === "Kasir" || role.value === "barista") {
     tables.push("categories");
   }
   if (isAdmin.value || role.value === "Kasir") {
@@ -1755,7 +1758,8 @@ function startRealtime() {
     });
   }
 
-  if (isAdmin.value || role.value === "Kasir" || role.value === "barista") {
+  if (isAdmin.value || role.value === "Kasir" ||
+      role.value === "barista" || role.value === "kitchen") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",
@@ -1763,6 +1767,9 @@ function startRealtime() {
     }, () => {
       scheduleProductsRealtimeRefresh();
     });
+  }
+
+  if (isAdmin.value || role.value === "Kasir" || role.value === "barista") {
     channel = channel.on("postgres_changes", {
       event: "*",
       schema: "public",

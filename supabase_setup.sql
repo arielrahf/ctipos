@@ -3004,17 +3004,21 @@ declare
   target_area text;
   target_group text;
 begin
-  if actor_role not in ('barista', 'kitchen', 'admin', 'superadmin') then
+  if actor_role not in ('barista', 'kitchen', 'admin', 'superadmin', 'kasir') then
     raise exception 'Role ini tidak memiliki akses untuk mengatur ketersediaan menu.';
   end if;
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk tidak valid.';
   end if;
-  if actor_role in ('admin', 'superadmin') then
+  if actor_role in ('admin', 'superadmin', 'kasir') then
     select recipe_area, nullif(trim(variant_group_name), '')
     into target_area, target_group
     from public.products
-    where id = p_product_id;
+    where id = p_product_id
+      and (
+        actor_role <> 'kasir'
+        or recipe_area in ('barista', 'kitchen')
+      );
   else
     target_area := actor_role;
     select nullif(trim(variant_group_name), '')
