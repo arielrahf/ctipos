@@ -222,8 +222,11 @@ let pendingPushNavigation = null;
 const LOGIN_LAST_ACTIVITY_KEY = "kopinisihub.loginLastActivityAt.v1";
 const LOGIN_STARTED_AT_KEY = "kopinisihub.loginStartedAt";
 const REMEMBERED_LOGIN_EMAIL_KEY = "kopinisihub.rememberedLoginEmail.v1";
+const ACTIVE_PAGE_STORAGE_KEY = "kopinisihub.activePage.v1";
 const LOGIN_ACTIVITY_PERSIST_INTERVAL_MS = 15_000;
 const sessionWarningVisible = ref(false);
+let appHiddenAt = 0;
+let lastResumeRefreshAt = 0;
 
 function restoreRememberedLogin() {
   try {
@@ -942,7 +945,30 @@ function onLoginActivityStorage(event) {
 }
 
 function onLoginVisibilityChange() {
-  if (document.visibilityState === "visible") recordLoginActivity();
+  if (document.visibilityState === "hidden") {
+    appHiddenAt = Date.now();
+    return;
+  }
+  if (document.visibilityState !== "visible") return;
+  recordLoginActivity();
+  if (appHiddenAt && Date.now() - appHiddenAt >= 10_000) {
+    refreshAfterAppResume();
+  }
+  appHiddenAt = 0;
+}
+
+function refreshAfterAppResume() {
+  if (!user.value || Date.now() - lastResumeRefreshAt < 3000) return;
+  lastResumeRefreshAt = Date.now();
+  refreshAfterRealtimeReconnect();
+}
+
+function onAppConnectionRestored() {
+  refreshAfterAppResume();
+}
+
+function onPageShow(event) {
+  if (event.persisted) refreshAfterAppResume();
 }
 
 async function configureLoginExpiry(nextUser, freshLogin = false) {
@@ -1144,6 +1170,11 @@ function navigateTo(pageId) {
   manageMenuOpen.value = false;
   if (activePage.value === pageId) return;
   activePage.value = pageId;
+  try {
+    sessionStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, pageId);
+  } catch (error) {
+    console.warn("Halaman terakhir tidak dapat disimpan untuk pemulihan:", error);
+  }
   void loadActivePage();
 }
 
@@ -1983,6 +2014,8 @@ onMounted(async () => {
   window.addEventListener("kopinisihub:push-error", onPushNotificationError);
   window.addEventListener("resize", updateOpenNavigationDropdowns);
   window.addEventListener("scroll", updateOpenNavigationDropdowns, true);
+  window.addEventListener("online", onAppConnectionRestored);
+  window.addEventListener("pageshow", onPageShow);
   for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
     window.addEventListener(eventName, onLoginActivity, { passive: true });
   }
@@ -2020,6 +2053,16 @@ onMounted(async () => {
     pageError.value = `Listener push gagal diaktifkan: ${error.message}`;
   }
   await restoreSession();
+  if (user.value) {
+    try {
+      const savedPage = sessionStorage.getItem(ACTIVE_PAGE_STORAGE_KEY);
+      if (visiblePages.value.some(page => page.id === savedPage)) {
+        activePage.value = savedPage;
+      }
+    } catch (error) {
+      console.warn("Halaman terakhir tidak dapat dipulihkan:", error);
+    }
+  }
   if (!supabase) return;
 
   const { data } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -2057,6 +2100,8 @@ onUnmounted(() => {
   });
   window.removeEventListener("resize", updateOpenNavigationDropdowns);
   window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
+  window.removeEventListener("online", onAppConnectionRestored);
+  window.removeEventListener("pageshow", onPageShow);
   for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
     window.removeEventListener(eventName, onLoginActivity);
   }
