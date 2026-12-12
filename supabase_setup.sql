@@ -1892,10 +1892,35 @@ alter table public.products
   add column if not exists variant_group_is_sold_out boolean not null default false;
 alter table public.products
   add column if not exists is_sold_out boolean not null default false;
-update public.products as product
-set menu_group = category.menu_group
-from public.categories as category
-where category.id = product.category_id;
+do $$
+declare
+  enforcement_trigger_state text;
+begin
+  select trigger_row.tgenabled::text
+  into enforcement_trigger_state
+  from pg_trigger as trigger_row
+  where trigger_row.tgrelid = 'public.products'::regclass
+    and trigger_row.tgname = 'trg_enforce_current_outlet'
+    and not trigger_row.tgisinternal;
+
+  if enforcement_trigger_state is not null and enforcement_trigger_state <> 'D' then
+    alter table public.products disable trigger trg_enforce_current_outlet;
+  end if;
+
+  update public.products as product
+  set menu_group = category.menu_group
+  from public.categories as category
+  where category.id = product.category_id;
+
+  if enforcement_trigger_state = 'O' then
+    alter table public.products enable trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'R' then
+    alter table public.products enable replica trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'A' then
+    alter table public.products enable always trigger trg_enforce_current_outlet;
+  end if;
+end;
+$$;
 
 do $$
 begin
@@ -2043,11 +2068,36 @@ alter table public.orders
     references public.kasir_reservations(id) on delete set null;
 alter table public.orders
   add column if not exists reservation_name text not null default '';
-update public.orders as order_row
-set reservation_name = reservation_row.customer_name
-from public.kasir_reservations as reservation_row
-where order_row.reservation_id = reservation_row.id
-  and order_row.reservation_name = '';
+do $$
+declare
+  enforcement_trigger_state text;
+begin
+  select trigger_row.tgenabled::text
+  into enforcement_trigger_state
+  from pg_trigger as trigger_row
+  where trigger_row.tgrelid = 'public.orders'::regclass
+    and trigger_row.tgname = 'trg_enforce_current_outlet'
+    and not trigger_row.tgisinternal;
+
+  if enforcement_trigger_state is not null and enforcement_trigger_state <> 'D' then
+    alter table public.orders disable trigger trg_enforce_current_outlet;
+  end if;
+
+  update public.orders as order_row
+  set reservation_name = reservation_row.customer_name
+  from public.kasir_reservations as reservation_row
+  where order_row.reservation_id = reservation_row.id
+    and order_row.reservation_name = '';
+
+  if enforcement_trigger_state = 'O' then
+    alter table public.orders enable trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'R' then
+    alter table public.orders enable replica trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'A' then
+    alter table public.orders enable always trigger trg_enforce_current_outlet;
+  end if;
+end;
+$$;
 alter table public.orders
   add column if not exists display_order_number integer
     check (display_order_number > 0);
@@ -2613,23 +2663,80 @@ alter function public.get_admin_sales_summary(date, date) owner to postgres;
 revoke all on function public.get_admin_sales_summary(date, date) from public, anon;
 grant execute on function public.get_admin_sales_summary(date, date) to authenticated;
 
-insert into public.products (
-  name, description, price, category_id, recipe_area, menu_group, shared_recipe_id
-)
-select recipe.name, null, 0, null, recipe.recipe_area, recipe.menu_group, recipe.id
-from public.barista_recipes_shared as recipe
-where recipe.is_active
-  and not recipe.is_prep_recipe
-  and not exists (
+do $$
+declare
+  enforcement_trigger_state text;
+  outlet_column_exists boolean;
+begin
+  select trigger_row.tgenabled::text
+  into enforcement_trigger_state
+  from pg_trigger as trigger_row
+  where trigger_row.tgrelid = 'public.products'::regclass
+    and trigger_row.tgname = 'trg_enforce_current_outlet'
+    and not trigger_row.tgisinternal;
+
+  if enforcement_trigger_state is not null and enforcement_trigger_state <> 'D' then
+    alter table public.products disable trigger trg_enforce_current_outlet;
+  end if;
+
+  select exists (
     select 1
-    from public.products as product
-    where product.recipe_area = recipe.recipe_area
-      and (
-        product.shared_recipe_id = recipe.id
-        or lower(regexp_replace(trim(product.name), '[[:space:]]+', ' ', 'g'))
-          = lower(regexp_replace(trim(recipe.name), '[[:space:]]+', ' ', 'g'))
-      )
-  );
+    from pg_attribute
+    where attrelid = 'public.products'::regclass
+      and attname = 'outlet_id'
+      and not attisdropped
+  )
+  into outlet_column_exists;
+
+  if outlet_column_exists then
+    insert into public.products (
+      outlet_id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id
+    )
+    select
+      '8ad01250-848e-4e56-901a-14f0d7b6e001'::uuid,
+      recipe.name, null, 0, null, recipe.recipe_area, recipe.menu_group, recipe.id
+    from public.barista_recipes_shared as recipe
+    where recipe.is_active
+      and not recipe.is_prep_recipe
+      and not exists (
+        select 1
+        from public.products as product
+        where product.recipe_area = recipe.recipe_area
+          and (
+            product.shared_recipe_id = recipe.id
+            or lower(regexp_replace(trim(product.name), '[[:space:]]+', ' ', 'g'))
+              = lower(regexp_replace(trim(recipe.name), '[[:space:]]+', ' ', 'g'))
+          )
+      );
+  else
+    insert into public.products (
+      name, description, price, category_id, recipe_area, menu_group, shared_recipe_id
+    )
+    select recipe.name, null, 0, null, recipe.recipe_area, recipe.menu_group, recipe.id
+    from public.barista_recipes_shared as recipe
+    where recipe.is_active
+      and not recipe.is_prep_recipe
+      and not exists (
+        select 1
+        from public.products as product
+        where product.recipe_area = recipe.recipe_area
+          and (
+            product.shared_recipe_id = recipe.id
+            or lower(regexp_replace(trim(product.name), '[[:space:]]+', ' ', 'g'))
+              = lower(regexp_replace(trim(recipe.name), '[[:space:]]+', ' ', 'g'))
+          )
+      );
+  end if;
+
+  if enforcement_trigger_state = 'O' then
+    alter table public.products enable trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'R' then
+    alter table public.products enable replica trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'A' then
+    alter table public.products enable always trigger trg_enforce_current_outlet;
+  end if;
+end;
+$$;
 
 do $$
 declare
