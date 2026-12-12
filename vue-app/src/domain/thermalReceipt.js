@@ -1043,7 +1043,7 @@ export function formatShiftReceiptEscPos(
             builder.lines(wrapThermalText(`@${formatPreviewCurrency(unitPrice)}`, columns));
           }
           if (quantity > 1 && Number.isFinite(amount)) {
-            builder.lines(wrapThermalText(`Total ${formatPreviewCurrency(amount)}`, columns));
+            builder.pair("Total", formatPreviewCurrency(amount));
           }
           if (item.refundedQuantity || item.refundedAmount) {
             builder.lines(wrapThermalText(
@@ -1051,15 +1051,15 @@ export function formatShiftReceiptEscPos(
               columns
             ));
             for (const charge of item.refundCharges || []) {
-              builder.lines(wrapThermalText(
-                `${charge.title}: ${formatPreviewCurrency(charge.amount)}`,
-                columns
-              ));
+              builder.pair(
+                `${charge.title}:`,
+                formatPreviewCurrency(charge.amount)
+              );
             }
-            builder.lines(wrapThermalText(
-              `Total Refund: ${formatPreviewCurrency(item.refundedAmount)}`,
-              columns
-            ), { bold: true });
+            builder.pair("Total Refund:", formatPreviewCurrency(item.refundedAmount), {
+              labelBold: true,
+              valueBold: true
+            });
           }
           builder.line();
         }

@@ -427,12 +427,14 @@ Deno.serve(async (request: Request) => {
     if (Object.hasOwn(payload, "activeUntil") || Object.hasOwn(payload, "activeUntilTime")) {
       outletUpdates.active_until_time = activeUntilTime;
     }
-    const { error: updateError } = await adminClient
+    const { data: updatedOutlet, error: updateError } = await adminClient
       .from("outlets")
       .update(outletUpdates)
-      .eq("id", outlet.id);
-    if (updateError) {
-      console.error("Failed to save outlet profile:", updateError.message);
+      .eq("id", outlet.id)
+      .select("active_until, active_until_time")
+      .maybeSingle();
+    if (updateError || !updatedOutlet) {
+      console.error("Failed to save outlet profile:", updateError?.message || "No updated outlet returned.");
       if (uploadedLogoPath) {
         const { error: cleanupError } = await adminClient.storage
           .from(outletBrandingBucket)
@@ -441,7 +443,7 @@ Deno.serve(async (request: Request) => {
           console.error("Failed to clean up rejected outlet website logo:", cleanupError.message);
         }
       }
-      if (updateError.code === "23505") {
+      if (updateError?.code === "23505") {
         return jsonResponse({ error: "Nama outlet tersebut sudah digunakan." }, 409);
       }
       return jsonResponse({ error: "Gagal menyimpan profil outlet." }, 500);
@@ -465,8 +467,8 @@ Deno.serve(async (request: Request) => {
         id: outlet.id,
         name,
         logoUrl,
-        activeUntil,
-        activeUntilTime: activeUntilTime.slice(0, 5),
+        activeUntil: updatedOutlet.active_until,
+        activeUntilTime: (updatedOutlet.active_until_time || "00:00:00").slice(0, 5),
       },
     });
   }

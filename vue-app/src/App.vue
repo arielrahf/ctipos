@@ -1328,6 +1328,18 @@ async function saveOutletProfile(input) {
     if (!data.outlet || typeof data.outlet.name !== "string") {
       throw new Error("Respons profil outlet tidak valid.");
     }
+    const expectedActiveUntil = input.activeUntil || null;
+    const expectedActiveUntilTime = expectedActiveUntil
+      ? input.activeUntilTime || "00:00"
+      : "00:00";
+    if (
+      data.outlet.activeUntil !== expectedActiveUntil ||
+      (data.outlet.activeUntilTime || "00:00") !== expectedActiveUntilTime
+    ) {
+      throw new Error(
+        "Tanggal dan jam kedaluwarsa belum tersimpan. Pastikan migration outlet dan Edge Function manage-users terbaru sudah diterapkan."
+      );
+    }
     if (activeOutletId.value !== outletId) return;
     outletOptions.value = outletOptions.value.map(outlet =>
       outlet.id === input.outletId

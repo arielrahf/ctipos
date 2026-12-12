@@ -101,14 +101,25 @@ function sectionStyle(sectionId) {
         class="kasir-shift-receipt-item"
       >
         <strong>{{ item.name }} x {{ item.quantity }}</strong>
-        <small>{{ item.unitPrice === null || item.unitPrice === undefined ? "—" : `@${props.formatRupiah(item.unitPrice)}` }}</small>
-        <small v-if="item.quantity > 1 && item.amount !== undefined">Total {{ props.formatRupiah(item.amount) }}</small>
+        <small class="kasir-shift-receipt-amount">{{ item.unitPrice === null || item.unitPrice === undefined ? "—" : `@${props.formatRupiah(item.unitPrice)}` }}</small>
+        <div v-if="item.quantity > 1 && item.amount !== undefined" class="kasir-shift-receipt-pair">
+          <span>Total</span>
+          <strong>{{ props.formatRupiah(item.amount) }}</strong>
+        </div>
         <template v-if="item.refundedQuantity || item.refundedAmount">
           <small>{{ translate("refund") }} {{ Number(item.refundedQuantity) || 0 }} {{ Number(item.refundedQuantity) === 1 ? "item" : translate("item") }}</small>
-          <small v-for="charge in item.refundCharges || []" :key="`${charge.title}-${charge.percentage}`">
-            {{ charge.title }}: {{ props.formatRupiah(charge.amount) }}
-          </small>
-          <small><strong>{{ translate("Total Refund") }}: {{ props.formatRupiah(item.refundedAmount) }}</strong></small>
+          <div
+            v-for="charge in item.refundCharges || []"
+            :key="`${charge.title}-${charge.percentage}`"
+            class="kasir-shift-receipt-pair"
+          >
+            <span>{{ charge.title }}:</span>
+            <strong>{{ props.formatRupiah(charge.amount) }}</strong>
+          </div>
+          <div class="kasir-shift-receipt-pair">
+            <span class="kasir-shift-receipt-pair-label">{{ translate("Total Refund") }}:</span>
+            <strong>{{ props.formatRupiah(item.refundedAmount) }}</strong>
+          </div>
         </template>
       </div>
     </section>
@@ -226,10 +237,16 @@ function sectionStyle(sectionId) {
 .kasir-shift-promotion { box-sizing: border-box; display: grid; width: 100%; gap: 3px; padding-bottom: 7px; border-bottom: 1px dashed #cbd5e1; }
 .kasir-shift-receipt-list > .kasir-shift-promotion { display: grid; }
 .kasir-shift-promotion > strong { min-width: 0; justify-self: stretch; text-align: left; overflow-wrap: anywhere; }
-.kasir-shift-promotion > div { display: flex; justify-content: space-between; gap: 8px; }
-.kasir-shift-promotion > div > strong { text-align: right; }
+.kasir-shift-promotion > div { box-sizing: border-box; display: flex; width: 100%; align-items: baseline; gap: 8px; }
+.kasir-shift-promotion > div > span { min-width: 0; }
+.kasir-shift-promotion > div > strong { flex: 0 0 auto; margin-left: auto; text-align: right; white-space: nowrap; }
 .kasir-shift-receipt-item { display: grid !important; gap: 2px; }
 .kasir-shift-receipt-item > strong { justify-self: stretch; text-align: left; }
+.kasir-shift-receipt-item > .kasir-shift-receipt-amount { text-align: left; }
+.kasir-shift-receipt-pair { box-sizing: border-box; display: flex !important; width: 100%; align-items: baseline; gap: 8px; }
+.kasir-shift-receipt-pair > span { min-width: 0; overflow-wrap: anywhere; }
+.kasir-shift-receipt-pair-label { font-weight: 700; }
+.kasir-shift-receipt-pair > strong:last-child { flex: 0 0 auto; margin-left: auto; text-align: right; white-space: nowrap; }
 .kasir-shift-payment-method { display: block !important; }
 .kasir-shift-payment-method > strong { display: block; text-align: left; }
 .kasir-shift-payment-method > div { display: grid !important; grid-template-columns: minmax(0, 1fr) max-content; align-items: baseline; box-sizing: border-box; width: 100%; gap: 8px; }

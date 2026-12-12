@@ -50,6 +50,19 @@ function countByteSequence(bytes, expected) {
   return count;
 }
 
+function textHasAlignment(bytes, text, alignment) {
+  const encoded = [...new TextEncoder().encode(text)];
+  for (let index = 0; index <= bytes.length - encoded.length; index += 1) {
+    if (!encoded.every((byte, offset) => bytes[index + offset] === byte)) continue;
+    for (let commandIndex = index - 1; commandIndex >= 2; commandIndex -= 1) {
+      if (bytes[commandIndex] === 0x61 && bytes[commandIndex - 1] === 0x1b) {
+        return bytes[commandIndex + 1] === alignment;
+      }
+    }
+  }
+  return false;
+}
+
 test("receipt date and time use the requested Indonesian formats", () => {
   const timestamp = "2026-11-22T04:30:00.000Z";
 
@@ -779,13 +792,53 @@ test("shift receipt separates sold items, adds spacing, and omits the total for 
 
   assert.ok(americanoIndex >= 0);
   assert.ok(bananaIndex > americanoIndex);
-  assert.match(text, /Ice Americano x 1\n@Rp 25\.000\nRefund 1 item\nPPN: Rp 2\.625\nTax Service: Rp 1\.250\nTotal Refund: Rp 28\.875\n\nBanana Coffee Frappe x 1\n@Rp 35\.000/);
+  assert.match(text, /Ice Americano x 1\n@Rp 25\.000\nRefund 1 item\nPPN:\s+Rp 2\.625\nTax Service:\s+Rp 1\.250\nTotal Refund:\s+Rp 28\.875\n\nBanana Coffee Frappe x 1\n@Rp 35\.000/);
   const itemSection = text.slice(
     text.indexOf("ITEM TERJUAL PER PRODUK"),
     text.indexOf("RINCIAN PAJAK")
   );
   assert.doesNotMatch(itemSection, /Bersih/);
   assert.doesNotMatch(text, /Banana Coffee Frappe x 1\n@Rp 35\.000\nTotal/);
+});
+
+test("shift receipt right-aligns amounts and leaves unit prices on the left", () => {
+  for (const paperWidth of [58, 75, 80]) {
+    const receipt = formatShiftReceiptEscPos({
+      endShiftReport: {
+        itemSales: [{
+          name: "Americano",
+          quantity: 2,
+          unitPrice: 18000,
+          amount: 36000,
+          refundedQuantity: 1,
+          refundedAmount: 20700,
+          refundCharges: [{ title: "PPN", amount: 2700 }]
+        }],
+        promotionTotals: [{ code: "DISKON10", title: "Diskon 10%", amount: 5000 }],
+        paymentTotals: [],
+        chargeTotals: []
+      }
+    }, paperWidth);
+    const { columns } = getThermalPaperFormat(paperWidth);
+    const text = printableText(receipt);
+    const discountLine = text.split("\n").find(line =>
+      line.startsWith("Diskon") && line.includes("Rp 5.000")
+    );
+    const itemTotalLine = text.split("\n").find(line =>
+      line.startsWith("Total") && line.includes("Rp 36.000")
+    );
+    const refundLine = text.split("\n").find(line =>
+      line.startsWith("Total Refund:") && line.includes("Rp 20.700")
+    );
+
+    assert.ok(textHasAlignment(receipt, "@Rp 18.000", 0));
+    assert.equal(discountLine.length, columns);
+    assert.ok(discountLine.endsWith("Rp 5.000"));
+    assert.equal(itemTotalLine.length, columns);
+    assert.ok(itemTotalLine.endsWith("Rp 36.000"));
+    assert.equal(refundLine.length, columns);
+    assert.ok(refundLine.endsWith("Rp 20.700"));
+  }
 });
 
 test("receipt templates reorder and hide sections independently without changing transaction values", () => {
