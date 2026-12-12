@@ -124,7 +124,12 @@ const pages = [
   { id: "export", label: "Export Excel", roles: ["admin", "tester"] },
   { id: "kasir", label: "Kasir", roles: ["Kasir"] }
 ];
-const nonContentPageIds = new Set(["login", "outletSelection", "outletAssignment"]);
+const nonContentPageIds = new Set([
+  "login",
+  "outletSelection",
+  "outletAssignment",
+  "outletExpired"
+]);
 const email = ref("");
 const password = ref("");
 const showPassword = ref(false);
@@ -154,6 +159,11 @@ const outletProfileError = ref("");
 const outletOptions = ref([]);
 const outletSelectionPending = ref(false);
 const outletSelectionError = ref("");
+const outletAccessExpired = ref(false);
+const outletAccessError = ref("");
+const outletAccessPending = ref(false);
+const outletActiveUntil = ref("");
+const outletActiveUntilTime = ref("00:00");
 const outletCreateDialogOpen = ref(false);
 const newOutletName = ref("");
 const outletCreatePending = ref(false);
@@ -249,6 +259,7 @@ let dashboardSalesRefreshTimer;
 let dashboardSalesChartRequestVersion = 0;
 let loginExpiryTimer;
 let loginWarningTimer;
+let outletExpiryTimer;
 let lastLoginActivityAt = 0;
 let lastLoginActivityPersistedAt = 0;
 let lastPointerMoveAt = 0;
@@ -444,7 +455,6 @@ async function positionNavigationDropdown(name) {
     );
     return;
   }
-
   menu.style.visibility = "hidden";
   window.requestAnimationFrame(() => {
     const summary = dropdown?.querySelector("summary");
@@ -864,7 +874,13 @@ async function loadDashboardShift(date) {
 }
 
 async function loadActivePage() {
-  if (!user.value || outletSelectionRequired.value || outletAssignmentMissing.value) return;
+  if (
+    !user.value ||
+    outletSelectionRequired.value ||
+    outletAssignmentMissing.value ||
+    outletAccessExpired.value ||
+    outletAccessError.value
+  ) return;
   if (activePage.value === "catalog") {
     await loadCatalog();
   } else if (activePage.value === "dashboard") {
@@ -1012,6 +1028,14 @@ function onLoginVisibilityChange() {
 function refreshAfterAppResume() {
   if (!user.value || Date.now() - lastResumeRefreshAt < 3000) return;
   lastResumeRefreshAt = Date.now();
+  if (role.value.toLowerCase() !== "superadmin" && activeOutletId.value) {
+    void refreshOutletAccessStatus(user.value.id).catch(error => {
+      console.error("Gagal memeriksa masa aktif outlet:", error);
+      outletAccessError.value = `Masa aktif outlet gagal diperiksa: ${error.message}`;
+      stopRealtime();
+      restorePageForUser(user.value);
+    });
+  }
   refreshAfterRealtimeReconnect();
 }
 
@@ -1025,9 +1049,15 @@ function onPageShow(event) {
 
 async function configureLoginExpiry(nextUser, freshLogin = false) {
   clearLoginExpiryTimers();
+  clearOutletExpiryTimer();
   sessionWarningVisible.value = false;
 
   const nextRole = nextUser.app_metadata?.role;
+  outletAccessExpired.value = false;
+  outletAccessError.value = "";
+  outletAccessPending.value = false;
+  outletActiveUntil.value = "";
+  outletActiveUntilTime.value = "00:00";
   if (nextRole === "Kasir") {
     localStorage.removeItem(LOGIN_LAST_ACTIVITY_KEY);
     localStorage.removeItem(LOGIN_STARTED_AT_KEY);
@@ -1074,6 +1104,75 @@ async function callOutletAction(action, payload = {}) {
   }
   if (!data || data.error) throw new Error(data?.error || "Permintaan outlet gagal.");
   return data;
+}
+
+function clearOutletExpiryTimer() {
+  if (!outletExpiryTimer) return;
+  window.clearTimeout(outletExpiryTimer);
+  outletExpiryTimer = null;
+}
+
+function scheduleOutletExpiryCheck(activeUntil, activeUntilTime, userId) {
+  clearOutletExpiryTimer();
+  if (!activeUntil) return;
+  const expiryTime = (activeUntilTime || "00:00").slice(0, 5);
+  const expiresAt = Date.parse(`${activeUntil}T${expiryTime}:00+07:00`);
+  if (!Number.isFinite(expiresAt)) return;
+  const delay = Math.max(1000, Math.min(expiresAt - Date.now(), 12 * 60 * 60 * 1000));
+  outletExpiryTimer = window.setTimeout(() => {
+    outletExpiryTimer = null;
+    void refreshOutletAccessStatus(userId).then(allowed => {
+      if (!allowed && user.value?.id === userId) restorePageForUser(user.value);
+    }).catch(error => {
+      if (user.value?.id !== userId) return;
+      console.error("Gagal memeriksa masa aktif outlet:", error);
+      outletAccessError.value = `Masa aktif outlet gagal diperiksa: ${error.message}`;
+      stopRealtime();
+      restorePageForUser(user.value);
+    });
+  }, delay);
+}
+
+async function refreshOutletAccessStatus(userId) {
+  if (
+    !user.value ||
+    user.value.id !== userId ||
+    role.value.toLowerCase() === "superadmin" ||
+    !activeOutletId.value
+  ) return true;
+  const status = await callOutletAction("get_outlet_access_status");
+  if (user.value?.id !== userId) return false;
+  if (typeof status.expired !== "boolean") {
+    throw new Error("Status masa aktif outlet tidak valid.");
+  }
+  outletActiveUntil.value = status.activeUntil || "";
+  outletActiveUntilTime.value = (status.activeUntilTime || "00:00").slice(0, 5);
+  activeOutletName.value = status.outletName || activeOutletName.value;
+  outletAccessExpired.value = status.expired;
+  outletAccessError.value = "";
+  if (status.expired) {
+    clearOutletExpiryTimer();
+    stopRealtime();
+    updatePagePath("outletExpired", true);
+    return false;
+  }
+  scheduleOutletExpiryCheck(outletActiveUntil.value, outletActiveUntilTime.value, userId);
+  return true;
+}
+
+function retryOutletAccessCheck() {
+  if (!user.value) return;
+  outletAccessError.value = "";
+  outletAccessPending.value = true;
+  void refreshOutletAccessStatus(user.value.id).then(allowed => {
+    restorePageForUser(user.value);
+    if (allowed) void loadActivePage();
+  }).catch(error => {
+    console.error("Gagal memeriksa masa aktif outlet:", error);
+    outletAccessError.value = `Masa aktif outlet gagal diperiksa: ${error.message}`;
+  }).finally(() => {
+    outletAccessPending.value = false;
+  });
 }
 
 async function resolveOutletReceiptQr(branding, outletName) {
@@ -1201,7 +1300,7 @@ async function saveOutletBranding(input) {
       ...normalizeOutletBranding(data.branding, data.outletName || activeOutletName.value),
       qrCodeUrl: resolvedQrCodeUrl
     };
-    showToast("Pengaturan branding outlet berhasil disimpan.");
+    showToast("Pengaturan branding outlet berhasil disimpan.", "success");
   } catch (error) {
     console.error("Gagal menyimpan branding outlet:", error);
     outletBrandingError.value = `Branding outlet gagal disimpan: ${error.message}`;
@@ -1221,6 +1320,8 @@ async function saveOutletProfile(input) {
     const data = await callOutletAction("save_outlet_profile", {
       outletId: input.outletId,
       name: input.name,
+      activeUntil: input.activeUntil,
+      activeUntilTime: input.activeUntilTime,
       logoDataUrl: input.logoDataUrl,
       removeLogo: input.removeLogo
     });
@@ -1230,14 +1331,20 @@ async function saveOutletProfile(input) {
     if (activeOutletId.value !== outletId) return;
     outletOptions.value = outletOptions.value.map(outlet =>
       outlet.id === input.outletId
-        ? { ...outlet, name: data.outlet.name, logoUrl: data.outlet.logoUrl }
+        ? {
+            ...outlet,
+            name: data.outlet.name,
+            logoUrl: data.outlet.logoUrl,
+            activeUntil: data.outlet.activeUntil,
+            activeUntilTime: data.outlet.activeUntilTime
+          }
         : outlet
     );
     if (input.outletId === activeOutletId.value) {
       outletProfile.value = data.outlet;
       activeOutletName.value = data.outlet.name;
     }
-    showToast("Profil outlet berhasil disimpan.");
+    showToast("Profil outlet berhasil disimpan.", "success");
   } catch (error) {
     console.error("Gagal menyimpan profil outlet:", error);
     outletProfileError.value = `Profil outlet gagal disimpan: ${error.message}`;
@@ -1412,6 +1519,11 @@ async function changeOutlet() {
   activeOutletName.value = "";
   outletOptions.value = [];
   outletSelectionError.value = "";
+  outletAccessExpired.value = false;
+  outletAccessError.value = "";
+  outletAccessPending.value = false;
+  outletActiveUntil.value = "";
+  outletActiveUntilTime.value = "00:00";
   try {
     await callOutletAction("clear_current_outlet");
     await refreshAuthenticatedUser();
@@ -1428,6 +1540,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   if (!nextUser) {
     setLanguage("id");
     clearLoginExpiry();
+    clearOutletExpiryTimer();
     resetLoginForm();
     activePage.value = "dashboard";
     updatePagePath("login", true);
@@ -1446,6 +1559,11 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     activeOutletName.value = "";
     outletOptions.value = [];
     outletSelectionError.value = "";
+    outletAccessExpired.value = false;
+    outletAccessError.value = "";
+    outletAccessPending.value = false;
+    outletActiveUntil.value = "";
+    outletActiveUntilTime.value = "00:00";
     dashboardRows.value = [];
     catalogRows.value = [];
     bootstrapAvailable.value = false;
@@ -1484,6 +1602,24 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     return;
   }
   if (!await configureLoginExpiry(nextUser, freshLogin)) return;
+  if (nextRole !== "superadmin" && activeOutletId.value) {
+    outletAccessPending.value = true;
+    try {
+      const outletAccessAllowed = await refreshOutletAccessStatus(nextUser.id);
+      outletAccessPending.value = false;
+      if (!outletAccessAllowed) {
+        restorePageForUser(nextUser);
+        return;
+      }
+    } catch (error) {
+      outletAccessPending.value = false;
+      console.error("Gagal memeriksa masa aktif outlet:", error);
+      outletAccessError.value = `Masa aktif outlet gagal diperiksa: ${error.message}`;
+      stopRealtime();
+      restorePageForUser(nextUser);
+      return;
+    }
+  }
   if (nextRole === "superadmin") {
     stopRealtime();
     resetOutletData();
@@ -1600,11 +1736,17 @@ async function logout() {
     return;
   }
   clearLoginExpiry();
+  clearOutletExpiryTimer();
   resetLoginForm();
   user.value = null;
   activeOutletId.value = "";
   activeOutletName.value = "";
   outletOptions.value = [];
+  outletAccessExpired.value = false;
+  outletAccessError.value = "";
+  outletAccessPending.value = false;
+  outletActiveUntil.value = "";
+  outletActiveUntilTime.value = "00:00";
   webPushActive.value = false;
   activePreparationNotice.value = null;
   seenPreparationNotificationIds.clear();
@@ -1654,7 +1796,12 @@ async function changeLanguage(event) {
 }
 
 function navigateTo(pageId) {
-  if (outletSelectionRequired.value || outletAssignmentMissing.value) return;
+  if (
+    outletSelectionRequired.value ||
+    outletAssignmentMissing.value ||
+    outletAccessExpired.value ||
+    outletAccessError.value
+  ) return;
   if (!visiblePages.value.some(page => page.id === pageId)) return;
   if (operationalDropdown.value) operationalDropdown.value.open = false;
   if (manageDropdown.value) manageDropdown.value.open = false;
@@ -1714,7 +1861,9 @@ function restorePageForUser(nextUser) {
     ? "outletSelection"
     : outletAssignmentMissing.value
       ? "outletAssignment"
-      : pageId;
+      : outletAccessExpired.value || outletAccessError.value
+        ? "outletExpired"
+        : pageId;
   updatePagePath(routeId, true);
 }
 
@@ -1738,6 +1887,10 @@ function onNavigationPopState() {
       saveActivePage(pathPage);
     }
     updatePagePath("outletAssignment", true);
+    return;
+  }
+  if (outletAccessExpired.value || outletAccessError.value) {
+    updatePagePath("outletExpired", true);
     return;
   }
   const defaultPage = role.value === "Kasir" ? "kasir" : "dashboard";
@@ -2041,8 +2194,12 @@ function handleShiftSwapRealtime(payload) {
     pendingShiftSwapNotices.value = pendingShiftSwapNotices.value
       .filter(item => item.id !== request.id);
     if (request.requester_id === user.value?.id) {
-      const decision = request.status === "accepted" ? "diterima" : "ditolak";
-      showToast(`Permintaan tukar shift kamu ${decision} oleh ${request.recipient_employee_name}.`);
+      const accepted = request.status === "accepted";
+      const decision = accepted ? "diterima" : "ditolak";
+      showToast(
+        `Permintaan tukar shift kamu ${decision} oleh ${request.recipient_employee_name}.`,
+        accepted ? "success" : "error"
+      );
     }
   }
   dispatchRealtimeDataUpdated("schedule_shift_swap_requests");
@@ -2061,7 +2218,8 @@ function handleLeaveRequestRealtime(payload) {
     if (request.requester_id === user.value?.id) {
       showToast(request.status === "approved"
         ? "Pengajuan izin kamu disetujui Admin; jadwal ditandai IZIN."
-        : "Pengajuan izin kamu ditolak Admin.");
+        : "Pengajuan izin kamu ditolak Admin.",
+      request.status === "approved" ? "success" : "error");
     }
   }
   dispatchRealtimeDataUpdated("schedule_leave_requests");
@@ -2178,6 +2336,8 @@ function startRealtime() {
     !user.value ||
     outletSelectionRequired.value ||
     outletAssignmentMissing.value ||
+    outletAccessExpired.value ||
+    outletAccessError.value ||
     realtimeChannel
   ) return;
   const generation = ++realtimeGeneration;
@@ -2645,11 +2805,17 @@ onMounted(async () => {
         console.error("Gagal menghapus registrasi push setelah sesi berakhir:", error);
       });
       clearLoginExpiry();
+      clearOutletExpiryTimer();
       resetLoginForm();
       user.value = null;
       activeOutletId.value = "";
       activeOutletName.value = "";
       outletOptions.value = [];
+      outletAccessExpired.value = false;
+      outletAccessError.value = "";
+      outletAccessPending.value = false;
+      outletActiveUntil.value = "";
+      outletActiveUntilTime.value = "00:00";
       webPushActive.value = false;
       pendingShiftSwapNotices.value = [];
       shiftSwapFocusRequestId.value = "";
@@ -2697,6 +2863,7 @@ onUnmounted(() => {
   });
   if (dashboardSalesRefreshTimer) window.clearTimeout(dashboardSalesRefreshTimer);
   clearLoginExpiryTimers();
+  clearOutletExpiryTimer();
 });
 </script>
 
@@ -2860,6 +3027,46 @@ onUnmounted(() => {
           {{ sessionPending ? "Memeriksa sesi..." : loginPending ? "Memproses..." : "Masuk" }}
         </button>
       </form>
+    </section>
+  </main>
+
+  <main
+    v-else-if="outletAccessPending || outletAccessExpired || outletAccessError"
+    class="login-page outlet-expired-page"
+  >
+    <section class="login-card">
+      <header class="brand">
+        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
+        <div>
+          <strong>CTI POS</strong>
+          <small>Akses outlet</small>
+        </div>
+      </header>
+      <h1>
+        {{ outletAccessPending
+          ? "Memeriksa masa aktif outlet"
+          : outletAccessExpired ? "Masa aktif outlet berakhir" : "Status outlet belum dapat diperiksa" }}
+      </h1>
+      <p v-if="outletAccessPending" class="muted" role="status">
+        Mohon tunggu sebentar.
+      </p>
+      <p v-else-if="outletAccessExpired" class="muted">
+        Akses {{ activeOutletName || "outlet ini" }} dinonaktifkan mulai
+        {{ outletActiveUntil }} pukul {{ outletActiveUntilTime }} WIB. Hubungi Superadmin untuk memperpanjang masa aktif.
+      </p>
+      <p v-else class="notice warning" role="alert">{{ outletAccessError }}</p>
+      <button
+        v-if="outletAccessError || outletAccessExpired"
+        class="primary-button"
+        type="button"
+        :disabled="outletAccessPending"
+        @click="retryOutletAccessCheck"
+      >
+        {{ outletAccessExpired ? "Periksa kembali setelah perpanjangan" : "Coba periksa lagi" }}
+      </button>
+      <button class="secondary-button outlet-picker-logout" type="button" @click="logout">
+        Keluar
+      </button>
     </section>
   </main>
 

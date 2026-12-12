@@ -8538,12 +8538,18 @@ begin;
 create table if not exists public.outlets (
   id uuid primary key default gen_random_uuid(),
   name text not null check (length(trim(name)) between 1 and 100),
+  active_until date,
+  active_until_time time without time zone not null default '00:00:00',
   settings jsonb not null default
     '{"timezone":"Asia/Jakarta","currency":"IDR","receipt":{"copies":1}}'::jsonb
     check (jsonb_typeof(settings) = 'object'),
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
+alter table public.outlets
+  add column if not exists active_until date;
+alter table public.outlets
+  add column if not exists active_until_time time without time zone not null default '00:00:00';
 
 create unique index if not exists outlets_name_ci_uidx
   on public.outlets (lower(trim(name)));
@@ -8578,7 +8584,16 @@ as $$
   select case
     when lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin'
       then nullif(auth.jwt() -> 'app_metadata' ->> 'current_outlet_id', '')::uuid
-    else nullif(auth.jwt() -> 'app_metadata' ->> 'outlet_id', '')::uuid
+    when exists (
+      select 1
+      from public.outlets as outlet
+      where outlet.id = nullif(auth.jwt() -> 'app_metadata' ->> 'outlet_id', '')::uuid
+        and (
+          outlet.active_until is null
+          or outlet.active_until + outlet.active_until_time > (now() at time zone 'Asia/Jakarta')
+        )
+    ) then nullif(auth.jwt() -> 'app_metadata' ->> 'outlet_id', '')::uuid
+    else null
   end;
 $$;
 
@@ -8944,7 +8959,7 @@ drop policy if exists push_notification_devices_update_registered on public.push
 drop policy if exists push_notification_devices_delete_own on public.push_notification_devices;
 create policy push_notification_devices_select_own on public.push_notification_devices
 as permissive for select to cti_rpc_owner
-using (user_id = auth.uid());
+using (true);
 create policy push_notification_devices_insert_own on public.push_notification_devices
 as permissive for insert to cti_rpc_owner
 with check (user_id = auth.uid());
@@ -8964,8 +8979,14 @@ drop policy if exists outlet_directory_read on public.outlets;
 create policy outlet_directory_read on public.outlets
 for select to authenticated
 using (
-  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin'
-  or id = public.current_outlet_id()
+  (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin'
+    and id = nullif(auth.jwt() -> 'app_metadata' ->> 'current_outlet_id', '')::uuid
+  )
+  or (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'superadmin'
+    and id = nullif(auth.jwt() -> 'app_metadata' ->> 'outlet_id', '')::uuid
+  )
 );
 
 drop policy if exists "attendance users can read own photos and admin all" on storage.objects;

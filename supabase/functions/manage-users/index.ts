@@ -112,6 +112,38 @@ function isUuid(value: unknown): value is string {
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
+function isDateOnly(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.toISOString().slice(0, 10) === value;
+}
+
+function getJakartaDateTime(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;
+}
+
+function isTimeOnly(value: unknown): value is string {
+  if (typeof value !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return false;
+  return true;
+}
+
+function isOutletExpired(activeUntil: string | null, activeUntilTime: string | null): boolean {
+  if (!activeUntil) return false;
+  const expiryTime = (activeUntilTime || "00:00").slice(0, 5);
+  return `${activeUntil}T${expiryTime}` <= getJakartaDateTime();
+}
+
 function decodeOutletLogo(dataUrl: unknown): { bytes: Uint8Array; contentType: string } | null {
   if (typeof dataUrl !== "string" || dataUrl.length > outletBrandingMaxLogoBytes * 2) {
     return null;
@@ -205,6 +237,55 @@ Deno.serve(async (request: Request) => {
     ? caller.app_metadata?.current_outlet_id
     : caller.app_metadata?.outlet_id;
 
+  if (payload.action === "get_outlet_access_status") {
+    if (callerIsSuperadmin || !isUuid(callerOutletId)) {
+      return jsonResponse({ activeUntil: null, expired: false, outletName: "" });
+    }
+    const { data: outlet, error } = await adminClient
+      .from("outlets")
+      .select("name, active_until, active_until_time")
+      .eq("id", callerOutletId)
+      .maybeSingle();
+    if (error) {
+      console.error("Failed to check outlet access status:", error.message);
+      return jsonResponse({ error: "Gagal memeriksa masa aktif outlet." }, 500);
+    }
+    if (!outlet) {
+      return jsonResponse({ error: "Outlet akun ini tidak ditemukan." }, 404);
+    }
+    const activeUntil = outlet.active_until;
+    const activeUntilTime = outlet.active_until_time || "00:00";
+    return jsonResponse({
+      activeUntil,
+      activeUntilTime: activeUntilTime.slice(0, 5),
+      expired: isOutletExpired(activeUntil, activeUntilTime),
+      outletName: outlet.name,
+    });
+  }
+
+  if (!callerIsSuperadmin && isUuid(callerOutletId)) {
+    const { data: outlet, error } = await adminClient
+      .from("outlets")
+      .select("active_until, active_until_time")
+      .eq("id", callerOutletId)
+      .maybeSingle();
+    if (error) {
+      console.error("Failed to verify outlet access:", error.message);
+      return jsonResponse({ error: "Gagal memeriksa akses outlet." }, 500);
+    }
+    if (!outlet) {
+      return jsonResponse({ error: "Outlet akun ini tidak ditemukan." }, 403);
+    }
+    if (isOutletExpired(outlet.active_until, outlet.active_until_time)) {
+      return jsonResponse({
+        error: "Masa aktif outlet sudah berakhir. Hubungi Superadmin untuk memperpanjang.",
+        code: "OUTLET_EXPIRED",
+        activeUntil: outlet.active_until,
+        activeUntilTime: outlet.active_until_time,
+      }, 403);
+    }
+  }
+
   if (payload.action === "get_outlet_profile" || payload.action === "save_outlet_profile") {
     const profileOutletId = callerIsSuperadmin && payload.outletId !== undefined
       ? payload.outletId
@@ -221,7 +302,7 @@ Deno.serve(async (request: Request) => {
 
     const { data: outlet, error: outletError } = await adminClient
       .from("outlets")
-      .select("id, name, settings")
+      .select("id, name, settings, active_until, active_until_time")
       .eq("id", profileOutletId)
       .maybeSingle();
     if (outletError) {
@@ -241,12 +322,44 @@ Deno.serve(async (request: Request) => {
       const logoUrl = logoPath
         ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
         : "";
-      return jsonResponse({ outlet: { id: outlet.id, name: outlet.name, logoUrl } });
+      return jsonResponse({
+        outlet: {
+          id: outlet.id,
+          name: outlet.name,
+          logoUrl,
+          activeUntil: outlet.active_until,
+          activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
+        },
+      });
     }
 
     const name = typeof payload.name === "string" ? payload.name.trim() : "";
     if (!name || name.length > 100) {
       return jsonResponse({ error: "Nama outlet harus berisi 1 sampai 100 karakter." }, 400);
+    }
+    let activeUntil = outlet.active_until;
+    let activeUntilTime = outlet.active_until_time || "00:00:00";
+    if (Object.hasOwn(payload, "activeUntil")) {
+      if (payload.activeUntil === null || payload.activeUntil === "") {
+        activeUntil = null;
+        activeUntilTime = "00:00:00";
+      } else if (isDateOnly(payload.activeUntil)) {
+        activeUntil = payload.activeUntil;
+        if (activeUntil !== outlet.active_until && !Object.hasOwn(payload, "activeUntilTime")) {
+          activeUntilTime = "00:00:00";
+        }
+      } else {
+        return jsonResponse({ error: "Tanggal mulai nonaktif outlet tidak valid." }, 400);
+      }
+    }
+    if (Object.hasOwn(payload, "activeUntilTime")) {
+      if (payload.activeUntilTime === null || payload.activeUntilTime === "") {
+        activeUntilTime = "00:00:00";
+      } else if (isTimeOnly(payload.activeUntilTime)) {
+        activeUntilTime = `${payload.activeUntilTime}:00`;
+      } else {
+        return jsonResponse({ error: "Jam mulai nonaktif outlet tidak valid." }, 400);
+      }
     }
 
     const previousLogoPath = typeof savedWebsiteBranding.logoPath === "string"
@@ -301,15 +414,22 @@ Deno.serve(async (request: Request) => {
       logoPath = uploadedLogoPath;
     }
 
+    const outletUpdates: Record<string, unknown> = {
+      name,
+      settings: {
+        ...settings,
+        websiteBranding: logoPath ? { logoPath } : {},
+      },
+    };
+    if (Object.hasOwn(payload, "activeUntil")) {
+      outletUpdates.active_until = activeUntil;
+    }
+    if (Object.hasOwn(payload, "activeUntil") || Object.hasOwn(payload, "activeUntilTime")) {
+      outletUpdates.active_until_time = activeUntilTime;
+    }
     const { error: updateError } = await adminClient
       .from("outlets")
-      .update({
-        name,
-        settings: {
-          ...settings,
-          websiteBranding: logoPath ? { logoPath } : {},
-        },
-      })
+      .update(outletUpdates)
       .eq("id", outlet.id);
     if (updateError) {
       console.error("Failed to save outlet profile:", updateError.message);
@@ -339,7 +459,16 @@ Deno.serve(async (request: Request) => {
     const logoUrl = logoPath
       ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
       : "";
-    return jsonResponse({ success: true, outlet: { id: outlet.id, name, logoUrl } });
+    return jsonResponse({
+      success: true,
+      outlet: {
+        id: outlet.id,
+        name,
+        logoUrl,
+        activeUntil,
+        activeUntilTime: activeUntilTime.slice(0, 5),
+      },
+    });
   }
 
   if (payload.action === "get_outlet_branding" || payload.action === "save_outlet_branding") {
@@ -801,7 +930,7 @@ Deno.serve(async (request: Request) => {
 
     const { data, error } = await adminClient
       .from("outlets")
-      .select("id, name, settings")
+      .select("id, name, settings, active_until, active_until_time")
       .order("name", { ascending: true });
     if (error) {
       console.error("Failed to list outlets:", error.message);
@@ -814,6 +943,8 @@ Deno.serve(async (request: Request) => {
       return {
         id: outlet.id,
         name: outlet.name,
+        activeUntil: outlet.active_until,
+        activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
         logoUrl: logoPath
           ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
           : "",
@@ -834,7 +965,7 @@ Deno.serve(async (request: Request) => {
     const { data, error } = await adminClient
       .from("outlets")
       .insert({ name, created_by: caller.id })
-      .select("id, name")
+      .select("id, name, active_until, active_until_time")
       .single();
     if (error || !data) {
       if (error?.code === "23505") {
@@ -843,7 +974,15 @@ Deno.serve(async (request: Request) => {
       console.error("Failed to create outlet:", error?.message || "No outlet returned.");
       return jsonResponse({ error: "Gagal membuat outlet baru." }, 500);
     }
-    return jsonResponse({ success: true, outlet: data }, 201);
+    return jsonResponse({
+      success: true,
+      outlet: {
+        id: data.id,
+        name: data.name,
+        activeUntil: data.active_until,
+        activeUntilTime: data.active_until_time?.slice(0, 5) || "00:00",
+      },
+    }, 201);
   }
 
   if (payload.action === "select_outlet") {

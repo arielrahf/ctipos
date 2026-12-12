@@ -18,10 +18,14 @@ const selectedOutlet = computed(() =>
   props.outlets.find(outlet => outlet.id === selectedOutletId.value) || {
     id: props.activeOutletId,
     name: props.outletName,
-    logoUrl: props.logoUrl
+    logoUrl: props.logoUrl,
+    activeUntil: null,
+    activeUntilTime: "00:00"
   }
 );
 const name = ref("");
+const activeUntil = ref("");
+const activeUntilTime = ref("00:00");
 const selectedLogoData = ref("");
 const removeLogo = ref(false);
 const fileError = ref("");
@@ -29,10 +33,19 @@ const logoPreview = computed(() =>
   selectedLogoData.value || (removeLogo.value ? defaultLogoUrl : selectedOutlet.value.logoUrl || defaultLogoUrl)
 );
 
+function getOutletAccessLabel(activeUntil, activeUntilTime) {
+  if (!activeUntil) return "Masa aktif tanpa batas";
+  const date = new Date(`${activeUntil}T00:00:00+07:00`);
+  const time = (activeUntilTime || "00:00").slice(0, 5);
+  return `Nonaktif mulai ${date.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta" })} pukul ${time} WIB`;
+}
+
 watch(
   selectedOutlet,
   outlet => {
     name.value = outlet.name || "";
+    activeUntil.value = outlet.activeUntil || "";
+    activeUntilTime.value = (outlet.activeUntilTime || "00:00").slice(0, 5);
     selectedLogoData.value = "";
     removeLogo.value = false;
     fileError.value = "";
@@ -80,6 +93,8 @@ function saveProfile() {
   emit("save", {
     outletId: selectedOutletId.value,
     name: name.value.trim(),
+    activeUntil: activeUntil.value || null,
+    activeUntilTime: activeUntil.value ? activeUntilTime.value || "00:00" : null,
     logoDataUrl: selectedLogoData.value || null,
     removeLogo: removeLogo.value
   });
@@ -112,7 +127,7 @@ function saveProfile() {
           <img :src="outlet.logoUrl || defaultLogoUrl" :alt="`Logo ${outlet.name}`" />
           <span>
             <strong>{{ outlet.name }}</strong>
-            <small>{{ outlet.id === props.activeOutletId ? "Outlet aktif" : "Klik untuk mengelola" }}</small>
+            <small>{{ getOutletAccessLabel(outlet.activeUntil, outlet.activeUntilTime) }}</small>
           </span>
         </button>
       </div>
@@ -122,6 +137,18 @@ function saveProfile() {
           <label>
             Nama outlet
             <input v-model="name" type="text" maxlength="100" required :disabled="props.saving" />
+          </label>
+          <label>
+            Tanggal mulai nonaktif
+            <input v-model="activeUntil" type="date" :disabled="props.saving" />
+            <small>
+              Kosongkan tanggal jika masa aktif tanpa batas.
+            </small>
+          </label>
+          <label>
+            Jam mulai nonaktif (WIB)
+            <input v-model="activeUntilTime" type="time" step="60" :disabled="props.saving || !activeUntil" />
+            <small>Outlet diblokir pada waktu ini sesuai zona WIB.</small>
           </label>
           <label>
             Logo website

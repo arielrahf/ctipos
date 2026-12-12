@@ -21,7 +21,8 @@ const pagePaths = Object.freeze({
   schedule: "/jadwal-shift",
   export: "/export-excel",
   outletSelection: "/pilih-outlet",
-  outletAssignment: "/outlet-belum-ditetapkan"
+  outletAssignment: "/outlet-belum-ditetapkan",
+  outletExpired: "/masa-aktif-habis"
 });
 
 const pageIdsByPath = new Map(

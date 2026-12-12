@@ -26,7 +26,8 @@ test("page paths are stable and support direct refresh routes", () => {
     ["schedule", "/jadwal-shift"],
     ["export", "/export-excel"],
     ["outletSelection", "/pilih-outlet"],
-    ["outletAssignment", "/outlet-belum-ditetapkan"]
+    ["outletAssignment", "/outlet-belum-ditetapkan"],
+    ["outletExpired", "/masa-aktif-habis"]
   ];
 
   for (const [pageId, path] of routes) {
