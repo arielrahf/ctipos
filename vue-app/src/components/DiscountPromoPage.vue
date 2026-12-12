@@ -331,8 +331,8 @@ onBeforeUnmount(() => {
     <p v-if="!editable" class="notice discount-promo-readonly-notice" role="status">
       {{ translate("Mode pratinjau. Pengaturan hanya dapat diubah oleh Admin atau Superadmin.") }}
     </p>
-    <p v-if="errorMessage" class="notice error-notice" role="alert">{{ errorMessage }}</p>
-    <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+    <p v-if="errorMessage" class="notice error-notice" role="alert">{{ translate(errorMessage) }}</p>
+    <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
 
     <section v-if="editable" class="card discount-promo-form-card">
       <div class="discount-promo-form-heading">

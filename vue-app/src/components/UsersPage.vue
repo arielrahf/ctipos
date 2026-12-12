@@ -300,8 +300,8 @@ onMounted(loadUsers);
       </div>
     </div>
 
-    <p v-if="statusMessage" class="notice">{{ statusMessage }}</p>
-    <p v-if="errorMessage && !accountDialogOpen" class="notice notice-error" role="alert">{{ errorMessage }}</p>
+    <p v-if="statusMessage" class="notice">{{ translate(statusMessage) }}</p>
+    <p v-if="errorMessage && !accountDialogOpen" class="notice notice-error" role="alert">{{ translate(errorMessage) }}</p>
     <section class="card">
       <p v-if="pending" class="muted">{{ translate("Memuat daftar akun...") }}</p>
       <div v-else-if="users.length" class="table-scroll">
@@ -362,7 +362,7 @@ onMounted(loadUsers);
                 @click="closeAccountDialog"
               >×</button>
             </header>
-            <p v-if="errorMessage" class="notice notice-error" role="alert">{{ errorMessage }}</p>
+            <p v-if="errorMessage" class="notice notice-error" role="alert">{{ translate(errorMessage) }}</p>
             <form class="users-account-form" @submit.prevent="saveAccount">
               <label>
                 <span>{{ translate("Email") }}</span>

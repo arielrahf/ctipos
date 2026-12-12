@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setLanguage } from "../src/domain/language.js";
 import {
   formatCrewTicket,
   formatCrewTicketEscPos,
@@ -68,6 +69,29 @@ test("receipt date and time use the requested Indonesian formats", () => {
 
   assert.equal(formatReceiptDate(timestamp), "22/11/26");
   assert.equal(formatReceiptTime(timestamp), "11.30.00");
+});
+
+test("customer receipts follow the selected language", () => {
+  setLanguage("en");
+  try {
+    const receipt = formatCustomerReceipt({
+      orderId: "123",
+      displayOrderNumber: 7,
+      createdAt: "2026-11-22T04:30:00.000Z",
+      subtotal: 10000,
+      total: 10000,
+      items: []
+    });
+
+    assert.match(receipt, /PAYMENT RECEIPT/);
+    assert.match(receipt, /Order Number/);
+    assert.match(receipt, /Date/);
+    assert.match(receipt, /Time/);
+    assert.match(receipt, /Rp10,000/);
+    assert.doesNotMatch(receipt, /NOTA PEMBAYARAN|Nomor Pesanan|Tanggal|Waktu/);
+  } finally {
+    setLanguage("id");
+  }
 });
 
 test("order item note labels are normalized without duplicates on every receipt path", () => {

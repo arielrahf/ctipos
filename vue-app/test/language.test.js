@@ -60,6 +60,14 @@ test("language selection supports Indonesian and English with Indonesian fallbac
   assert.equal(translate("Kopi Arabika"), "Kopi Arabika");
   assert.equal(translate("refund"), "refund");
   assert.equal(translate("Pilih printer Bluetooth yang tersedia pada perangkat ini."), "Select an available Bluetooth printer on this device.");
+  assert.equal(translate("Kategori gagal dimuat: Timeout"), "Failed to load Category: Timeout");
+  assert.equal(translate("Lokasi kerja berhasil disimpan dengan radius 100 meter."), "Work location saved with a 100-meter radius.");
+  assert.equal(translate("Jeda antar cetakan harus berupa bilangan bulat 1\u20138 detik."), "The delay between prints must be a whole number from 1 to 8 seconds.");
+  assert.equal(
+    translate("Shift sudah ditutup, tetapi cetak rekap gagal: Printer offline. Berhasil dicetak ke 1 printer sebelumnya. Gunakan Cetak ulang rekap untuk mencoba lagi."),
+    "The shift has ended, but the summary could not be printed: Printer offline. Previously printed to 1 printer(s). Use Reprint Summary to try again."
+  );
+  assert.equal(translate("2 perangkat Bluetooth ditemukan. Pilih printer lalu tekan Pair."), "2 Bluetooth device(s) found. Select a printer and press Pair.");
 
   setLanguage("id");
   assert.equal(translate("Keluar"), "Keluar");

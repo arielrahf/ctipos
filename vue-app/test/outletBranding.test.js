@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  getOutletReceiptQrUrl,
   LEGACY_OUTLET_BRANDING,
   normalizeOutletBranding
 } from "../src/domain/outletBranding.js";
@@ -20,4 +21,29 @@ test("new outlet branding does not inherit KoPinisi-specific contact details", (
   assert.equal(branding.address, "");
   assert.equal(branding.phone, "");
   assert.equal(branding.wifi, "");
+});
+
+test("legacy default QR mode normalizes to no QR", () => {
+  const branding = normalizeOutletBranding({
+    qrMode: "default",
+    qrImageUrl: "/legacy-qr.png"
+  }, "CTI POS Setiabudi");
+
+  assert.equal(branding.qrMode, "none");
+  assert.equal(getOutletReceiptQrUrl(branding), "");
+});
+
+test("receipt QR URL is returned only for configured QR modes", () => {
+  assert.equal(getOutletReceiptQrUrl({
+    qrMode: "image",
+    qrImageUrl: "/outlet-qr.png"
+  }), "/outlet-qr.png");
+  assert.equal(getOutletReceiptQrUrl({
+    qrMode: "url",
+    qrCodeUrl: "data:image/png;base64,generated"
+  }), "data:image/png;base64,generated");
+  assert.equal(getOutletReceiptQrUrl({
+    qrMode: "none",
+    qrImageUrl: "/stale-qr.png"
+  }), "");
 });

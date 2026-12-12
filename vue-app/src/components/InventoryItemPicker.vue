@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { translate } from "../domain/language.js";
 
 const props = defineProps({
   modelValue: { type: String, default: "" },
@@ -82,8 +83,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", handleOutsideP
         ref="searchInput"
         v-model="searchQuery"
         type="search"
-        :aria-label="`Cari ${ariaLabel}`"
-        placeholder="Ketik nama bahan..."
+        :aria-label="`${translate('Cari')} ${ariaLabel}`"
+        :placeholder="translate('Ketik nama bahan...')"
         @keydown="handleKeydown"
       />
       <div class="inventory-item-picker-options" role="listbox" :aria-label="ariaLabel">
@@ -98,7 +99,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", handleOutsideP
           {{ item.name }}{{ item.unit ? ` (${item.unit})` : "" }}
         </button>
         <p v-if="!filteredItems.length" class="inventory-item-picker-empty">
-          Bahan tidak ditemukan.
+          {{ translate("Bahan tidak ditemukan.") }}
         </p>
       </div>
     </div>

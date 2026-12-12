@@ -24,7 +24,7 @@ import {
   createInventoryRecipeUsageSet,
   isInventoryRecipeUsed
 } from "../domain/inventoryRecipeUsage.js";
-import { translate } from "../domain/language.js";
+import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -418,6 +418,16 @@ async function loadInventory() {
           previousSessionsResult.data || [],
           previousMovementsResult.data || []
         );
+        priorItems = previousHistory[previousHistory.length - 1]?.nextOpeningItems || [];
+      } else {
+        const { data: previousMovements, error } = await supabase
+          .from("inventory_daily_movements")
+          .select("operational_date, area, items, updated_at, updated_by_name")
+          .eq("area", props.selectedArea)
+          .lt("operational_date", selectedDate.value)
+          .order("operational_date", { ascending: true });
+        if (error) throw error;
+        const previousHistory = buildInventoryHistoryRecords([], previousMovements || []);
         priorItems = previousHistory[previousHistory.length - 1]?.nextOpeningItems || [];
       }
     } else {
@@ -902,11 +912,11 @@ onUnmounted(() => {
     <p v-if="isTester" class="notice">
       {{ translate("Mode Testing: perubahan hanya tersimpan di perangkat ini dan tidak memengaruhi inventory operasional.") }}
     </p>
-    <p v-if="recipeUsageError" class="notice warning" role="status">{{ recipeUsageError }}</p>
+    <p v-if="recipeUsageError" class="notice warning" role="status">{{ translate(recipeUsageError) }}</p>
     <p v-if="submittedAt" class="muted submit-meta">
-      Terakhir disimpan {{ submittedBy ? `oleh ${submittedBy} · ` : "" }}{{ new Date(submittedAt).toLocaleString("id-ID") }}
+      {{ translate("Terakhir disimpan") }} {{ submittedBy ? `${translate("oleh")} ${submittedBy} · ` : "" }}{{ new Date(submittedAt).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
     </p>
-    <p v-if="statusMessage" class="notice">{{ statusMessage }}</p>
+    <p v-if="statusMessage" class="notice">{{ translate(statusMessage) }}</p>
     <p v-if="pending" class="muted">{{ translate("Memuat inventory...") }}</p>
 
     <section v-else class="card inventory-card">

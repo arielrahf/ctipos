@@ -1,8 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import packageMetadata from "../package.json";
-import logoUrl from "../../Kopinis Hub trans.webp";
-import loginLogoUrl from "../../ctiposlogonoteks.png";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import {
   getAttendanceCompletion,
@@ -75,6 +73,8 @@ const managementPageIds = new Set([
   "outletProfile",
   "receiptSettings"
 ]);
+const logoUrl = "/assets/defaultlogo.png";
+const loginLogoUrl = "/assets/iconlogo.png";
 const appVersion = packageMetadata.version;
 const operationalPageIds = new Set(["inventory", "requestOrder", "history"]);
 const dashboardSalesPeriods = [
@@ -167,6 +167,8 @@ const outletActiveUntilTime = ref("00:00");
 const outletCreateDialogOpen = ref(false);
 const newOutletName = ref("");
 const outletCreatePending = ref(false);
+const outletActionsOpenId = ref("");
+const outletDeletePending = ref(false);
 const selectedArea = ref("waiter");
 const catalogArea = ref("waiter");
 const catalogRows = ref([]);
@@ -1509,6 +1511,56 @@ async function createOutlet() {
   }
 }
 
+function toggleOutletActions(outletId, event) {
+  event.stopPropagation();
+  if (outletSelectionPending.value || outletCreatePending.value || outletDeletePending.value) return;
+  outletActionsOpenId.value = outletActionsOpenId.value === outletId ? "" : outletId;
+}
+
+async function deleteOutlet(outlet) {
+  if (
+    !outlet ||
+    role.value.toLowerCase() !== "superadmin" ||
+    outletSelectionPending.value ||
+    outletCreatePending.value ||
+    outletDeletePending.value
+  ) return;
+  outletActionsOpenId.value = "";
+  const confirmed = await requestConfirmation(
+    `Hapus outlet "${outlet.name}" secara permanen?\n\nSemua data operasional outlet ini, termasuk transaksi, refund, inventory, jadwal, reservasi, pengaturan outlet, dan akun pengguna non-Superadmin yang ditugaskan ke outlet ini akan dihapus permanen dan tidak dapat dipulihkan. Akun Superadmin tetap dipertahankan.`,
+    {
+      title: "Hapus outlet permanen",
+      cancelLabel: "Batal",
+      confirmLabel: "Hapus outlet",
+      tone: "danger"
+    }
+  );
+  if (!confirmed) return;
+
+  outletDeletePending.value = true;
+  outletSelectionError.value = "";
+  try {
+    const data = await callOutletAction("delete_outlet", { outletId: outlet.id });
+    if (data.success !== true) throw new Error("Server belum mengonfirmasi penghapusan outlet.");
+    outletOptions.value = outletOptions.value.filter(item => item.id !== outlet.id);
+    if (Array.isArray(data.warnings) && data.warnings.length) {
+      const warning = `Outlet "${outlet.name}" sudah dihapus, tetapi pembersihan lanjutan perlu diperiksa: ${data.warnings.join(" ")}`;
+      console.error(warning);
+      outletSelectionError.value = warning;
+    } else {
+      showToast(`Outlet "${outlet.name}" berhasil dihapus.`, "success");
+    }
+    if (!outletOptions.value.length) {
+      outletSelectionError.value ||= "Outlet berhasil dihapus. Tambahkan outlet baru untuk melanjutkan.";
+    }
+  } catch (error) {
+    console.error("Gagal menghapus outlet:", error);
+    outletSelectionError.value = `Outlet "${outlet.name}" gagal dihapus: ${error.message}`;
+  } finally {
+    outletDeletePending.value = false;
+  }
+}
+
 function openOutletCreateDialog() {
   if (outletCreatePending.value || outletSelectionPending.value) return;
   outletSelectionError.value = "";
@@ -2261,7 +2313,7 @@ function openScheduleNotice() {
 
 function formatShiftSwapDate(date) {
   if (!date) return "";
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -2894,28 +2946,28 @@ onUnmounted(() => {
         aria-modal="true"
         aria-labelledby="shift-swap-notification-title"
       >
-        <p class="eyebrow">{{ activeScheduleNotice.type === "swap" ? "JADWAL SHIFT" : "PENGAJUAN IZIN" }}</p>
+        <p class="eyebrow">{{ activeScheduleNotice.type === "swap" ? translate("JADWAL SHIFT") : translate("PENGAJUAN IZIN") }}</p>
         <h2 id="shift-swap-notification-title">
-          {{ activeScheduleNotice.type === "swap" ? "Ada yang minta tuker shift sama kamu!" : "Ada pengajuan izin baru!" }}
+          {{ activeScheduleNotice.type === "swap" ? translate("Ada yang minta tuker shift sama kamu!") : translate("Ada pengajuan izin baru!") }}
         </h2>
         <p v-if="activeScheduleNotice.type === 'swap'">
           <strong>{{ activeScheduleNotice.request.requester_employee_name }}</strong>
-          ingin bertukar shift pada {{ formatShiftSwapDate(activeScheduleNotice.request.shift_date) }}.
+          {{ translate("ingin bertukar shift pada") }} {{ formatShiftSwapDate(activeScheduleNotice.request.shift_date) }}.
         </p>
         <p v-else>
           <strong>{{ activeScheduleNotice.request.employee_name }}</strong>
-          mengajukan izin untuk {{ formatShiftSwapDate(activeScheduleNotice.request.leave_date) }}
-          (shift {{ activeScheduleNotice.request.shift_code }}).
+          {{ translate("mengajukan izin untuk") }} {{ formatShiftSwapDate(activeScheduleNotice.request.leave_date) }}
+          ({{ translate("shift") }} {{ activeScheduleNotice.request.shift_code }}).
         </p>
         <p v-if="activeScheduleNotice.type === 'leave'" class="shift-swap-notification-reason">
-          Alasan: {{ activeScheduleNotice.request.reason }}
+          {{ translate("Alasan:") }} {{ activeScheduleNotice.request.reason }}
         </p>
         <div class="shift-swap-notification-actions">
           <button class="secondary-button" type="button" @click="dismissScheduleNotice">
-            Nanti
+            {{ translate("Nanti") }}
           </button>
           <button class="primary-button" type="button" @click="openScheduleNotice">
-            {{ activeScheduleNotice.type === "swap" ? "Cek Jadwal Shift" : "Review Pengajuan Izin" }}
+            {{ activeScheduleNotice.type === "swap" ? translate("Cek Jadwal Shift") : translate("Review Pengajuan Izin") }}
           </button>
         </div>
       </section>
@@ -2959,13 +3011,13 @@ onUnmounted(() => {
       aria-labelledby="login-session-warning-title"
       aria-describedby="login-session-warning-message"
     >
-      <h2 id="login-session-warning-title">Sesi akan berakhir</h2>
+      <h2 id="login-session-warning-title">{{ translate("Sesi akan berakhir") }}</h2>
       <p id="login-session-warning-message">
-        Kamu tidak aktif hampir 8 jam. Sesi akan otomatis keluar dalam 5 menit.
+        {{ translate("Kamu tidak aktif hampir 8 jam. Sesi akan otomatis keluar dalam 5 menit.") }}
       </p>
       <div class="login-session-warning-actions">
-        <button type="button" class="secondary-button" @click="logout">Keluar sekarang</button>
-        <button type="button" class="primary-button" @click="recordLoginActivity(true)">Tetap masuk</button>
+        <button type="button" class="secondary-button" @click="logout">{{ translate("Keluar sekarang") }}</button>
+        <button type="button" class="primary-button" @click="recordLoginActivity(true)">{{ translate("Tetap masuk") }}</button>
       </div>
     </section>
   </div>
@@ -2979,8 +3031,8 @@ onUnmounted(() => {
           <small>Connected Transactions &amp; Inventory Point Of Sales</small>
         </div>
       </header>
-      <h1>Masuk</h1>
-      <p class="muted">Gunakan akun yang terdaftar untuk melanjutkan.</p>
+      <h1>{{ translate("Masuk") }}</h1>
+      <p class="muted">{{ translate("Gunakan akun yang terdaftar untuk melanjutkan.") }}</p>
 
       <div v-if="supabaseConfigMissing" class="notice warning">
         {{ translate("Layanan aplikasi belum tersedia. Hubungi administrator.") }}
@@ -2988,13 +3040,13 @@ onUnmounted(() => {
 
       <form class="login-form" autocomplete="on" @submit.prevent="login">
         <label>
-          Email akun
+          {{ translate("Email akun") }}
           <input
             v-model="email"
             name="username"
             type="email"
             autocomplete="username"
-            placeholder="nama@restoran.com"
+            :placeholder="translate('nama@restoran.com')"
             required
             :disabled="!supabase || sessionPending"
           />
@@ -3008,14 +3060,14 @@ onUnmounted(() => {
               name="password"
               :type="showPassword ? 'text' : 'password'"
               autocomplete="current-password"
-              placeholder="Password akun"
+              :placeholder="translate('Password akun')"
               required
               :disabled="!supabase || sessionPending"
             />
             <button
               type="button"
               class="login-password-toggle"
-              :aria-label="showPassword ? 'Sembunyikan password' : 'Tampilkan password'"
+              :aria-label="showPassword ? translate('Sembunyikan password') : translate('Tampilkan password')"
               :aria-pressed="showPassword"
               :disabled="!supabase || sessionPending"
               @click="showPassword = !showPassword"
@@ -3033,10 +3085,10 @@ onUnmounted(() => {
         </div>
         <label class="login-remember">
           <input v-model="rememberMe" type="checkbox" @change="updateRememberMe" />
-          <span>Ingat email di perangkat ini</span>
+          <span>{{ translate("Ingat email di perangkat ini") }}</span>
         </label>
         <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
-          {{ sessionPending ? "Memeriksa sesi..." : loginPending ? "Memproses..." : "Masuk" }}
+          {{ sessionPending ? translate("Memeriksa sesi...") : loginPending ? translate("Memproses...") : translate("Masuk") }}
         </button>
       </form>
     </section>
@@ -3051,22 +3103,22 @@ onUnmounted(() => {
         <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
         <div>
           <strong>CTI POS</strong>
-          <small>Akses outlet</small>
+          <small>{{ translate("Akses outlet") }}</small>
         </div>
       </header>
       <h1>
         {{ outletAccessPending
-          ? "Memeriksa masa aktif outlet"
-          : outletAccessExpired ? "Masa aktif outlet berakhir" : "Status outlet belum dapat diperiksa" }}
+          ? translate("Memeriksa masa aktif outlet")
+          : outletAccessExpired ? translate("Masa aktif outlet berakhir") : translate("Status outlet belum dapat diperiksa") }}
       </h1>
       <p v-if="outletAccessPending" class="muted" role="status">
-        Mohon tunggu sebentar.
+        {{ translate("Mohon tunggu sebentar.") }}
       </p>
       <p v-else-if="outletAccessExpired" class="muted">
-        Akses {{ activeOutletName || "outlet ini" }} dinonaktifkan mulai
-        {{ outletActiveUntil }} pukul {{ outletActiveUntilTime }} WIB. Hubungi Superadmin untuk memperpanjang masa aktif.
+        {{ translate("Akses") }} {{ activeOutletName || translate("outlet ini") }} {{ translate("dinonaktifkan mulai") }}
+        {{ outletActiveUntil }} {{ translate("pukul") }} {{ outletActiveUntilTime }} WIB. {{ translate("Hubungi Superadmin untuk memperpanjang masa aktif.") }}
       </p>
-      <p v-else class="notice warning" role="alert">{{ outletAccessError }}</p>
+      <p v-else class="notice warning" role="alert">{{ translate(outletAccessError) }}</p>
       <button
         v-if="outletAccessError || outletAccessExpired"
         class="primary-button"
@@ -3074,10 +3126,10 @@ onUnmounted(() => {
         :disabled="outletAccessPending"
         @click="retryOutletAccessCheck"
       >
-        {{ outletAccessExpired ? "Periksa kembali setelah perpanjangan" : "Coba periksa lagi" }}
+        {{ outletAccessExpired ? translate("Periksa kembali setelah perpanjangan") : translate("Coba periksa lagi") }}
       </button>
       <button class="secondary-button outlet-picker-logout" type="button" @click="logout">
-        Keluar
+        {{ translate("Keluar") }}
       </button>
     </section>
   </main>
@@ -3088,39 +3140,62 @@ onUnmounted(() => {
         <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
         <div>
           <strong>CTI POS</strong>
-          <small>Pilih outlet untuk melanjutkan</small>
+          <small>{{ translate("Pilih outlet untuk melanjutkan") }}</small>
         </div>
       </header>
-      <h1>Pilih Outlet</h1>
-      <p class="muted">Pilih outlet yang ingin dikelola, atau tambahkan outlet baru.</p>
+      <h1>{{ translate("Pilih Outlet") }}</h1>
+      <p class="muted">{{ translate("Pilih outlet yang ingin dikelola, atau tambahkan outlet baru.") }}</p>
 
-      <p v-if="outletSelectionPending" class="muted" role="status">Memuat outlet...</p>
+      <p v-if="outletSelectionPending" class="muted" role="status">{{ translate("Memuat outlet...") }}</p>
       <div v-else-if="outletOptions.length" class="outlet-picker-list">
-        <button
+        <div
           v-for="outlet in outletOptions"
           :key="outlet.id"
-          class="outlet-picker-option"
-          type="button"
-          :disabled="outletSelectionPending || outletCreatePending"
-          @click="selectOutlet(outlet)"
+          class="outlet-picker-card"
         >
-          <span class="outlet-picker-mark" aria-hidden="true">
-            <img v-if="outlet.logoUrl" :src="outlet.logoUrl" alt="" />
-            <span v-else>O</span>
-          </span>
-          <span class="outlet-picker-option-info">
-            <strong>{{ outlet.name }}</strong>
-            <small>Pilih outlet ini</small>
-          </span>
-        </button>
+          <button
+            class="outlet-picker-option"
+            type="button"
+            :disabled="outletSelectionPending || outletCreatePending || outletDeletePending"
+            @click="selectOutlet(outlet)"
+          >
+            <span class="outlet-picker-mark" aria-hidden="true">
+              <img v-if="outlet.logoUrl" :src="outlet.logoUrl" alt="" />
+              <span v-else>O</span>
+            </span>
+            <span class="outlet-picker-option-info">
+              <strong>{{ outlet.name }}</strong>
+              <small>{{ translate("Pilih outlet ini") }}</small>
+            </span>
+          </button>
+          <button
+            class="outlet-picker-actions-trigger"
+            type="button"
+            :aria-label="`${translate('Aksi outlet')} ${outlet.name}`"
+            :aria-expanded="outletActionsOpenId === outlet.id"
+            :disabled="outletSelectionPending || outletCreatePending || outletDeletePending"
+            @click="toggleOutletActions(outlet.id, $event)"
+          >
+            <span aria-hidden="true">⋮</span>
+          </button>
+          <div v-if="outletActionsOpenId === outlet.id" class="outlet-picker-actions-menu">
+            <button
+              type="button"
+              :disabled="outletDeletePending"
+              @click="deleteOutlet(outlet)"
+            >
+              {{ outletDeletePending ? translate("Menghapus...") : translate("Hapus outlet") }}
+            </button>
+          </div>
+        </div>
         <button
           class="outlet-add-tile"
           type="button"
-          :disabled="outletSelectionPending || outletCreatePending"
+          :disabled="outletSelectionPending || outletCreatePending || outletDeletePending"
           @click="openOutletCreateDialog"
         >
           <span class="outlet-add-icon" aria-hidden="true">+</span>
-          <strong>Tambah Outlet</strong>
+          <strong>{{ translate("Tambah Outlet") }}</strong>
         </button>
       </div>
       <div v-else-if="!outletSelectionPending" class="outlet-picker-list">
@@ -3131,16 +3206,16 @@ onUnmounted(() => {
           @click="openOutletCreateDialog"
         >
           <span class="outlet-add-icon" aria-hidden="true">+</span>
-          <strong>Tambah Outlet</strong>
+          <strong>{{ translate("Tambah Outlet") }}</strong>
         </button>
       </div>
 
       <p v-if="outletSelectionError && !outletCreateDialogOpen" class="notice warning" role="alert">
-        {{ outletSelectionError }}
+        {{ translate(outletSelectionError) }}
       </p>
 
       <button class="secondary-button outlet-picker-logout" type="button" @click="logout">
-        Keluar
+        {{ translate("Keluar") }}
       </button>
 
       <Transition name="outlet-dialog">
@@ -3158,13 +3233,13 @@ onUnmounted(() => {
           >
             <header class="outlet-create-dialog-header">
               <div>
-                <h2 id="outlet-create-title">Tambah Outlet</h2>
-                <p>Isi nama untuk membuat outlet baru.</p>
+                <h2 id="outlet-create-title">{{ translate("Tambah Outlet") }}</h2>
+                <p>{{ translate("Isi nama untuk membuat outlet baru.") }}</p>
               </div>
               <button
                 class="outlet-dialog-close"
                 type="button"
-                aria-label="Tutup"
+                :aria-label="translate('Tutup')"
                 :disabled="outletCreatePending"
                 @click="closeOutletCreateDialog"
               >
@@ -3172,22 +3247,22 @@ onUnmounted(() => {
               </button>
             </header>
             <p v-if="outletSelectionError" class="notice warning" role="alert">
-              {{ outletSelectionError }}
+              {{ translate(outletSelectionError) }}
             </p>
             <form class="outlet-create-form" @submit.prevent="createOutlet">
-              <label for="new-outlet-name">Nama outlet</label>
+              <label for="new-outlet-name">{{ translate("Nama outlet") }}</label>
               <input
                 id="new-outlet-name"
                 v-model="newOutletName"
                 type="text"
                 maxlength="100"
                 autocomplete="off"
-                placeholder="Contoh: CTI POS Setiabudi"
+                :placeholder="translate('Contoh: CTI POS Setiabudi')"
                 :disabled="outletCreatePending || outletSelectionPending"
                 required
                 autofocus
               />
-              <small>Outlet baru dimulai tanpa menu, stok, atau riwayat transaksi.</small>
+              <small>{{ translate("Outlet baru dimulai tanpa menu, stok, atau riwayat transaksi.") }}</small>
               <div class="outlet-dialog-actions">
                 <button
                   class="secondary-button"
@@ -3195,14 +3270,14 @@ onUnmounted(() => {
                   :disabled="outletCreatePending"
                   @click="closeOutletCreateDialog"
                 >
-                  Batal
+                  {{ translate("Batal") }}
                 </button>
                 <button
                   class="primary-button"
                   type="submit"
                   :disabled="outletCreatePending || outletSelectionPending || !newOutletName.trim()"
                 >
-                  {{ outletCreatePending ? "Membuat outlet..." : "Buat Outlet" }}
+                  {{ outletCreatePending ? translate("Membuat outlet...") : translate("Buat Outlet") }}
                 </button>
               </div>
             </form>
@@ -3218,15 +3293,15 @@ onUnmounted(() => {
         <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
         <div>
           <strong>CTI POS</strong>
-          <small>Akses akun outlet</small>
+          <small>{{ translate("Akses akun outlet") }}</small>
         </div>
       </header>
-      <h1>Akun belum terhubung ke outlet</h1>
+      <h1>{{ translate("Akun belum terhubung ke outlet") }}</h1>
       <p class="muted">
-        Minta Superadmin menetapkan akun ini ke outlet sebelum melanjutkan.
+        {{ translate("Minta Superadmin menetapkan akun ini ke outlet sebelum melanjutkan.") }}
       </p>
       <button class="secondary-button outlet-picker-logout" type="button" @click="logout">
-        Keluar
+        {{ translate("Keluar") }}
       </button>
     </section>
   </main>
@@ -3247,7 +3322,12 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <header class="app-header">
       <a class="brand" href="#" @click.prevent="navigateTo(role === 'Kasir' ? 'kasir' : 'dashboard')">
-        <img :src="outletProfile.logoUrl || logoUrl" :alt="activeOutletName || 'CTI POS'" class="brand-logo" />
+        <img
+          :src="outletProfile.logoUrl || logoUrl"
+          :alt="activeOutletName || 'CTI POS'"
+          class="brand-logo"
+          :class="{ 'brand-logo-default': !outletProfile.logoUrl }"
+        />
         <span>
           <strong>{{ activeOutletName || "CTI POS" }}</strong>
         </span>
@@ -3259,7 +3339,7 @@ onUnmounted(() => {
           type="button"
           @click="changeOutlet"
         >
-          Ganti outlet
+          {{ translate("Ganti outlet") }}
         </button>
         <label class="language-control">
           <select
@@ -3573,7 +3653,7 @@ onUnmounted(() => {
                 </section>
               </div>
               <small v-if="dashboardAttendanceStatus === 'error'" class="attendance-status-error">
-                {{ dashboardAttendanceError }}
+                {{ translate(dashboardAttendanceError) }}
               </small>
             </section>
             <div class="dashboard-stats">
@@ -3778,7 +3858,7 @@ onUnmounted(() => {
             {{ translate("Testing menggunakan katalog bersama terbaru. Perubahan data uji tetap terpisah dari katalog operasional.") }}
           </p>
           <p v-if="catalogRecipeUsageError" class="notice warning" role="status">
-            {{ catalogRecipeUsageError }}
+            {{ translate(catalogRecipeUsageError) }}
           </p>
           <div class="area-tabs" role="group" aria-label="Pilih area katalog">
             <button

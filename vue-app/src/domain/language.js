@@ -932,6 +932,7 @@ const translations = {
     "Kembalian": "Change",
     "QR code Saran & Kritik KoPinisi": "KoPinisi Feedback QR code",
     "Saran & Kritik": "Feedback",
+    "QR code Saran & Kritik": "Feedback QR code",
     "Pendapat anda sangat berarti bagi kami ^_^": "Your feedback means a lot to us ^_^",
     "TRANSAKSI TERSIMPAN": "TRANSACTION SAVED",
     "Pembayaran berhasil": "Payment successful",
@@ -1263,7 +1264,275 @@ const translations = {
     "Total barang": "Total Items",
     "Aktivitas terbaru": "Recent Activity",
     "Belum ada aktivitas.": "No activity yet.",
-    "oleh": "by"
+    "Sesi akan berakhir": "Your session is about to expire",
+    "Kamu tidak aktif hampir 8 jam. Sesi akan otomatis keluar dalam 5 menit.": "You have been inactive for almost 8 hours. You will be signed out automatically in 5 minutes.",
+    "Keluar sekarang": "Sign out now",
+    "Tetap masuk": "Stay signed in",
+    "Akses outlet": "Outlet access",
+    "Mohon tunggu sebentar.": "Please wait.",
+    "Pilih outlet untuk melanjutkan": "Select an outlet to continue",
+    "Pilih Outlet": "Select Outlet",
+    "Pilih outlet yang ingin dikelola, atau tambahkan outlet baru.": "Select an outlet to manage, or add a new outlet.",
+    "Memuat outlet...": "Loading outlets...",
+    "Pilih outlet ini": "Select this outlet",
+    "Tambah Outlet": "Add Outlet",
+    "Isi nama untuk membuat outlet baru.": "Enter a name for the new outlet.",
+    "Nama outlet": "Outlet name",
+    "Outlet baru dimulai tanpa menu, stok, atau riwayat transaksi.": "New outlets start without menus, inventory, or transaction history.",
+    "Akses akun outlet": "Outlet account access",
+    "Akun belum terhubung ke outlet": "Account is not assigned to an outlet",
+    "Minta Superadmin menetapkan akun ini ke outlet sebelum melanjutkan.": "Ask a Superadmin to assign this account to an outlet before continuing.",
+    "Ganti outlet": "Change outlet",
+    "nama@restoran.com": "name@restaurant.com",
+    "Sembunyikan password": "Hide password",
+    "Tampilkan password": "Show password",
+    "Contoh: CTI POS Setiabudi": "Example: CTI POS Setiabudi",
+    "Bahan tidak ditemukan.": "No ingredients found.",
+    "Ketik nama bahan...": "Type an ingredient name...",
+    "PENGELOLAAN OUTLET": "OUTLET MANAGEMENT",
+    "Kelola Outlet": "Manage Outlet",
+    "Pilih outlet untuk mengatur nama dan logo website-nya. Logo struk diatur terpisah.": "Select an outlet to manage its name and website logo. Receipt logos are configured separately.",
+    "Memuat profil outlet...": "Loading outlet profile...",
+    "Tanggal mulai nonaktif": "Deactivation date",
+    "Kosongkan tanggal jika masa aktif tanpa batas.": "Leave the date blank for unlimited access.",
+    "Jam mulai nonaktif (WIB)": "Deactivation time (WIB)",
+    "Outlet diblokir pada waktu ini sesuai zona WIB.": "Outlet access will be disabled at this time in the WIB time zone.",
+    "Logo website": "Website logo",
+    "Logo untuk header aplikasi dan kartu pilih outlet. PNG, JPG, atau WebP, maksimal 1 MB.": "Logo for the app header and outlet selection cards. PNG, JPG, or WebP, up to 1 MB.",
+    "Gunakan logo default": "Use default logo",
+    "Logo struk dan informasi cetakan diatur terpisah pada menu Pengaturan Struk.": "Receipt logos and print information are configured separately under Receipt Settings.",
+    "Daftar outlet": "Outlet list",
+    "Logo outlet": "Outlet logo",
+    "PENGATURAN CETAKAN": "PRINT SETTINGS",
+    "Pengaturan Struk": "Receipt Settings",
+    "Atur logo dan konten secara terpisah untuk setiap jenis struk.": "Configure the logo and content separately for each receipt type.",
+    "Memuat pengaturan branding...": "Loading branding settings...",
+    "Identitas pada Struk": "Receipt Identity",
+    "Nama pada struk": "Receipt name",
+    "Tagline pada struk": "Receipt tagline",
+    "Informasi Struk": "Receipt Information",
+    "Alamat": "Address",
+    "Pesan penutup": "Footer message",
+    "Urutan dan visibilitas berlaku khusus untuk jenis struk ini. Nilai transaksi tetap otomatis.": "Order and visibility apply only to this receipt type. Transaction values remain automatic.",
+    "Hapus logo struk ini": "Remove this receipt logo",
+    "Tanpa logo": "No logo",
+    "Maksimal 240 karakter. Bagian teks tambahan dapat dipindah atau disembunyikan.": "Up to 240 characters. Additional text can be moved or hidden.",
+    "Sumber QR": "QR source",
+    "Tidak menggunakan QR": "Do not use a QR code",
+    "Upload gambar QR": "Upload QR image",
+    "Buat QR dari URL": "Generate QR from URL",
+    "Gambar QR": "QR image",
+    "PNG, JPG, atau WebP. Maksimal 1 MB.": "PNG, JPG, or WebP. Up to 1 MB.",
+    "QR dibuat otomatis dari tautan HTTP atau HTTPS.": "A QR code is generated automatically from an HTTP or HTTPS link.",
+    "Hapus QR": "Remove QR",
+    "Preview Struk": "Receipt Preview",
+    "Preview menggunakan branding outlet ini; pengaturan printer dan jumlah salinan tetap di halaman Kasir.": "The preview uses this outlet's branding; printer and copy settings remain on the Cashier page.",
+    "**INI BUKAN STRUK**": "**THIS IS NOT A RECEIPT**",
+    "Preview menggunakan branding outlet ini": "Preview uses this outlet's branding",
+    "Preview QR pada struk": "Receipt QR preview",
+    "QR pada struk": "Receipt QR",
+    "Jenis preview struk": "Receipt preview type",
+    "· akun tertaut": "· linked account",
+    "Mode pratinjau. Pengaturan hanya dapat diubah oleh Admin atau Superadmin.": "Preview mode. Only Admins and Superadmins can change settings.",
+    "Menu belum tersedia.": "Menus are not available yet.",
+    "Stok": "Stock",
+    "DP reservasi": "Reservation deposit",
+    "Pembayaran dengan QR statis": "Static QR payment",
+    "QR pembayaran": "Payment QR",
+    "Minta pelanggan memindai QR ini, lalu pastikan pembayaran berhasil sebelum mengonfirmasi pesanan.": "Ask the customer to scan this QR, then verify the payment before confirming the order.",
+    "Gambar QR metode ini belum tersedia. Minta Admin memperbaruinya sebelum checkout.": "The QR image for this payment method is unavailable. Ask an Admin to update it before checkout.",
+    "Perilaku pembayaran": "Payment behavior",
+    "Tunai — numpad dan kembalian": "Cash — keypad and change",
+    "QR statis — tampilkan gambar QR": "Static QR — show QR image",
+    "Tidak pakai perilaku pembayaran": "No additional payment behavior",
+    "Gambar QRIS/QR": "QRIS/QR image",
+    "Pratinjau gambar QR": "QR image preview",
+    "Hapus gambar QR": "Remove QR image",
+    "Pilih minimal dua menu dari kelompok yang sama.": "Select at least two menus from the same group.",
+    "Menghapus…": "Deleting…",
+    "Tidak ada item terpilih.": "No items selected.",
+    "JADWAL SHIFT": "SHIFT SCHEDULE",
+    "PENGAJUAN IZIN": "LEAVE REQUEST",
+    "Ada yang minta tuker shift sama kamu!": "Someone wants to swap shifts with you!",
+    "Ada pengajuan izin baru!": "A new leave request was submitted!",
+    "ingin bertukar shift pada": "wants to swap shifts on",
+    "mengajukan izin untuk": "requested leave for",
+    "Cek Jadwal Shift": "Check Shift Schedule",
+    "Review Pengajuan Izin": "Review Leave Request",
+    "Memeriksa masa aktif outlet": "Checking outlet access",
+    "Masa aktif outlet berakhir": "Outlet access has expired",
+    "Status outlet belum dapat diperiksa": "Outlet status could not be checked",
+    "Akses": "Access",
+    "outlet ini": "this outlet",
+    "dinonaktifkan mulai": "will be disabled from",
+    "pukul": "at",
+    "Hubungi Superadmin untuk memperpanjang masa aktif.": "Contact a Superadmin to extend access.",
+    "Periksa kembali setelah perpanjangan": "Check again after the extension",
+    "Coba periksa lagi": "Try again",
+    "Aksi outlet": "Outlet actions",
+    "Hapus outlet": "Delete outlet",
+    "Membuat outlet...": "Creating outlet...",
+    "Buat Outlet": "Create Outlet",
+    "Identitas Website": "Website Identity",
+    "Simpan profil outlet": "Save outlet profile",
+    "Preview Website": "Website Preview",
+    "Informasi Wi-Fi": "Wi-Fi Information",
+    "Pengaturan struk": "Receipt settings",
+    "Konten": "Content",
+    "Logo ini hanya untuk struk": "This logo is only for the",
+    "PNG, JPG, atau WebP, maksimal 1 MB.": "PNG, JPG, or WebP, up to 1 MB.",
+    "Preview logo": "Logo preview",
+    "Teks tambahan untuk": "Additional text for",
+    "Opsional": "Optional",
+    "URL tujuan QR": "QR destination URL",
+    "https://contoh.com/feedback": "https://example.com/feedback",
+    "Cari": "Search",
+    "akun tertaut": "linked account",
+    "oleh": "by",
+    "Pengaturan branding outlet berhasil disimpan.": "Outlet branding settings saved successfully.",
+    "Profil outlet berhasil disimpan.": "Outlet profile saved successfully.",
+    "Lokasi perangkat ditampilkan di peta. Sesuaikan penanda jika perlu, lalu simpan titik.": "Your device location is shown on the map. Adjust the marker if needed, then save the location.",
+    "Akses kamera langsung tidak tersedia. Gunakan aplikasi atau browser yang mendukung izin kamera.": "Direct camera access is unavailable. Use an app or browser that supports camera permissions.",
+    "Kamera belum siap. Tutup lalu buka kamera kembali.": "The camera is not ready. Close it and open it again.",
+    "Nyalakan pratinjau kamera terlebih dahulu.": "Start the camera preview first.",
+    "Kamera belum siap. Tunggu pratinjau muncul lalu coba lagi.": "The camera is not ready. Wait for the preview to appear, then try again.",
+    "Pratinjau kamera belum siap. Tutup lalu buka kamera kembali.": "The camera preview is not ready. Close it and open it again.",
+    "Ukuran foto maksimal 5 MB.": "The maximum photo size is 5 MB.",
+    "Clock In sudah tercatat atau ada Clock Out yang belum diselesaikan.": "Clock In is already recorded, or there is an unfinished Clock Out.",
+    "Belum ada Clock In yang menunggu Clock Out.": "There is no Clock In awaiting Clock Out.",
+    "Tunggu sampai kamera selesai dinyalakan.": "Wait for the camera to finish starting.",
+    "Ambil foto terlebih dahulu sebelum mengirim absensi.": "Take a photo before submitting attendance.",
+    "Jenis absensi tidak dikenali. Tutup kamera lalu coba lagi.": "The attendance type is not recognized. Close the camera and try again.",
+    "Simpan perubahan nama atau kelompok kategori terlebih dahulu.": "Save the name or category group changes first.",
+    "Akun pengguna tidak tersedia untuk memperbarui menu.": "A user account is unavailable for updating menus.",
+    "Daftar menu berubah. Muat ulang kategori lalu pilih menu kembali.": "The menu list has changed. Reload the categories, then select the menu again.",
+    "Export Excel hanya tersedia untuk admin atau akun Testing.": "Excel export is available only to admins or Testing accounts.",
+    "Tanggal awal tidak boleh lebih besar dari tanggal akhir.": "The start date cannot be later than the end date.",
+    "Tidak ada data pada rentang tanggal tersebut.": "There is no data in the selected date range.",
+    "Excel berhasil dibuat. Grafik tidak dapat disisipkan; ringkasan pergerakan dan data tren tersedia di sheet alternatif.": "The Excel file was created, but the chart could not be inserted. Movement summaries and trend data are available on a separate sheet.",
+    "Perubahan tersimpan sebagai draft di browser ini.": "Changes are saved as a draft in this browser.",
+    "Out ini dikelola otomatis dari jumlah menu terjual dan tidak dapat diubah manual.": "This Out value is managed automatically from the number of menu items sold and cannot be changed manually.",
+    "Auto Fill Stock Akhir hanya tersedia di Closing.": "Auto Fill Ending Stock is only available during Closing.",
+    "Belum ada Closing dari hari sebelumnya.": "There is no Closing record from the previous day.",
+    "Shift ini sudah diakhiri dari perangkat lain.": "This shift was ended from another device.",
+    "Periksa ukuran kertas dan jumlah salinan cetak (1–5).": "Check the paper size and number of print copies (1–5).",
+    "Pilih nota Customer atau Karyawan untuk printer ini.": "Select a Customer or Employee receipt for this printer.",
+    "Printer lain sudah aktif untuk Print End Shift.": "Another printer is already enabled for End Shift printing.",
+    "Printer lain sudah aktif untuk Cetak Refund.": "Another printer is already enabled for refund printing.",
+    "Hanya satu printer yang dapat aktif untuk Print End Shift.": "Only one printer can be enabled for End Shift printing.",
+    "Periksa status, jumlah salinan, dan ukuran kertas nota End Shift.": "Check the status, number of copies, and paper size for the End Shift receipt.",
+    "Hanya satu printer yang dapat aktif untuk Cetak Refund.": "Only one printer can be enabled for refund printing.",
+    "Periksa status, jumlah salinan, dan ukuran kertas nota refund.": "Check the status, number of copies, and paper size for the refund receipt.",
+    "Tunggu proses cetak sebelumnya selesai.": "Wait for the previous print job to finish.",
+    "Shift sudah ditutup, tetapi belum ada printer yang diaktifkan untuk Print End Shift.": "The shift has ended, but no printer is enabled for End Shift printing.",
+    "Shift sudah ditutup, tetapi proses cetak lain masih berjalan. Coba cetak ulang rekap setelahnya.": "The shift has ended, but another print job is still running. Try reprinting the summary afterward.",
+    "Aktifkan Cetak Refund pada satu printer di Pengaturan printer terlebih dahulu.": "Enable refund printing for one printer in Printer Settings first.",
+    "Kas awal harus berupa angka bulat nol atau lebih.": "Opening cash must be a non-negative whole number.",
+    "Shift masih berjalan. Selesaikan shift aktif terlebih dahulu.": "A shift is still in progress. End the active shift first.",
+    "Kas akhir harus berupa angka bulat nol atau lebih.": "Closing cash must be a non-negative whole number.",
+    "Tunggu proses cetak sebelumnya selesai sebelum mengakhiri shift.": "Wait for the previous print job to finish before ending the shift.",
+    "Shift berhasil diakhiri.": "Shift ended successfully.",
+    "Selesaikan atau simpan order berjalan sebelum memilih reservasi.": "Complete or save the current order before selecting a reservation.",
+    "Reservasi dibatalkan. Keranjang dikosongkan.": "Reservation canceled. The cart has been cleared.",
+    "Selesaikan order berjalan sebelum membuka bill reservasi.": "Complete the current order before opening a reservation bill.",
+    "Pesanan tersimpan digabungkan ke keranjang untuk checkout.": "The saved order was added to the cart for checkout.",
+    "Reservasi dilepas dari keranjang.": "Reservation removed from the cart.",
+    "Selesaikan atau batalkan order berjalan sebelum menyimpan ke reservasi.": "Complete or cancel the current order before saving it to a reservation.",
+    "Checkout bill yang sudah dimuat sebelum menyimpan pesanan baru.": "Check out the loaded bill before saving a new order.",
+    "Simpan keranjang tanpa promo. Promo dapat dipilih saat checkout akhir.": "Save the cart without a promotion. You can select a promotion at final checkout.",
+    "Tambahkan item sebelum menyimpan order berjalan.": "Add an item before saving the current order.",
+    "Lengkapi pelanggan dan jenis pesanan untuk membuka bill.": "Enter the customer and order type to open the bill.",
+    "Order dibatalkan.": "Order canceled.",
+    "Item bill tersimpan tidak dapat diedit sebelum pembayaran.": "Saved bill items cannot be edited before payment.",
+    "Item bill tersimpan tidak dapat dihapus sebelum pembayaran.": "Saved bill items cannot be removed before payment.",
+    "Tambahkan pelanggan dan pilih jenis pesanan sebelum checkout.": "Add a customer and select an order type before checkout.",
+    "Gambar QR metode pembayaran belum tersedia. Minta Admin memperbaruinya.": "The QR image for this payment method is unavailable. Ask an Admin to update it.",
+    "Pembayaran berhasil, tetapi order lokal tidak dapat dihapus. Hapus order tersebut dari daftar Order.": "Payment succeeded, but the local order could not be removed. Remove it from the Order list.",
+    "Alasan refund wajib diisi dan maksimal 500 karakter.": "A refund reason is required and must be 500 characters or fewer.",
+    "Order tersimpan yang sedang dibuka tidak ditemukan.": "The saved order currently open could not be found.",
+    "Tidak ada item baru untuk dicetak. Item order ini sudah tersimpan.": "There are no new items to print. The items in this order are already saved.",
+    "Upload gambar QR sebelum menyimpan metode QR statis.": "Upload a QR image before saving a static QR payment method.",
+    "Gunakan file QR berformat PNG, JPG, atau WebP.": "Use a QR image in PNG, JPG, or WebP format.",
+    "Ukuran gambar QR maksimal 1 MB.": "The maximum QR image size is 1 MB.",
+    "File QR gagal dibaca.": "The QR image file could not be read.",
+    "Upload Penjualan hanya tersedia untuk Testing, sedangkan halaman Resep tersedia untuk Testing, Barista, dan Kitchen.": "Sales upload is available only to Testing accounts. The Recipes page is available to Testing, Barista, and Kitchen roles.",
+    "Resep hanya dapat diedit oleh Admin atau role area resep terkait.": "Recipes can only be edited by an Admin or a role assigned to the relevant recipe area.",
+    "Hanya Admin yang dapat menambah menu; Barista dan Kitchen hanya dapat menambah racikan.": "Only Admins can add menu items; Barista and Kitchen roles can only add recipes.",
+    "Opsi Kasir hanya dapat diatur oleh Admin atau role area resep terkait.": "Cashier options can only be managed by an Admin or a role assigned to the relevant recipe area.",
+    "Opsi Kasir hanya dapat diatur oleh role yang berhak.": "Cashier options can only be managed by an authorized role.",
+    "Edit resep hanya tersedia untuk Admin atau role area terkait; Barista/Kitchen hanya dapat menambah racikan.": "Recipe editing is available only to Admins or roles assigned to the relevant area. Barista and Kitchen roles can only add recipes.",
+    "Simulasi resep hanya tersedia untuk akun Testing.": "Recipe simulation is available only to Testing accounts.",
+    "Data resep tidak ditemukan.": "Recipe data could not be found.",
+    "Format gambar harus JPG, PNG, atau WebP.": "Images must be in JPG, PNG, or WebP format.",
+    "Ukuran gambar harus lebih dari 0 dan maksimal 5 MB.": "The image size must be greater than 0 and no more than 5 MB.",
+    "Harga harus berupa angka antara 0 dan 9.999.999.999,99.": "Price must be a number between 0 and 9,999,999,999.99.",
+    "Upload Penjualan hanya tersedia untuk akun Testing.": "Sales upload is available only to Testing accounts.",
+    "Tanggal operasional tidak valid.": "The operational date is invalid.",
+    "Tidak ada menu dengan resep yang cocok untuk diterapkan.": "No menu items with matching recipes are available to apply.",
+    "Upload Penjualan hanya tersedia untuk Testing; resep bersama tersedia untuk Admin, Barista, Kitchen, dan Testing.": "Sales upload is available only to Testing accounts. Shared recipes are available to Admin, Barista, Kitchen, and Testing roles.",
+    "DP tambahan harus berupa angka lebih dari nol.": "The additional deposit must be a number greater than zero.",
+    "Pilih metode pembayaran untuk DP.": "Select a payment method for the deposit.",
+    "DP hanya dapat dicatat saat shift kasir aktif.": "Deposits can only be recorded while a cashier shift is active.",
+    "DP berhasil dicatat.": "Deposit recorded successfully.",
+    "Alasan izin wajib diisi.": "A leave reason is required.",
+    "Simpan atau batalkan perubahan jadwal sebelum memutuskan pengajuan izin.": "Save or cancel schedule changes before deciding on a leave request.",
+    "Pilih pegawai satu divisi dengan shift kerja pada tanggal yang sama.": "Select an employee from the same department with a shift on the same date.",
+    "Simpan atau batalkan perubahan jadwal sebelum memutuskan tukar shift.": "Save or cancel schedule changes before deciding on a shift swap.",
+    "Permintaan tukar shift tidak ditemukan atau sudah tidak dapat diakses.": "The shift-swap request could not be found or is no longer accessible.",
+    "Pengajuan izin tidak ditemukan atau sudah tidak dapat diakses.": "The leave request could not be found or is no longer accessible.",
+    "Simpan atau batalkan perubahan jadwal sebelum mengunggah file baru.": "Save or cancel schedule changes before uploading a new file.",
+    "Hanya Admin yang dapat mengunggah jadwal.": "Only Admins can upload schedules.",
+    "Pilih file jadwal Excel dengan format .xlsx.": "Select an Excel schedule file in .xlsx format.",
+    "Data pegawai tidak valid.": "Employee data is invalid.",
+    "Akun tersebut sudah dipasangkan dengan pegawai lain.": "That account is already linked to another employee.",
+    "Akun yang dipilih tidak ditemukan. Muat ulang daftar akun.": "The selected account could not be found. Reload the account list.",
+    "Hari Minggu tetap OFF dan tidak dapat diubah.": "Sunday remains OFF and cannot be changed.",
+    "Kode shift tidak dikenali.": "The shift code is not recognized.",
+    "Terakhir disimpan": "Last saved",
+    "Foto": "Photo",
+    "Naikkan": "Move up",
+    "Turunkan": "Move down",
+    "Nomor Pesanan": "Order Number",
+    "Pengaturan antrean pesanan digital": "Digital order queue settings",
+    "Riwayat shift Kasir": "Cashier shift history",
+    "Data kasir lokal": "Local cashier data",
+    "Printer Bluetooth": "Bluetooth printer",
+    "Status reservasi": "Reservation status",
+    "Bill reservasi": "Reservation bill",
+    "Keranjang reservasi": "Reservation cart",
+    "Pembayaran": "Payment",
+    "varian": "variant",
+    "Daftar transaksi": "Transaction list",
+    "Daftar akun": "Account list",
+    "Jadwal": "Schedule",
+    "jadwal": "schedule",
+    "Permintaan tukar shift": "Shift-swap request",
+    "Pengajuan izin": "Leave request",
+    "Keputusan izin": "Leave decision",
+    "Keputusan tukar shift": "Shift-swap decision",
+    "Semua perubahan jadwal": "All schedule changes",
+    "jumlah terjual dan Out otomatis": "sold quantities and automatic Out",
+    "jumlah terjual dan Out resep": "sold quantities and recipe Out",
+    "ulang harga Kasir": "Cashier prices again",
+    "gambar": "image",
+    "harga produk": "product price",
+    "laporan penjualan": "sales report",
+    "penjualan": "sales",
+    "grup varian": "variant group",
+    "ulang resep": "recipes again",
+    "data resep atau katalog": "recipe or catalog data",
+    "ulang katalog inventory": "inventory catalog again",
+    "ulang kategori Kasir": "Cashier categories again",
+    "ulang resep bersama": "shared recipes again",
+    "perangkat Bluetooth": "Bluetooth devices",
+    "Baca file Excel terlebih dahulu.": "Read an Excel file first.",
+    "Orientasi landscape": "landscape orientation",
+    "Settings": "Settings",
+    "Pengaturan Print End Shift": "End Shift printing settings",
+    "Pengaturan Cetak Refund": "Refund printing settings",
+    "Daily ending stock line chart": "daily ending stock line chart",
+    "Excel file created with charts": "Excel file created with charts",
+    "and": "and"
   }
 };
 
@@ -1280,14 +1549,8 @@ export function setLanguage(value) {
 export function translate(value) {
   const text = String(value ?? "");
   if (language.value !== "en") return text;
-  const bookkeepingLoaded = text.match(/^([\d.,]+) transaksi dan ([\d.,]+) refund dimuat\.$/);
-  if (bookkeepingLoaded) {
-    return `Loaded ${bookkeepingLoaded[1]} transactions and ${bookkeepingLoaded[2]} refunds.`;
-  }
-  const monthlyExported = text.match(/^(\d+) bulan berhasil diekspor dalam satu file Excel\.$/);
-  if (monthlyExported) {
-    return `Successfully exported ${monthlyExported[1]} ${monthlyExported[1] === "1" ? "month" : "months"} to one Excel file.`;
-  }
+  const exactTranslation = translations.en[text];
+  if (exactTranslation) return exactTranslation;
   const errorPrefixes = [
     ["Pembukuan gagal dimuat: ", "Failed to load bookkeeping: "],
     ["Grafik tahunan gagal dimuat: ", "Failed to load annual chart: "],
@@ -1299,6 +1562,181 @@ export function translate(value) {
   ];
   for (const [source, target] of errorPrefixes) {
     if (text.startsWith(source)) return `${target}${text.slice(source.length)}`;
+  }
+  const bookkeepingLoaded = text.match(/^([\d.,]+) transaksi dan ([\d.,]+) refund dimuat\.$/);
+  if (bookkeepingLoaded) {
+    return `Loaded ${bookkeepingLoaded[1]} transactions and ${bookkeepingLoaded[2]} refunds.`;
+  }
+  const monthlyExported = text.match(/^(\d+) bulan berhasil diekspor dalam satu file Excel\.$/);
+  if (monthlyExported) {
+    return `Successfully exported ${monthlyExported[1]} ${monthlyExported[1] === "1" ? "month" : "months"} to one Excel file.`;
+  }
+  const freeItems = text.match(/^(\d+) item gratis$/);
+  if (freeItems) return `${freeItems[1]} free ${freeItems[1] === "1" ? "item" : "items"}`;
+  const refundedItems = text.match(/^Refund (\d+) item$/);
+  if (refundedItems) return `Refund ${refundedItems[1]} ${refundedItems[1] === "1" ? "item" : "items"}`;
+  const radiusSaved = text.match(/^Lokasi kerja berhasil disimpan dengan radius ([\d.,]+) meter\.$/);
+  if (radiusSaved) return `Work location saved with a ${radiusSaved[1]}-meter radius.`;
+  const attendanceRadius = text.match(/^Radius absensi diperbarui menjadi ([\d.,]+) meter\.$/);
+  if (attendanceRadius) return `Attendance radius updated to ${attendanceRadius[1]} meters.`;
+  const excelCharts = text.match(/^Excel berhasil dibuat dengan grafik (.+)\.$/);
+  if (excelCharts) {
+    const labels = excelCharts[1]
+      .replace("batang In/Out/", "In/Out bar chart/")
+      .replace("garis stok akhir harian", "daily ending stock line chart")
+      .replace(" dan ", " and ");
+    return `Excel file created with ${labels}.`;
+  }
+  const exportFailed = text.match(/^Export gagal: (.+)$/);
+  if (exportFailed) return `Export failed: ${exportFailed[1]}`;
+  const deviceSaveFailed = text.match(/^(.+) gagal disimpan di perangkat: (.+)$/);
+  if (deviceSaveFailed) return `Failed to save ${translate(deviceSaveFailed[1])} on this device: ${deviceSaveFailed[2]}`;
+  const printerSearchFailed = text.match(/^Pencarian printer gagal: (.+)$/);
+  if (printerSearchFailed) return `Failed to search for printers: ${printerSearchFailed[1]}`;
+  const pairingFailed = text.match(/^Pairing printer gagal: (.+)$/);
+  if (pairingFailed) return `Failed to pair printer: ${pairingFailed[1]}`;
+  const printDelayInvalid = text.match(/^Jeda antar cetakan harus berupa bilangan bulat 1[\u2013-](\d+) detik\.$/);
+  if (printDelayInvalid) return `The delay between prints must be a whole number from 1 to ${printDelayInvalid[1]} seconds.`;
+  const shiftSummaryPrintFailed = text.match(/^Shift sudah ditutup, tetapi cetak rekap gagal: (.+?)\.(?: Berhasil dicetak ke (\d+) printer sebelumnya\.)? Gunakan Cetak ulang rekap untuk mencoba lagi\.$/);
+  if (shiftSummaryPrintFailed) {
+    const partialPrint = shiftSummaryPrintFailed[2]
+      ? ` Previously printed to ${shiftSummaryPrintFailed[2]} printer(s).`
+      : "";
+    return `The shift has ended, but the summary could not be printed: ${shiftSummaryPrintFailed[1]}.${partialPrint} Use Reprint Summary to try again.`;
+  }
+  const bluetoothPaired = text.match(/^(\d+) perangkat Bluetooth dipasangkan\.$/);
+  if (bluetoothPaired) return `${bluetoothPaired[1]} Bluetooth device(s) paired.`;
+  const bluetoothFound = text.match(/^(\d+) perangkat Bluetooth ditemukan\. Pilih printer lalu tekan Pair\.$/);
+  if (bluetoothFound) return `${bluetoothFound[1]} Bluetooth device(s) found. Select a printer and press Pair.`;
+  const refundReceiptSent = text.match(/^Nota refund berhasil dikirim ke (.+)\.$/);
+  if (refundReceiptSent) return `Refund receipt sent to ${refundReceiptSent[1]}.`;
+  const actionRecorded = text.match(/^(.+) berhasil dicatat\.$/);
+  if (actionRecorded) return `${translate(actionRecorded[1])} recorded successfully.`;
+  const addedOrUpdated = text.match(/^(.+?) "(.+)" berhasil (ditambahkan|diperbarui|dihapus)\.$/);
+  if (addedOrUpdated) {
+    const verbs = { ditambahkan: "added", diperbarui: "updated", dihapus: "deleted" };
+    return `${translate(addedOrUpdated[1])} "${addedOrUpdated[2]}" ${verbs[addedOrUpdated[3]]} successfully.`;
+  }
+  const deletedCode = text.match(/^Kode (.+) berhasil dihapus\.$/);
+  if (deletedCode) return `Code ${deletedCode[1]} deleted successfully.`;
+  const endShiftSettingSaved = text.match(/^Pengaturan Print End Shift (.+) disimpan\.$/);
+  if (endShiftSettingSaved) return `End Shift printing settings for ${endShiftSettingSaved[1]} saved.`;
+  const refundSettingSaved = text.match(/^Pengaturan Cetak Refund (.+) disimpan\.$/);
+  if (refundSettingSaved) return `Refund printing settings for ${refundSettingSaved[1]} saved.`;
+  const delaySettingSaved = text.match(/^Pengaturan delay (.+) disimpan\.$/);
+  if (delaySettingSaved) return `Print delay settings for ${delaySettingSaved[1]} saved.`;
+  const attendancePhotoDelete = text.match(/^Riwayat absensi terhapus, tetapi foto gagal dihapus: (.+)$/);
+  if (attendancePhotoDelete) return `Attendance history was deleted, but the photo could not be deleted: ${attendancePhotoDelete[1]}`;
+  const savedSetting = text.match(/^Pengaturan (.+) disimpan\.$/);
+  if (savedSetting) return `${translate("Pengaturan")} ${translate(savedSetting[1])} saved.`;
+  const failedAction = text.match(/^(.+?) gagal (dimuat|disimpan|ditambahkan|diperbarui|dihapus|disinkronkan|dibuka|dicatat|diterapkan|dicetak|diakhiri|diperiksa|dibaca|dikirim|diajukan|diubah|diunggah|ditemukan): (.*)$/);
+  if (failedAction) {
+    const verbs = {
+      dimuat: "load",
+      disimpan: "save",
+      ditambahkan: "add",
+      diperbarui: "update",
+      dihapus: "delete",
+      disinkronkan: "sync",
+      dibuka: "open",
+      dicatat: "record",
+      diterapkan: "apply",
+      dicetak: "print",
+      diakhiri: "end",
+      diperiksa: "check",
+      dibaca: "read",
+      dikirim: "submit",
+      diajukan: "submit",
+      diubah: "update",
+      diunggah: "upload",
+      ditemukan: "find"
+    };
+    return `Failed to ${verbs[failedAction[2]]} ${translate(failedAction[1])}: ${failedAction[3]}`;
+  }
+  const stockAction = text.match(/^Gagal (mengatur stok|mengubah status stok|mengatur stok varian) (.+): (.*)$/);
+  if (stockAction) {
+    const action = stockAction[1] === "mengubah status stok" ? "update stock status" : stockAction[1] === "mengatur stok varian" ? "update variant stock" : "update stock";
+    return `Failed to ${action} for ${stockAction[2]}: ${stockAction[3]}`;
+  }
+  const imageAction = text.match(/^Gagal (menghapus|mengunggah) gambar (.+): (.*)$/);
+  if (imageAction) {
+    const action = imageAction[1] === "menghapus" ? "delete" : "upload";
+    return `Failed to ${action} image ${imageAction[2]}: ${imageAction[3]}`;
+  }
+  const simpleFailedAction = text.match(/^Gagal (mengatur|mengubah|menghapus|memuat|menyimpan|mengunggah|membaca|memperbarui|menerapkan|mereset) (.+?): (.*)$/);
+  if (simpleFailedAction) {
+    const verbs = {
+      mengatur: "update",
+      mengubah: "update",
+      menghapus: "delete",
+      memuat: "load",
+      menyimpan: "save",
+      mengunggah: "upload",
+      membaca: "read",
+      memperbarui: "update",
+      menerapkan: "apply",
+      mereset: "reset"
+    };
+    return `Failed to ${verbs[simpleFailedAction[1]]} ${translate(simpleFailedAction[2])}: ${simpleFailedAction[3]}`;
+  }
+  const simpleErrors = [
+    [/^Orientasi landscape gagal diterapkan: (.+)$/, "Failed to apply landscape orientation: $1"],
+    [/^Outlet "(.+)" berhasil dihapus\.$/, 'Outlet "$1" deleted successfully.'],
+    [/^Lokasi perangkat ditampilkan/, "Your device location is shown on the map."],
+    [/^Printer tidak ditemukan\. Pastikan printer menyala dan mode pairing aktif, lalu coba lagi\.$/, "No printers found. Make sure a printer is on and in pairing mode, then try again."],
+    [/^(.+) gagal dicatat: (.+)$/, "$1 could not be recorded: $2"],
+    [/^Riwayat absensi terhapus, tetapi foto gagal dihapus: (.+)$/, "Attendance history was deleted, but the photo could not be deleted: $1"],
+    [/^Kolom "(.+)" ditambahkan dan dibagikan ke area (.+)\.$/, 'Column "$1" added and shared with the $2 area.'],
+    [/^Kolom "(.+)" dan nilainya sudah dihapus dari inventory tersimpan\.$/, 'Column "$1" and its values were removed from saved inventory.'],
+    [/^(.+) berhasil disimpan\.$/, "$1 saved successfully."],
+    [/^(.+) sudah dipasangkan\.$/, "$1 paired successfully."],
+    [/^Jeda antar cetakan harus berupa bilangan bulat 1–(\d+) detik\.$/, "The delay between prints must be a whole number from 1 to $1 seconds."],
+    [/^Pengaturan delay (.+) disimpan\.$/, "Print delay settings for $1 saved."],
+    [/^Pengaturan Print End Shift (.+) disimpan\.$/, "End Shift printing settings for $1 saved."],
+    [/^Pengaturan Cetak Refund (.+) disimpan\.$/, "Refund printing settings for $1 saved."],
+    [/^Atur printer untuk nota (.+) di Pengaturan terlebih dahulu\.$/, "Configure a printer for the $1 receipt in Settings first."],
+    [/^Nota (.+) berhasil dikirim ke (.+) printer\.$/, "$1 receipt sent to $2 printer(s)."],
+    [/^Cetak (.+) gagal: (.+)$/, "Failed to print $1: $2"],
+    [/^Rekap shift berhasil dicetak ke (.+) printer\.$/, "Shift summary printed to $1 printer(s)."],
+    [/^Nota refund berhasil dikirim ke (.+) printer\.$/, "Refund receipt sent to $1 printer(s)."],
+    [/^Cetak refund gagal: (.+)$/, "Failed to print refund receipt: $1"],
+    [/^Shift gagal diakhiri: (.+)$/, "Failed to end shift: $1"],
+    [/^Keranjang terhubung ke reservasi (.+)\.$/, "Cart linked to reservation $1."],
+    [/^Bill reservasi gagal dibuka: (.+)$/, "Failed to open reservation bill: $1"],
+    [/^Keranjang tersimpan ke reservasi · progres bertambah (.+)\.$/, "Cart saved to reservation · progress increased by $1."],
+    [/^Keranjang reservasi gagal disimpan: (.+)$/, "Failed to save reservation cart: $1"],
+    [/^Order (.+) disimpan\.$/, "Order $1 saved."],
+    [/^Stok (.+) harus berupa bilangan bulat antara 0 dan (.+)\.$/, "Stock for $1 must be a whole number between 0 and $2."],
+    [/^Gagal mengatur stok (.+): (.+)$/, "Failed to update stock for $1: $2"],
+    [/^Gagal mengubah status stok (.+): (.+)$/, "Failed to update stock status for $1: $2"],
+    [/^(.+) sedang Sold Out\.$/, "$1 is currently sold out."],
+    [/^Pilih semua opsi bahan untuk (.+) sebelum checkout\.$/, "Select all ingredient options for $1 before checkout."],
+    [/^Opsi takaran untuk (.+) sudah berubah\. Atur ulang sebelum checkout\.$/, "The quantity options for $1 have changed. Configure them again before checkout."],
+    [/^Sinkronisasi selesai · (.+)\.$/, "Sync complete · $1."],
+    [/^Sinkronisasi gagal: (.+)$/, "Sync failed: $1"],
+    [/^Pembaruan shift Kasir gagal: (.+)$/, "Failed to update cashier shift: $1"],
+    [/^Status reservasi gagal diperiksa: (.+)$/, "Failed to check reservation status: $1"],
+    [/^Bill reservasi gagal diperbarui: (.+)$/, "Failed to update reservation bill: $1"],
+    [/^Racikan (.+) masih digunakan oleh (.+)\. Hapus atau ganti racikan dari menu tersebut terlebih dahulu\.$/, "Recipe $1 is still used by $2. Remove or replace it from that menu first."],
+    [/^Gagal mengatur stok varian (.+): (.+)$/, "Failed to update variant stock for $1: $2"],
+    [/^Stok varian (.+) harus berupa bilangan bulat antara 0 dan (.+)\.$/, "Variant stock for $1 must be a whole number between 0 and $2."],
+    [/^Reservasi (.+)\.$/, "Reservation $1."],
+    [/^Jadwal tidak dapat dimuat: (.+)$/, "Could not load schedule: $1"],
+    [/^Permintaan tukar shift tidak dapat dimuat: (.+)$/, "Could not load shift-swap requests: $1"],
+    [/^Pengajuan izin tidak dapat dimuat: (.+)$/, "Could not load leave requests: $1"],
+    [/^Pengajuan izin gagal dikirim: (.+)$/, "Failed to submit leave request: $1"],
+    [/^Keputusan izin gagal disimpan: (.+)$/, "Failed to save leave decision: $1"],
+    [/^Permintaan tukar shift gagal diajukan: (.+)$/, "Failed to submit shift-swap request: $1"],
+    [/^Keputusan tukar shift gagal disimpan: (.+)$/, "Failed to save shift-swap decision: $1"],
+    [/^Permintaan tukar shift tidak dapat dibuka: (.+)$/, "Could not open shift-swap request: $1"],
+    [/^Pengajuan izin tidak dapat dibuka: (.+)$/, "Could not open leave request: $1"],
+    [/^Gagal membaca jadwal: (.+)$/, "Failed to read schedule: $1"],
+    [/^Gagal menyimpan jadwal: (.+)$/, "Failed to save schedule: $1"],
+    [/^Semua perubahan jadwal gagal disimpan: (.+)$/, "Failed to save all schedule changes: $1"],
+    [/^Daftar akun gagal dimuat: (.+)$/, "Failed to load account list: $1"]
+  ];
+  for (const [pattern, replacement] of simpleErrors) {
+    if (pattern.test(text)) return text.replace(pattern, replacement);
   }
   if (text === "File Excel berhasil diekspor dengan rekap, rincian transaksi, dan line chart.") {
     return "Excel file exported with summary, transaction details, and line chart.";

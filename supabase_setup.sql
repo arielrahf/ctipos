@@ -1964,6 +1964,23 @@ create table if not exists public.payment_methods (
 );
 create unique index if not exists payment_methods_title_ci_uidx
   on public.payment_methods(lower(trim(title)));
+alter table public.payment_methods
+  add column if not exists payment_type text,
+  add column if not exists qr_image_path text;
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'payment_methods_payment_type_check'
+      and conrelid = 'public.payment_methods'::regclass
+  ) then
+    alter table public.payment_methods
+      add constraint payment_methods_payment_type_check
+      check (payment_type is null or payment_type in ('cash', 'manual', 'qr_static'));
+  end if;
+end;
+$$;
 
 create table if not exists public.kasir_shifts (
   id uuid primary key default gen_random_uuid(),
@@ -5277,6 +5294,7 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
     order_row_id bigint;
     payment_method_title text;
+    payment_method_type text;
     existing_order public.orders%rowtype;
     shift_row public.kasir_shifts%rowtype;
     product_row public.products%rowtype;
@@ -5519,7 +5537,13 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       if p_payment_method_id <= 0 then
         raise exception 'Pilih metode pembayaran yang valid.';
       end if;
-      select title into payment_method_title
+      select
+        title,
+        coalesce(
+          payment_type,
+          case when lower(trim(title)) in ('tunai', 'cash') then 'cash' else 'manual' end
+        )
+      into payment_method_title, payment_method_type
       from public.payment_methods
       where id = p_payment_method_id
         and is_active
@@ -6059,7 +6083,7 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       );
     end loop;
 
-    if lower(trim(payment_method_title)) = 'tunai' then
+    if payment_method_type = 'cash' then
       if p_cash_received is null
         or p_cash_received < promo_net_subtotal + order_tax + order_additional_fee
         or p_cash_received > 999999999999.99
@@ -8411,6 +8435,7 @@ declare
   existing_order public.orders%rowtype;
   base_method_id bigint;
   base_method_title text;
+  base_method_type text;
   base_cash_received numeric;
   actual_cash_received numeric := 0;
   actual_change_due numeric := 0;
@@ -8523,16 +8548,34 @@ begin
 
   base_method_id := p_payment_method_id;
   if base_method_id is null then
-    select id, title into base_method_id, base_method_title
+    select
+      id,
+      title,
+      coalesce(
+        payment_type,
+        case when lower(trim(title)) in ('tunai', 'cash') then 'cash' else 'manual' end
+      )
+    into base_method_id, base_method_title, base_method_type
     from public.payment_methods
     where is_active
-    order by (lower(trim(title)) = 'tunai') desc, sort_order, id
+    order by (
+      coalesce(
+        payment_type,
+        case when lower(trim(title)) in ('tunai', 'cash') then 'cash' else 'manual' end
+      ) = 'cash'
+    ) desc, sort_order, id
     limit 1;
     if base_method_id is null then
       raise exception 'Tambahkan metode pembayaran aktif sebelum checkout.';
     end if;
   else
-    select title into base_method_title
+    select
+      title,
+      coalesce(
+        payment_type,
+        case when lower(trim(title)) in ('tunai', 'cash') then 'cash' else 'manual' end
+      )
+    into base_method_title, base_method_type
     from public.payment_methods
     where id = base_method_id and is_active;
     if not found then
@@ -8540,7 +8583,7 @@ begin
     end if;
   end if;
 
-  if lower(trim(base_method_title)) = 'tunai' then
+  if base_method_type = 'cash' then
     if p_payment_method_id is null then
       base_cash_received := 999999999999;
     else
@@ -8578,7 +8621,7 @@ begin
     raise exception 'Saldo DP berubah. Pilih metode pembayaran untuk sisa tagihan.';
   end if;
 
-  if lower(trim(base_method_title)) = 'tunai' and p_payment_method_id is not null then
+  if base_method_type = 'cash' and p_payment_method_id is not null then
     actual_cash_received := coalesce(p_cash_received, 0);
     if actual_cash_received < amount_due
       or actual_cash_received <> trunc(actual_cash_received) then
@@ -9131,11 +9174,85 @@ using (
 update auth.users
 set raw_app_meta_data = (
   coalesce(raw_app_meta_data, '{}'::jsonb) - 'outlet_id' - 'current_outlet_id'
-) || case
-  when lower(coalesce(raw_app_meta_data ->> 'role', '')) = 'superadmin' then '{}'::jsonb
-  else jsonb_build_object('outlet_id', '8ad01250-848e-4e56-901a-14f0d7b6e001')
-end
-where coalesce(raw_app_meta_data ->> 'outlet_id', '') = '';
+) || jsonb_build_object('outlet_id', '8ad01250-848e-4e56-901a-14f0d7b6e001')
+where coalesce(raw_app_meta_data ->> 'outlet_id', '') = ''
+  and lower(coalesce(raw_app_meta_data ->> 'role', '')) <> 'superadmin';
+
+create or replace function public.delete_outlet_cascade(p_outlet_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  remaining_tables text[];
+  table_to_delete text;
+begin
+  if coalesce(auth.role(), '') <> 'service_role' then
+    raise exception 'Hanya service role yang dapat menghapus outlet.';
+  end if;
+  if p_outlet_id is null then
+    raise exception 'ID outlet tidak valid.';
+  end if;
+  if not exists (select 1 from public.outlets where id = p_outlet_id) then
+    raise exception 'Outlet tidak ditemukan.';
+  end if;
+
+  select array_agg(table_row.relname order by table_row.relname)
+  into remaining_tables
+  from pg_class as table_row
+  join pg_namespace as schema_row on schema_row.oid = table_row.relnamespace
+  where schema_row.nspname = 'public'
+    and table_row.relkind in ('r', 'p')
+    and table_row.relname <> 'outlets'
+    and exists (
+      select 1
+      from pg_attribute as column_row
+      where column_row.attrelid = table_row.oid
+        and column_row.attname = 'outlet_id'
+        and not column_row.attisdropped
+    );
+
+  while coalesce(cardinality(remaining_tables), 0) > 0 loop
+    select candidate.table_name
+    into table_to_delete
+    from unnest(remaining_tables) as candidate(table_name)
+    where not exists (
+      select 1
+      from pg_constraint as foreign_key
+      join pg_class as child_table on child_table.oid = foreign_key.conrelid
+      join pg_namespace as child_schema on child_schema.oid = child_table.relnamespace
+      join pg_class as parent_table on parent_table.oid = foreign_key.confrelid
+      join pg_namespace as parent_schema on parent_schema.oid = parent_table.relnamespace
+      where foreign_key.contype = 'f'
+        and child_schema.nspname = 'public'
+        and parent_schema.nspname = 'public'
+        and child_table.relname = any(remaining_tables)
+        and parent_table.relname = candidate.table_name
+        and child_table.relname <> candidate.table_name
+    )
+    order by candidate.table_name
+    limit 1;
+
+    if table_to_delete is null then
+      raise exception 'Relasi data outlet membentuk siklus; penghapusan dibatalkan.';
+    end if;
+
+    execute format('delete from public.%I where outlet_id = $1', table_to_delete)
+      using p_outlet_id;
+    remaining_tables := array_remove(remaining_tables, table_to_delete);
+    table_to_delete := null;
+  end loop;
+
+  delete from public.outlets where id = p_outlet_id;
+  if not found then
+    raise exception 'Outlet gagal dihapus.';
+  end if;
+end;
+$$;
+alter function public.delete_outlet_cascade(uuid) owner to postgres;
+revoke all on function public.delete_outlet_cascade(uuid) from public, anon, authenticated;
+grant execute on function public.delete_outlet_cascade(uuid) to service_role;
 
 grant cti_rpc_owner to postgres;
 
@@ -9153,6 +9270,7 @@ begin
         select role.oid from pg_roles as role where role.rolname = 'cti_rpc_owner'
       )
       and procedure.proname not in (
+        'delete_outlet_cascade',
         'claim_push_notification_outbox',
         'enqueue_push_notification',
         'enqueue_kasir_preparation_order',

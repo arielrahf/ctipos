@@ -226,6 +226,53 @@ test("checkout movement creates an inventory history record without fake submiss
   assert.equal(day.movementSnapshotItems[0].out, 2);
 });
 
+test("movement-only stock carries In and Kasir Out into the next day for every area", () => {
+  for (const area of ["waiter", "barista", "kitchen"]) {
+    const records = buildInventoryHistoryRecords([], [
+      {
+        operational_date: "2026-11-24",
+        area,
+        updated_at: "2026-11-24T08:30:00Z",
+        items: [{
+          name: "MIDELLO HOUSE BLEND",
+          in: 2000,
+          out: 450,
+          kasir_recipe_out: 450,
+          recipe_out_unit: "g"
+        }]
+      },
+      {
+        operational_date: "2026-11-25",
+        area,
+        updated_at: "2026-11-25T08:30:00Z",
+        items: [{
+          name: "MIDELLO HOUSE BLEND",
+          in: "",
+          out: 100,
+          kasir_recipe_out: 100,
+          recipe_out_unit: "g"
+        }]
+      }
+    ]);
+
+    assert.equal(
+      records[0].nextOpeningItems.find(item => item.name === "MIDELLO HOUSE BLEND")?.ending,
+      1550,
+      area
+    );
+    assert.equal(
+      records[1].items.find(item => item.name === "MIDELLO HOUSE BLEND")?.opening,
+      1550,
+      area
+    );
+    assert.equal(
+      records[1].nextOpeningItems.find(item => item.name === "MIDELLO HOUSE BLEND")?.ending,
+      1450,
+      area
+    );
+  }
+});
+
 test("a submitted stock correction takes precedence over an older movement snapshot in every area", () => {
   for (const area of ["waiter", "barista", "kitchen"]) {
     const [day] = buildInventoryHistoryRecords(

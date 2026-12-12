@@ -59,6 +59,12 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
   margin: 20px 0 16px;
 }
 
+.outlet-picker-card {
+  position: relative;
+  min-width: 0;
+  aspect-ratio: 1;
+}
+
 .outlet-picker-option {
   display: flex;
   width: 100%;
@@ -83,6 +89,67 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
   border-color: #16846d;
   background: #f3fbf7;
   box-shadow: 0 7px 18px rgba(30, 65, 66, 0.08);
+}
+
+.outlet-picker-actions-trigger {
+  position: absolute;
+  z-index: 1;
+  top: 7px;
+  right: 7px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #d7e3e1;
+  border-radius: 9px;
+  background: #fff;
+  color: #263a40;
+  cursor: pointer;
+  font: inherit;
+  font-size: 23px;
+  line-height: 1;
+}
+
+.outlet-picker-actions-trigger:hover:not(:disabled) {
+  border-color: #9bbdb4;
+  background: #f3fbf7;
+}
+
+.outlet-picker-actions-trigger:focus-visible,
+.outlet-picker-actions-menu button:focus-visible {
+  outline: 3px solid rgba(22, 132, 109, 0.35);
+  outline-offset: 2px;
+}
+
+.outlet-picker-actions-menu {
+  position: absolute;
+  z-index: 2;
+  top: 45px;
+  right: 7px;
+  min-width: 148px;
+  padding: 5px;
+  border: 1px solid #e3e9e7;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 10px 24px rgba(30, 65, 66, 0.16);
+}
+
+.outlet-picker-actions-menu button {
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #a53131;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.outlet-picker-actions-menu button:hover:not(:disabled) {
+  background: #fff0f0;
 }
 
 .outlet-picker-option:focus-visible,
@@ -342,6 +409,11 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
   width: 100px;
   height: 48px;
   object-fit: contain;
+}
+
+.brand-logo-default {
+  object-fit: cover;
+  object-position: center;
 }
 
 .login-logo {

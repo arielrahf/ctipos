@@ -2,8 +2,7 @@
 import { computed } from "vue";
 import { translate } from "../domain/language.js";
 import { formatRupiah } from "../domain/currency.js";
-import receiptLogoUrl from "../../../logo nota.webp";
-import qrScanImage from "../../../qrscan.jpeg";
+import { isCashPaymentMethod, PAYMENT_METHOD_TYPES } from "../domain/paymentMethods.js";
 import {
   formatReceiptCustomerName,
   formatReceiptDate,
@@ -12,6 +11,7 @@ import {
 } from "../domain/thermalReceipt.js";
 import {
   LEGACY_OUTLET_BRANDING,
+  getOutletReceiptQrUrl,
   normalizeOutletBranding
 } from "../domain/outletBranding.js";
 
@@ -37,11 +37,16 @@ const selectedMethod = computed(() => props.paymentMethods.find(
   method => String(method.id) === String(props.selectedPaymentMethodId)
 ) || null);
 const isCashMethod = computed(() => {
-  const title = props.completed
-    ? props.receipt.paymentMethodTitle
-    : selectedMethod.value?.title;
-  return String(title || "").trim().toLocaleLowerCase("id-ID") === "tunai";
+  const paymentType = String(props.receipt.paymentMethodType || "");
+  return props.completed
+    ? paymentType
+      ? paymentType === PAYMENT_METHOD_TYPES.CASH
+      : ["tunai", "cash"].includes(String(props.receipt.paymentMethodTitle || "").trim().toLocaleLowerCase("id-ID"))
+    : isCashPaymentMethod(selectedMethod.value);
 });
+const isStaticQrMethod = computed(() =>
+  !props.completed && selectedMethod.value?.payment_type === PAYMENT_METHOD_TYPES.QR_STATIC
+);
 const cashReceivedAmount = computed(() => {
   const amount = props.completed
     ? Number(props.receipt.cashReceived)
@@ -59,6 +64,7 @@ const resolvedOutletBranding = computed(() =>
   normalizeOutletBranding(props.outletBranding, LEGACY_OUTLET_BRANDING.name)
 );
 const receiptLayout = computed(() => resolvedOutletBranding.value.receiptLayouts.customer);
+const receiptQrUrl = computed(() => getOutletReceiptQrUrl(resolvedOutletBranding.value));
 
 function receiptSectionVisible(sectionId) {
   return !receiptLayout.value.hiddenSections.includes(sectionId);
@@ -80,9 +86,9 @@ function receiptSectionStyle(sectionId) {
           :style="receiptSectionStyle('branding')"
         >
           <img
-            v-if="receiptLayout.logoEnabled"
+            v-if="receiptLayout.logoEnabled && receiptLayout.logoUrl"
             class="kasir-payment-receipt-logo"
-            :src="receiptLayout.logoUrl || receiptLogoUrl"
+            :src="receiptLayout.logoUrl"
             :alt="resolvedOutletBranding.name"
           />
           <strong>{{ resolvedOutletBranding.name }}</strong>
@@ -196,8 +202,9 @@ function receiptSectionStyle(sectionId) {
           :style="receiptSectionStyle('feedback')"
         >
           <img
+            v-if="receiptQrUrl"
             class="kasir-payment-receipt-qr"
-            :src="resolvedOutletBranding.qrCodeUrl || resolvedOutletBranding.qrImageUrl || qrScanImage"
+            :src="receiptQrUrl"
             :alt="translate('QR code Saran & Kritik')"
           />
           <strong class="kasir-payment-receipt-feedback-title">{{ translate("Saran & Kritik") }}</strong>
@@ -321,6 +328,16 @@ function receiptSectionStyle(sectionId) {
               : `${translate("Kembalian")} ${formatRupiah(cashChangeDue)}` }}
           </p>
         </section>
+        <section v-else-if="isStaticQrMethod" class="kasir-static-qr" :aria-label="translate('Pembayaran dengan QR statis')">
+          <template v-if="selectedMethod?.qr_image_url">
+            <img :src="selectedMethod.qr_image_url" :alt="translate('QR pembayaran')" />
+            <strong>{{ formatRupiah(amountDue) }}</strong>
+            <p>{{ translate("Minta pelanggan memindai QR ini, lalu pastikan pembayaran berhasil sebelum mengonfirmasi pesanan.") }}</p>
+          </template>
+          <p v-else class="kasir-payment-error" role="alert">
+            {{ translate("Gambar QR metode ini belum tersedia. Minta Admin memperbaruinya sebelum checkout.") }}
+          </p>
+        </section>
 
         <div class="kasir-payment-actions">
           <button class="kasir-payment-back" type="button" :disabled="processing" @click="emit('back')">
@@ -329,7 +346,7 @@ function receiptSectionStyle(sectionId) {
           <button
             class="kasir-checkout"
             type="button"
-            :disabled="!canCheckout || (amountDue > 0 && (!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError))) || processing || (isCashMethod && cashShortfall > 0)"
+            :disabled="!canCheckout || (amountDue > 0 && (!paymentMethods.length || !selectedPaymentMethodId || methodsLoading || Boolean(methodsError))) || processing || (isCashMethod && cashShortfall > 0) || (isStaticQrMethod && !selectedMethod?.qr_image_url)"
             @click="emit('confirm')"
           >
             {{ processing ? translate("Menyimpan pesanan...") : `${translate("Konfirmasi")} · ${formatRupiah(amountDue)}` }}
@@ -465,6 +482,10 @@ function receiptSectionStyle(sectionId) {
 .kasir-cash-keypad .kasir-cash-clear { color: #a43535; }
 .kasir-cash-change { margin: 0; color: var(--kasir-primary-dark); font-size: 14px; font-weight: 750; }
 .kasir-cash-change.insufficient { color: #a43535; }
+.kasir-static-qr { display: grid; width: min(100%, 360px); justify-items: center; gap: 10px; padding: 16px; border: 1px solid var(--kasir-border); border-radius: 12px; background: #f7faf8; text-align: center; }
+.kasir-static-qr img { width: min(100%, 280px); max-height: 280px; object-fit: contain; border-radius: 8px; background: #fff; }
+.kasir-static-qr strong { color: var(--kasir-primary-dark); font-size: 24px; }
+.kasir-static-qr p { margin: 0; color: var(--kasir-muted); font-size: 13px; }
 .kasir-payment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin-top: auto; }
 .kasir-payment-actions button { min-height: 42px; padding: 9px 15px; border-radius: 22px; font-weight: 700; }
 .kasir-payment-back { border: 1px solid var(--kasir-border); background: white; color: var(--kasir-ink); }

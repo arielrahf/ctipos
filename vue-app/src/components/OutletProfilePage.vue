@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref, watch } from "vue";
-import defaultLogoUrl from "../../../Kopinis Hub trans.webp";
+import { language, translate } from "../domain/language.js";
+
+const defaultLogoUrl = "/assets/defaultlogo.png";
 
 const props = defineProps({
   outlets: { type: Array, default: () => [] },
@@ -32,12 +34,18 @@ const fileError = ref("");
 const logoPreview = computed(() =>
   selectedLogoData.value || (removeLogo.value ? defaultLogoUrl : selectedOutlet.value.logoUrl || defaultLogoUrl)
 );
+const isDefaultLogoPreview = computed(() =>
+  !selectedLogoData.value && (removeLogo.value || !selectedOutlet.value.logoUrl)
+);
 
 function getOutletAccessLabel(activeUntil, activeUntilTime) {
   if (!activeUntil) return "Masa aktif tanpa batas";
   const date = new Date(`${activeUntil}T00:00:00+07:00`);
   const time = (activeUntilTime || "00:00").slice(0, 5);
-  return `Nonaktif mulai ${date.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta" })} pukul ${time} WIB`;
+  const dateLabel = date.toLocaleDateString(language.value === "en" ? "en-US" : "id-ID", { timeZone: "Asia/Jakarta" });
+  return language.value === "en"
+    ? `Inactive from ${dateLabel} at ${time} WIB`
+    : `Nonaktif mulai ${dateLabel} pukul ${time} WIB`;
 }
 
 watch(
@@ -105,17 +113,17 @@ function saveProfile() {
   <section class="page-section outlet-profile-page">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">PENGELOLAAN OUTLET</p>
-        <h1>Kelola Outlet</h1>
-        <p class="muted">Pilih outlet untuk mengatur nama dan logo website-nya. Logo struk diatur terpisah.</p>
+        <p class="eyebrow">{{ translate("PENGELOLAAN OUTLET") }}</p>
+        <h1>{{ translate("Kelola Outlet") }}</h1>
+        <p class="muted">{{ translate("Pilih outlet untuk mengatur nama dan logo website-nya. Logo struk diatur terpisah.") }}</p>
       </div>
       <strong class="outlet-profile-current">{{ selectedOutlet.name }}</strong>
     </div>
 
-    <p v-if="props.loading" class="muted" role="status">Memuat profil outlet...</p>
+    <p v-if="props.loading" class="muted" role="status">{{ translate("Memuat profil outlet...") }}</p>
     <template v-else>
-      <p v-if="props.error" class="notice warning" role="alert">{{ props.error }}</p>
-      <div class="outlet-profile-list" aria-label="Daftar outlet">
+      <p v-if="props.error" class="notice warning" role="alert">{{ translate(props.error) }}</p>
+      <div class="outlet-profile-list" :aria-label="translate('Daftar outlet')">
         <button
           v-for="outlet in props.outlets"
           :key="outlet.id"
@@ -124,7 +132,11 @@ function saveProfile() {
           type="button"
           @click="selectedOutletId = outlet.id"
         >
-          <img :src="outlet.logoUrl || defaultLogoUrl" :alt="`Logo ${outlet.name}`" />
+          <img
+            :src="outlet.logoUrl || defaultLogoUrl"
+            :alt="`${translate('Logo outlet')}: ${outlet.name}`"
+            :class="{ 'outlet-profile-default-logo': !outlet.logoUrl }"
+          />
           <span>
             <strong>{{ outlet.name }}</strong>
             <small>{{ getOutletAccessLabel(outlet.activeUntil, outlet.activeUntilTime) }}</small>
@@ -133,54 +145,62 @@ function saveProfile() {
       </div>
       <form class="outlet-profile-layout" @submit.prevent="saveProfile">
         <section class="card outlet-profile-form">
-          <h2>Identitas Website · {{ selectedOutlet.name }}</h2>
+          <h2>{{ translate("Identitas Website") }} · {{ selectedOutlet.name }}</h2>
           <label>
-            Nama outlet
+            {{ translate("Nama outlet") }}
             <input v-model="name" type="text" maxlength="100" required :disabled="props.saving" />
           </label>
           <label>
-            Tanggal mulai nonaktif
+            {{ translate("Tanggal mulai nonaktif") }}
             <input v-model="activeUntil" type="date" :disabled="props.saving" />
             <small>
-              Kosongkan tanggal jika masa aktif tanpa batas.
+              {{ translate("Kosongkan tanggal jika masa aktif tanpa batas.") }}
             </small>
           </label>
           <label>
-            Jam mulai nonaktif (WIB)
+            {{ translate("Jam mulai nonaktif (WIB)") }}
             <input v-model="activeUntilTime" type="time" step="60" :disabled="props.saving || !activeUntil" />
-            <small>Outlet diblokir pada waktu ini sesuai zona WIB.</small>
+            <small>{{ translate("Outlet diblokir pada waktu ini sesuai zona WIB.") }}</small>
           </label>
           <label>
-            Logo website
+            {{ translate("Logo website") }}
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
               :disabled="props.saving"
               @change="chooseLogo"
             />
-            <small>Logo untuk header aplikasi dan kartu pilih outlet. PNG, JPG, atau WebP, maksimal 1 MB.</small>
+            <small>{{ translate("Logo untuk header aplikasi dan kartu pilih outlet. PNG, JPG, atau WebP, maksimal 1 MB.") }}</small>
           </label>
           <div class="outlet-profile-logo-preview">
-            <img :src="logoPreview" :alt="name || 'Logo outlet'" />
+            <img
+              :src="logoPreview"
+              :alt="name || translate('Logo outlet')"
+              :class="{ 'outlet-profile-default-logo': isDefaultLogoPreview }"
+            />
             <button type="button" class="secondary-button" :disabled="props.saving" @click="clearLogo">
-              Gunakan logo default
+              {{ translate("Gunakan logo default") }}
             </button>
           </div>
-          <p v-if="fileError" class="notice warning" role="alert">{{ fileError }}</p>
+          <p v-if="fileError" class="notice warning" role="alert">{{ translate(fileError) }}</p>
           <div class="outlet-profile-actions">
             <button class="primary-button" type="submit" :disabled="props.saving || !name.trim()">
-              {{ props.saving ? "Menyimpan..." : "Simpan profil outlet" }}
+              {{ props.saving ? translate("Menyimpan...") : translate("Simpan profil outlet") }}
             </button>
           </div>
         </section>
 
         <section class="card outlet-profile-preview">
-          <h2>Preview Website</h2>
+          <h2>{{ translate("Preview Website") }}</h2>
           <div class="outlet-profile-header-preview">
-            <img :src="logoPreview" :alt="name || 'Logo outlet'" />
+            <img
+              :src="logoPreview"
+              :alt="name || translate('Logo outlet')"
+              :class="{ 'outlet-profile-default-logo': isDefaultLogoPreview }"
+            />
             <strong>{{ name || props.outletName }}</strong>
           </div>
-          <p class="muted">Logo struk dan informasi cetakan diatur terpisah pada menu Pengaturan Struk.</p>
+          <p class="muted">{{ translate("Logo struk dan informasi cetakan diatur terpisah pada menu Pengaturan Struk.") }}</p>
         </section>
       </form>
     </template>
@@ -195,6 +215,7 @@ function saveProfile() {
 .outlet-profile-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid #d7e3e1; border-radius: 10px; background: #fff; color: #23332d; text-align: left; cursor: pointer; }
 .outlet-profile-option.active { border-color: #16866f; background: #f0faf6; box-shadow: 0 0 0 1px #16866f; }
 .outlet-profile-option img { width: 48px; height: 40px; flex: 0 0 auto; object-fit: contain; }
+.outlet-profile-default-logo { object-fit: cover !important; object-position: center; }
 .outlet-profile-option span { display: grid; min-width: 0; gap: 3px; }
 .outlet-profile-option strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outlet-profile-option small { color: #6b7b82; font-size: 11px; }

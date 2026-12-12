@@ -937,11 +937,11 @@ onUnmounted(() => {
       <strong>{{ translate("Unggah jadwal mingguan") }}</strong>
       <p class="muted">{{ translate("Format .xlsx dengan kolom Nama, Divisi, dan tanggal shift Senin sampai Minggu.") }}</p>
       <p class="muted">{{ translate("File hanya dibaca untuk pratinjau. Submit Jadwal Excel mengunggah jadwal; pemetaan akun dan perubahan shift disimpan terpisah.") }}</p>
-      <p v-if="accountsError" class="schedule-account-error" role="alert">{{ accountsError }}</p>
+      <p v-if="accountsError" class="schedule-account-error" role="alert">{{ translate(accountsError) }}</p>
       <input type="file" accept=".xlsx" :aria-label="translate('Pilih file jadwal Excel')" @change="readFile($event.target.files?.[0])" />
     </section>
 
-    <p v-if="statusMessage" class="notice" :class="{ 'notice-success': statusType === 'success' }">{{ statusMessage }}</p>
+    <p v-if="statusMessage" class="notice" :class="{ 'notice-success': statusType === 'success' }">{{ translate(statusMessage) }}</p>
     <p v-if="hasUnsavedChanges" class="notice" role="status">{{ translate("Ada perubahan jadwal yang belum disimpan.") }}</p>
     <p v-if="swapRequestsPending" class="muted" role="status">{{ translate("Memuat permintaan tukar shift...") }}</p>
     <p v-if="leaveRequestsPending" class="muted" role="status">{{ translate("Memuat pengajuan izin...") }}</p>
@@ -1089,7 +1089,7 @@ onUnmounted(() => {
                         v-if="employee.account_id && !accounts.some(account => account.id === employee.account_id)"
                         :value="employee.account_id"
                       >
-                        {{ employee.name }} · akun tertaut
+                        {{ employee.name }} · {{ translate("akun tertaut") }}
                       </option>
                       <option v-for="account in accounts" :key="account.id" :value="account.id">
                         {{ accountOptionLabel(account) }}

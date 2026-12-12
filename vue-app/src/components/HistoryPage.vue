@@ -596,7 +596,7 @@ function changeArea(value) {
 }
 
 function formatExportDate(date) {
-  return new Date(`${date}T00:00:00`).toLocaleDateString("id-ID", {
+  return new Date(`${date}T00:00:00`).toLocaleDateString(language.value === "en" ? "en-US" : "id-ID", {
     day: "2-digit",
     month: "long",
     year: "numeric"
@@ -1318,7 +1318,7 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <p v-if="exportMessage" class="notice success" role="status">{{ exportMessage }}</p>
+    <p v-if="exportMessage" class="notice success" role="status">{{ translate(exportMessage) }}</p>
     <div v-if="loadError" class="history-error-actions">
       <button type="button" class="secondary" @click="loadHistory">{{ translate("Coba lagi") }}</button>
     </div>
@@ -1575,7 +1575,7 @@ onUnmounted(() => {
           <button type="button" class="secondary" @click="loadCashierOrders">{{ translate("Coba lagi") }}</button>
         </div>
         <p v-if="cashierOrderMessage" class="notice success" role="status">
-          {{ cashierOrderMessage }}
+          {{ translate(cashierOrderMessage) }}
         </p>
         <div v-if="cashierOrdersPending && !cashierOrders.length" class="panel state-message" role="status">
           {{ translate("Memuat History Kasir") }}…
@@ -1629,7 +1629,7 @@ onUnmounted(() => {
           <button type="button" class="secondary" @click="loadCashierShifts">{{ translate("Coba lagi") }}</button>
         </div>
         <p v-if="cashierShiftMessage" class="notice success" role="status">
-          {{ cashierShiftMessage }}
+          {{ translate(cashierShiftMessage) }}
         </p>
         <div v-if="cashierShiftsPending && !cashierShifts.length" class="panel state-message" role="status">
           {{ translate("Memuat History Shift") }}…
@@ -1689,7 +1689,7 @@ onUnmounted(() => {
           <button type="button" class="secondary" @click="loadCashierReservations">{{ translate("Coba lagi") }}</button>
         </div>
         <p v-if="cashierReservationMessage" class="notice success" role="status">
-          {{ cashierReservationMessage }}
+          {{ translate(cashierReservationMessage) }}
         </p>
         <div
           v-if="cashierReservationsPending && !cashierReservations.length"

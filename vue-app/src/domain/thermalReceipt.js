@@ -3,6 +3,7 @@ import {
   normalizeOutletBranding
 } from "./outletBranding.js";
 import { normalizeReceiptLayouts } from "./receiptLayouts.js";
+import { language, translate } from "./language.js";
 
 function getReceiptLayout(outletBranding, type) {
   return normalizeReceiptLayouts(
@@ -97,7 +98,8 @@ function refundChargeLabel(charge) {
 }
 
 function formatCurrency(value) {
-  return `Rp${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(Number(value) || 0)}`;
+  const locale = language.value === "en" ? "en-US" : "id-ID";
+  return `Rp${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(Number(value) || 0)}`;
 }
 
 function formatPreviewCurrency(value) {
@@ -108,7 +110,7 @@ function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     timeZone: "Asia/Jakarta",
     day: "2-digit",
     month: "2-digit",
@@ -127,7 +129,7 @@ function parseReceiptDate(value) {
 export function formatReceiptDate(value) {
   const date = parseReceiptDate(value);
   if (!date) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     timeZone: "Asia/Jakarta",
     day: "2-digit",
     month: "2-digit",
@@ -138,7 +140,7 @@ export function formatReceiptDate(value) {
 export function formatReceiptTime(value) {
   const date = parseReceiptDate(value);
   if (!date) return "—";
-  return new Intl.DateTimeFormat("id-ID", {
+  return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     timeZone: "Asia/Jakarta",
     hour: "2-digit",
     minute: "2-digit",
@@ -304,7 +306,7 @@ function addAmount(lines, label, amount, width = PAPER_COLUMNS) {
 }
 
 function pairLines(label, value, width = PAPER_COLUMNS) {
-  const left = String(label ?? "");
+  const left = String(translate(label ?? ""));
   const right = String(value ?? "");
   if (left.length + right.length + 1 <= width) {
     return [`${left}${" ".repeat(width - left.length - right.length)}${right}`];
@@ -343,8 +345,8 @@ export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding =
       if (branding.phone) lines.push(...wrapText(branding.phone, columns).map(line => centerText(line, columns)));
     },
     orderNumber: () => {
-      lines.push(centerText("NOTA PEMBAYARAN", columns));
-      lines.push(...wrapText(`Nomor Pesanan: #${orderNumber}`, columns));
+      lines.push(centerText(translate("NOTA PEMBAYARAN"), columns));
+      lines.push(...wrapText(`${translate("Nomor Pesanan")}: #${orderNumber}`, columns));
     },
     date: () => {
       lines.push(...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns));
@@ -368,11 +370,11 @@ export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding =
         const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
         addWrapped(lines, `  @${formatCurrency(unitPrice)}`, columns);
         const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
-        if (freeQuantity > 0) addWrapped(lines, `  ${freeQuantity} item gratis`, columns);
+        if (freeQuantity > 0) addWrapped(lines, `  ${translate(`${freeQuantity} item gratis`)}`, columns);
         const note = formatOrderItemNote(item.notes);
         if (note) addWrapped(lines, `  ${note}`, columns);
         const refunded = refundedQuantity(item);
-        if (refunded) addWrapped(lines, `  Refund ${refunded} item`, columns);
+        if (refunded) addWrapped(lines, `  ${translate(`Refund ${refunded} item`)}`, columns);
       }
       lines.push("-".repeat(columns));
     },
@@ -412,8 +414,8 @@ export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding =
       if (branding.instagram) addWrapped(lines, `Instagram: ${branding.instagram}`, columns);
     },
     feedback: () => {
-      lines.push(centerText("Saran & Kritik", columns));
-      lines.push(...wrapText("Pendapat anda sangat berarti bagi kami ^_^", columns)
+      lines.push(centerText(translate("Saran & Kritik"), columns));
+      lines.push(...wrapText(translate("Pendapat anda sangat berarti bagi kami ^_^"), columns)
         .map(line => centerText(line, columns)));
     },
     status: () => lines.push(centerText("**SUCCESS**", columns)),
@@ -476,7 +478,7 @@ export function formatCrewTicket(order, paperWidthMm = 58, outletBranding = {}) 
     },
     notice: () => {
       lines.push("", "");
-      lines.push(centerText("**INI BUKAN STRUK**", columns));
+      lines.push(centerText(translate("**INI BUKAN STRUK**"), columns));
     },
     message: () => {
       if (layout.customText) addWrapped(lines, layout.customText, columns);
@@ -560,7 +562,7 @@ class EscPosReceiptBuilder {
   }
 
   pair(label, value, { labelBold = false, valueBold = true, size = 0, font = 0 } = {}) {
-    const left = thermalText(label);
+    const left = thermalText(translate(label));
     const right = thermalText(value);
     if (left.length + right.length + 1 <= this.columns) {
       this.command(ESC, 0x61, 0, ESC, 0x4d, font, ESC, 0x45, labelBold ? 1 : 0, GS, 0x21, size);
@@ -617,7 +619,7 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
     const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
     builder.line(`@${formatPreviewCurrency(unitPrice)}`, { font: 1 });
     const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
-    if (freeQuantity > 0) builder.line(`${freeQuantity} item gratis`, { font: 1 });
+    if (freeQuantity > 0) builder.line(translate(`${freeQuantity} item gratis`), { font: 1 });
   } else {
     builder.lines(wrapThermalText(quantityAndName, columns), { bold: true });
   }
@@ -625,7 +627,7 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
   if (note) builder.lines(wrapThermalText(note, columns), { font: withPrice ? 1 : 0 });
   if (withPrice) {
     const refunded = refundedQuantity(item);
-    if (refunded) builder.lines(wrapThermalText(`Refund ${refunded} item`, columns), { font: 1 });
+    if (refunded) builder.lines(wrapThermalText(translate(`Refund ${refunded} item`), columns), { font: 1 });
     builder.line("", { font: 1 });
   }
 }
@@ -705,8 +707,8 @@ export function formatCustomerReceiptEscPos(
       if (branding.phone) builder.lines(wrapThermalText(branding.phone, columns), { align: 1, font: 1 });
     },
     orderNumber: () => {
-      builder.line("NOTA PEMBAYARAN", { align: 1, font: 1 });
-      builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
+      builder.line(translate("NOTA PEMBAYARAN"), { align: 1, font: 1 });
+      builder.line(`${translate("Nomor Pesanan")}: #${orderNumber}`, { align: 1, bold: true, font: 1 });
       builder.divider();
       builder.line("", { font: 1 });
     },
@@ -769,16 +771,16 @@ export function formatCustomerReceiptEscPos(
         builder.line(branding.footer, { align: 1, font: 1 });
       }
       if (branding.wifi) {
-        builder.lines(wrapThermalText(`Kata sandi Wi-Fi: ${branding.wifi}`, columns), { align: 1, font: 1 });
+        builder.lines(wrapThermalText(`${translate("Kata sandi Wi-Fi:")} ${branding.wifi}`, columns), { align: 1, font: 1 });
       }
       if (branding.instagram) builder.lines(wrapThermalText(`Instagram: ${branding.instagram}`, columns), { align: 1, font: 1 });
     },
     feedback: () => {
       if (!includeFeedback) return;
       builder.raster(qrRaster);
-      builder.line("Saran & Kritik", { align: 1, bold: true, font: 1 });
+      builder.line(translate("Saran & Kritik"), { align: 1, bold: true, font: 1 });
       builder.lines(
-        wrapThermalText("Pendapat anda sangat berarti bagi kami ^_^", columns),
+        wrapThermalText(translate("Pendapat anda sangat berarti bagi kami ^_^"), columns),
         { align: 1, font: 1 }
       );
     },
@@ -827,7 +829,7 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58, 
     },
     orderInfo: () => {
       builder.line("REFUND", { align: 1, bold: true, size: 0x11 });
-      builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
+      builder.line(`${translate("Nomor Pesanan")}: #${orderNumber}`, { align: 1, bold: true, font: 1 });
       builder.divider();
       builder.pair("Tanggal", formatReceiptDate(latestRefundAt));
       builder.pair("Waktu", formatReceiptTime(latestRefundAt));
@@ -940,7 +942,7 @@ export function formatCrewTicketEscPos(
       builder.line();
       builder.line();
       builder.line();
-      builder.line("**INI BUKAN STRUK**", { align: 1, bold: true });
+      builder.line(translate("**INI BUKAN STRUK**"), { align: 1, bold: true });
     },
     message: () => {
       if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
@@ -1047,7 +1049,7 @@ export function formatShiftReceiptEscPos(
           }
           if (item.refundedQuantity || item.refundedAmount) {
             builder.lines(wrapThermalText(
-              `Refund ${Number(item.refundedQuantity) || 0} item`,
+              translate(`Refund ${Number(item.refundedQuantity) || 0} item`),
               columns
             ));
             for (const charge of item.refundCharges || []) {

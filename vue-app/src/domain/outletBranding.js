@@ -32,12 +32,28 @@ export function normalizeOutletBranding(value, outletName = "") {
     instagram: defaultValue("instagram", legacyOutlet ? LEGACY_OUTLET_BRANDING.instagram : ""),
     footer: defaultValue("footer", LEGACY_OUTLET_BRANDING.footer),
     logoUrl,
-    qrMode: ["default", "image", "url"].includes(savedQrMode)
-      ? savedQrMode
-      : qrTargetUrl ? "url" : qrImageUrl ? "image" : "default",
+    qrMode: savedQrMode === "default"
+      ? "none"
+      : ["none", "image", "url"].includes(savedQrMode)
+        ? savedQrMode
+        : qrTargetUrl ? "url" : qrImageUrl ? "image" : "none",
     qrTargetUrl,
     qrImageUrl,
     qrCodeUrl: defaultValue("qrCodeUrl"),
     receiptLayouts: normalizeReceiptLayouts(branding.receiptLayouts, logoUrl)
   };
+}
+
+export function getOutletReceiptQrUrl(branding) {
+  if (!branding || typeof branding !== "object") return "";
+  if (branding.qrMode === "url") {
+    return typeof branding.qrCodeUrl === "string" ? branding.qrCodeUrl : "";
+  }
+  if (branding.qrMode === "image") {
+    if (typeof branding.qrCodeUrl === "string" && branding.qrCodeUrl) {
+      return branding.qrCodeUrl;
+    }
+    return typeof branding.qrImageUrl === "string" ? branding.qrImageUrl : "";
+  }
+  return "";
 }

@@ -204,7 +204,7 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <p v-if="errorMessage" class="notice error" role="alert">{{ errorMessage }}</p>
+    <p v-if="errorMessage" class="notice error" role="alert">{{ translate(errorMessage) }}</p>
     <p v-if="loading && !tickets.length" class="muted" role="status">{{ translate("Memuat pesanan...") }}</p>
     <p v-else-if="!tickets.length" class="card preparation-orders-empty">
       {{ translate(activeTab === "history" ? "Belum ada riwayat pesanan." : "Belum ada pesanan yang perlu dibuat.") }}

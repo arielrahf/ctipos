@@ -1,7 +1,5 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import receiptLogoUrl from "../../../logo nota.webp";
-import qrScanImage from "../../../qrscan.jpeg";
 import {
   getRefundReceiptItems,
   getRefundReceiptReason,
@@ -9,9 +7,10 @@ import {
   formatReceiptDate,
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
-import { translate } from "../domain/language.js";
+import { language, translate } from "../domain/language.js";
 import {
   LEGACY_OUTLET_BRANDING,
+  getOutletReceiptQrUrl,
   normalizeOutletBranding
 } from "../domain/outletBranding.js";
 
@@ -34,6 +33,7 @@ const refundOrderForPrint = ref(null);
 const resolvedOutletBranding = computed(() =>
   normalizeOutletBranding(props.outletBranding, LEGACY_OUTLET_BRANDING.name)
 );
+const receiptQrUrl = computed(() => getOutletReceiptQrUrl(resolvedOutletBranding.value));
 const receiptLayouts = computed(() => resolvedOutletBranding.value.receiptLayouts);
 
 const items = computed(() =>
@@ -102,7 +102,7 @@ function printSectionStyle(type, sectionId) {
 }
 
 function formatRupiah(value) {
-  return new Intl.NumberFormat("id-ID", {
+  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
     style: "currency",
     currency: "IDR",
     maximumFractionDigits: 0
@@ -282,8 +282,8 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               :style="printSectionStyle('refund', 'branding')"
             >
               <img
-                v-if="receiptLayouts.refund.logoEnabled"
-                :src="receiptLayouts.refund.logoUrl || receiptLogoUrl"
+                v-if="receiptLayouts.refund.logoEnabled && receiptLayouts.refund.logoUrl"
+                :src="receiptLayouts.refund.logoUrl"
                 :alt="resolvedOutletBranding.name"
               />
               <strong>{{ resolvedOutletBranding.name }}</strong>
@@ -373,8 +373,8 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               :style="printSectionStyle('customer', 'branding')"
             >
               <img
-                v-if="receiptLayouts.customer.logoEnabled"
-                :src="receiptLayouts.customer.logoUrl || receiptLogoUrl"
+                v-if="receiptLayouts.customer.logoEnabled && receiptLayouts.customer.logoUrl"
+                :src="receiptLayouts.customer.logoUrl"
                 :alt="resolvedOutletBranding.name"
               />
               <strong>{{ resolvedOutletBranding.name }}</strong>
@@ -524,8 +524,9 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               :style="printSectionStyle('customer', 'feedback')"
             >
               <img
-                :src="resolvedOutletBranding.qrCodeUrl || resolvedOutletBranding.qrImageUrl || qrScanImage"
-                alt="QR code Saran & Kritik"
+                v-if="receiptQrUrl"
+                :src="receiptQrUrl"
+                :alt="translate('QR code Saran & Kritik')"
               />
               <strong>{{ translate("Saran & Kritik") }}</strong>
               <span>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</span>

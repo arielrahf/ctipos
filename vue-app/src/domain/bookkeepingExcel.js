@@ -1,4 +1,5 @@
 import { getBookkeepingRefundTaxColumnTitles } from "./bookkeeping.js";
+import { language } from "./language.js";
 
 function excelColumnName(index) {
   let name = "";
@@ -21,7 +22,7 @@ function escapeXml(value) {
 }
 
 function formatCurrency(value) {
-  return new Intl.NumberFormat("id-ID", {
+  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
     style: "currency",
     currency: "IDR",
     maximumFractionDigits: 0

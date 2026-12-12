@@ -1,8 +1,9 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
-import { translate } from "../domain/language.js";
+import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
+import { isCashPaymentMethod, resolvePaymentMethodType } from "../domain/paymentMethods.js";
 import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
 import {
   getKasirStockLimitExceeded,
@@ -87,17 +88,16 @@ import {
 import { watchForToast } from "../domain/toast.js";
 import {
   LEGACY_OUTLET_BRANDING,
+  getOutletReceiptQrUrl,
   normalizeOutletBranding
 } from "../domain/outletBranding.js";
-import logoUrl from "../../../Kopinis Hub trans.webp";
-import receiptLogoUrl from "../../../logo nota.webp";
-import qrScanImage from "../../../qrscan.jpeg";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import ReservationsPage from "./ReservationsPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 import RefundReceiptPreview from "./RefundReceiptPreview.vue";
 import ShiftReceiptPreview from "./ShiftReceiptPreview.vue";
 
+const logoUrl = "/assets/defaultlogo.png";
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
 const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
@@ -120,6 +120,7 @@ const emit = defineEmits(["logout", "language-change"]);
 const resolvedOutletBranding = computed(() =>
   normalizeOutletBranding(props.outletBranding, LEGACY_OUTLET_BRANDING.name)
 );
+const outletReceiptQrUrl = computed(() => getOutletReceiptQrUrl(resolvedOutletBranding.value));
 const crewReceiptLayout = computed(() => resolvedOutletBranding.value.receiptLayouts.crew);
 function crewReceiptSectionVisible(sectionId) {
   return !crewReceiptLayout.value.hiddenSections.includes(sectionId);
@@ -132,8 +133,7 @@ const outletAppLogoUrl = computed(() =>
 );
 function receiptLogoUrlFor(type) {
   const layout = resolvedOutletBranding.value.receiptLayouts[type];
-  if (!layout.logoEnabled) return "";
-  return layout.logoUrl || receiptLogoUrl;
+  return layout.logoEnabled ? layout.logoUrl : "";
 }
 const outletReceiptLogoUrl = computed(() => receiptLogoUrlFor("customer"));
 const crewReceiptLogoUrl = computed(() => receiptLogoUrlFor("crew"));
@@ -702,9 +702,7 @@ const hasLoadedOpenBill = computed(() =>
 const selectedPaymentMethod = computed(() => paymentMethods.value.find(
   method => String(method.id) === String(selectedPaymentMethodId.value)
 ) || null);
-const isCashSelected = computed(() =>
-  String(selectedPaymentMethod.value?.title || "").trim().toLocaleLowerCase("id-ID") === "tunai"
-);
+const isCashSelected = computed(() => isCashPaymentMethod(selectedPaymentMethod.value));
 const cashReceivedAmount = computed(() => {
   const amount = Number(cashReceivedInput.value);
   return Number.isSafeInteger(amount) && amount > 0 ? amount : 0;
@@ -755,7 +753,8 @@ const paymentPreview = computed(() => completedOrder.value || {
   amountDue: reservationPayment.value.amountDue,
   cashReceived: cashReceivedAmount.value,
   changeDue: cashChangeDue.value,
-  paymentMethodTitle: selectedPaymentMethod.value?.title || ""
+  paymentMethodTitle: selectedPaymentMethod.value?.title || "",
+  paymentMethodType: selectedPaymentMethod.value?.payment_type || ""
 });
 const selectedShift = computed(() =>
   shiftSessions.value.find(item => item.id === selectedShiftId.value) || null
@@ -969,7 +968,7 @@ function toLocalDateInput(value) {
 function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("id-ID");
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(language.value === "en" ? "en-US" : "id-ID");
 }
 
 function refundedQuantity(item) {
@@ -1119,7 +1118,7 @@ function recordShiftOrderNumber(orderId, assignedNumber) {
 }
 
 function formatRupiah(value) {
-  return new Intl.NumberFormat("id-ID", {
+  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
     style: "currency",
     currency: "IDR",
     maximumFractionDigits: 0
@@ -1129,7 +1128,7 @@ function formatRupiah(value) {
 function formatChargePercentage(value) {
   const percentage = Number(value);
   return Number.isFinite(percentage)
-    ? `${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%`
+    ? `${percentage.toLocaleString(language.value === "en" ? "en-US" : "id-ID", { maximumFractionDigits: 2 })}%`
     : "";
 }
 
@@ -1896,10 +1895,9 @@ async function printToBluetooth(type, order) {
       const feedbackQrRaster = customerCopyFormats
         .slice(0, config.copies)
         .includes(CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK)
+        && outletReceiptQrUrl.value
         ? await rasterizeReceiptImage(
-          resolvedOutletBranding.value.qrCodeUrl ||
-            resolvedOutletBranding.value.qrImageUrl ||
-            qrScanImage,
+          outletReceiptQrUrl.value,
           220,
           widthDots
         )
@@ -2851,7 +2849,7 @@ async function loadPaymentMethods() {
   try {
     const { data, error } = await supabase
       .from("payment_methods")
-      .select("id, title, is_active, sort_order")
+      .select("id, title, is_active, sort_order, payment_type, qr_image_path")
       .eq("is_active", true)
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
@@ -2862,7 +2860,17 @@ async function loadPaymentMethods() {
       if (!Number.isSafeInteger(id) || id <= 0 || !title) {
         throw new Error("Data metode pembayaran tidak valid.");
       }
-      return { ...method, id, title };
+      const qrImagePath = String(method.qr_image_path || "");
+      const qrImageUrl = qrImagePath
+        ? supabase.storage.from("cti-payment-methods").getPublicUrl(qrImagePath).data.publicUrl
+        : "";
+      return {
+        ...method,
+        id,
+        title,
+        payment_type: resolvePaymentMethodType(method),
+        qr_image_url: qrImageUrl
+      };
     });
     paymentMethods.value = loadedMethods;
     paymentMethodsLoaded.value = true;
@@ -3389,6 +3397,13 @@ async function confirmPayment() {
     (reservationPayment.value.amountDue > 0 &&
       (!paymentMethods.value.length || !selectedPaymentMethod.value))
   ) return;
+  if (
+    selectedPaymentMethod.value?.payment_type === "qr_static" &&
+    !selectedPaymentMethod.value.qr_image_url
+  ) {
+    errorMessage.value = "Gambar QR metode pembayaran belum tersedia. Minta Admin memperbaruinya.";
+    return;
+  }
   if (appliedPromotion.value && !promotionCalculation.value.valid) {
     errorMessage.value = promotionCalculation.value.reason;
     activeView.value = "menu";
@@ -4089,7 +4104,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 <template>
   <main v-if="!cashierReady" class="kasir-startup-page">
     <header class="kasir-startup-header">
-      <img :src="outletAppLogoUrl" :alt="resolvedOutletBranding.name" class="kasir-startup-logo" />
+      <img
+        :src="outletAppLogoUrl"
+        :alt="resolvedOutletBranding.name"
+        class="kasir-startup-logo"
+        :class="{ 'kasir-default-logo': !props.websiteLogoUrl }"
+      />
       <button class="kasir-logout" type="button" @click="emit('logout')">{{ translate("Keluar") }}</button>
     </header>
 
@@ -4161,7 +4181,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     }"
   >
     <aside class="kasir-sidebar">
-      <img :src="outletAppLogoUrl" :alt="resolvedOutletBranding.name" class="kasir-sidebar-logo" />
+      <img
+        :src="outletAppLogoUrl"
+        :alt="resolvedOutletBranding.name"
+        class="kasir-sidebar-logo"
+        :class="{ 'kasir-default-logo': !props.websiteLogoUrl }"
+      />
       <nav class="kasir-sidebar-nav" :aria-label="translate('Navigasi Kasir')">
         <button
           type="button"
@@ -5531,8 +5556,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                         <span v-if="resolvedOutletBranding.wifi">{{ translate("Kata sandi Wi-Fi:") }} {{ resolvedOutletBranding.wifi }}</span>
                         <span v-if="resolvedOutletBranding.instagram">Instagram: {{ resolvedOutletBranding.instagram }}</span>
                         <img
-                          :src="resolvedOutletBranding.qrCodeUrl || resolvedOutletBranding.qrImageUrl || qrScanImage"
-                          alt="QR code Saran & Kritik"
+                          v-if="outletReceiptQrUrl"
+                          :src="outletReceiptQrUrl"
+                          :alt="translate('QR code Saran & Kritik')"
                         />
                         <strong>{{ translate("Saran & Kritik") }}</strong>
                         <p>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</p>
@@ -5975,13 +6001,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </form>
               <p v-if="promotionsLoading" class="kasir-promo-message">{{ translate("Memuat kode promo...") }}</p>
               <p v-if="promotionsError" class="kasir-promo-message error" role="alert">
-                {{ promotionsError }}
+                {{ translate(promotionsError) }}
                 <button type="button" :disabled="promotionsLoading" @click="loadKasirPromotions">
                   Coba lagi
                 </button>
               </p>
               <p v-if="promotionError" class="kasir-promo-message error" role="alert">
-                {{ promotionError }}
+                {{ translate(promotionError) }}
               </p>
               <div v-if="appliedPromotion" class="kasir-promo-applied">
                 <div class="kasir-promo-applied-heading">
@@ -6164,7 +6190,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </div>
             </fieldset>
             <p v-if="recipeChoiceError" class="kasir-choice-error" role="alert">
-              {{ recipeChoiceError }}
+              {{ translate(recipeChoiceError) }}
             </p>
             <label class="kasir-customization-note">
               {{ translate("Catatan tambahan") }}
@@ -6207,6 +6233,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 }
 .kasir-startup-header { display: flex; width: min(100%, 1100px); align-items: center; justify-content: space-between; gap: 16px; margin: 0 auto; }
 .kasir-startup-logo { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; }
+.kasir-default-logo { object-fit: cover; object-position: center; }
 .kasir-startup-card { width: min(100%, 460px); margin: auto; padding: clamp(22px, 5vw, 36px); border: 1px solid var(--kasir-border); border-radius: 16px; background: #fff; box-shadow: 0 18px 55px rgb(23 42 51 / 9%); }
 .kasir-startup-card form, .kasir-startup-progress, .kasir-startup-error { display: grid; gap: 14px; }
 .kasir-startup-card h2 { margin: 0; font-size: 23px; }

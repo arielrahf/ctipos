@@ -246,7 +246,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+    <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
     <p v-if="!editable" class="notice charge-readonly-notice" role="status">
       {{ translate("Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.") }}
     </p>

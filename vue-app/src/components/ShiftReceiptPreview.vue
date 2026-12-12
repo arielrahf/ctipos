@@ -1,11 +1,10 @@
 <script setup>
 import { computed } from "vue";
-import { translate } from "../domain/language.js";
+import { language, translate } from "../domain/language.js";
 import {
   getShiftChargeDisplayPercentage,
   getShiftPromotionDisplayLabel
 } from "../domain/thermalReceipt.js";
-import defaultReceiptLogoUrl from "../../../logo nota.webp";
 import {
   LEGACY_OUTLET_BRANDING,
   normalizeOutletBranding
@@ -43,8 +42,8 @@ function sectionStyle(sectionId) {
       :style="sectionStyle('branding')"
     >
       <img
-        v-if="receiptLayout.logoEnabled"
-        :src="receiptLayout.logoUrl || defaultReceiptLogoUrl"
+        v-if="receiptLayout.logoEnabled && receiptLayout.logoUrl"
+        :src="receiptLayout.logoUrl"
         :alt="resolvedOutletBranding.name"
       />
       <strong>{{ resolvedOutletBranding.name }}</strong>
@@ -159,7 +158,7 @@ function sectionStyle(sectionId) {
         class="kasir-shift-payment-method"
       >
         <div>
-          <span>{{ charge.title }}<small v-if="getShiftChargeDisplayPercentage(charge) !== null"> ({{ getShiftChargeDisplayPercentage(charge).toLocaleString("id-ID", { maximumFractionDigits: 2 }) }}%)</small></span>
+          <span>{{ charge.title }}<small v-if="getShiftChargeDisplayPercentage(charge) !== null"> ({{ getShiftChargeDisplayPercentage(charge).toLocaleString(language === "en" ? "en-US" : "id-ID", { maximumFractionDigits: 2 }) }}%)</small></span>
           <strong>{{ props.formatRupiah(charge.amount) }}</strong>
         </div>
         <small v-if="charge.refundAmount">{{ translate("Refund pajak/fee") }} {{ props.formatRupiah(charge.refundAmount) }}</small>

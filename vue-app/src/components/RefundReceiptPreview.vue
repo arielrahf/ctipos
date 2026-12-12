@@ -1,6 +1,5 @@
 <script setup>
 import { computed } from "vue";
-import logoUrl from "../../../logo nota.webp";
 import { translate } from "../domain/language.js";
 import {
   formatReceiptCustomerName,
@@ -67,8 +66,8 @@ function sectionStyle(sectionId) {
       :style="sectionStyle('branding')"
     >
       <img
-        v-if="receiptLayout.logoEnabled"
-        :src="receiptLayout.logoUrl || logoUrl"
+        v-if="receiptLayout.logoEnabled && receiptLayout.logoUrl"
+        :src="receiptLayout.logoUrl"
         :alt="resolvedOutletBranding.name"
       />
       <strong>{{ resolvedOutletBranding.name }}</strong>

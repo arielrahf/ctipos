@@ -1062,7 +1062,7 @@ onUnmounted(() => {
       <p v-if="attendanceMapDraft" class="attendance-map-coordinates">
         {{ translate("Titik terpilih:") }} {{ formatMapCoordinates(attendanceMapDraft) }}
       </p>
-      <p v-if="locationError" class="attendance-error" role="alert">{{ locationError }}</p>
+      <p v-if="locationError" class="attendance-error" role="alert">{{ translate(locationError) }}</p>
     </section>
 
     <section class="card attendance-clock-card">
@@ -1073,7 +1073,7 @@ onUnmounted(() => {
         <strong v-else :class="currentRecord ? 'attendance-present' : 'attendance-absent'">
           {{ currentRecord ? translate("Kamu sudah absen!") : translate("Kamu belum absen!") }}
         </strong>
-        <small v-if="todayError">{{ todayError }}</small>
+        <small v-if="todayError">{{ translate(todayError) }}</small>
       </div>
 
       <p v-if="openRecord" class="attendance-pending-note">
@@ -1087,7 +1087,7 @@ onUnmounted(() => {
         {{ translate("Clock In dan Clock Out hanya bisa dilakukan dalam radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }} {{ translate("dari lokasi kerja.") }}
       </p>
       <p v-if="locationError && !canManageAttendanceLocation" class="attendance-error" role="alert">
-        {{ locationError }}
+        {{ translate(locationError) }}
       </p>
 
       <div class="attendance-actions">
@@ -1115,8 +1115,8 @@ onUnmounted(() => {
       <p v-if="openRecord" class="attendance-open-time">
         {{ translate("Clock In aktif:") }} {{ formatTimestamp(openRecord.clock_in_at) }}
       </p>
-      <p v-if="statusMessage" class="attendance-success" role="status">{{ statusMessage }}</p>
-      <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
+      <p v-if="statusMessage" class="attendance-success" role="status">{{ translate(statusMessage) }}</p>
+      <p v-if="errorMessage" class="attendance-error" role="alert">{{ translate(errorMessage) }}</p>
     </section>
 
     <section class="card attendance-history-card">
@@ -1137,7 +1137,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <p v-if="recordsError" class="attendance-error" role="alert">{{ recordsError }}</p>
+      <p v-if="recordsError" class="attendance-error" role="alert">{{ translate(recordsError) }}</p>
       <p v-else-if="loadingRecords" class="muted">{{ translate("Memuat riwayat absensi...") }}</p>
       <div
         v-else
@@ -1196,7 +1196,7 @@ onUnmounted(() => {
               <p>{{ translate("Ambil foto, periksa hasilnya, lalu kirim absensi. Kamu bisa mengambil ulang foto.") }}</p>
             </div>
           </header>
-          <p v-if="cameraStatus" class="muted">{{ cameraStatus }}</p>
+          <p v-if="cameraStatus" class="muted">{{ translate(cameraStatus) }}</p>
           <video
             ref="cameraVideo"
             class="attendance-camera-preview attendance-camera-live"
@@ -1212,7 +1212,7 @@ onUnmounted(() => {
             :src="capturedPhotoUrl"
             :alt="translate('Foto absensi yang akan dikirim')"
           />
-          <p v-if="errorMessage" class="attendance-error" role="alert">{{ errorMessage }}</p>
+          <p v-if="errorMessage" class="attendance-error" role="alert">{{ translate(errorMessage) }}</p>
           <div class="attendance-camera-actions">
             <button
               class="primary-button attendance-capture-button"
@@ -1244,11 +1244,11 @@ onUnmounted(() => {
             <button type="button" class="attendance-modal-close" :aria-label="translate('Tutup detail')" @click="closeDetails">×</button>
           </header>
           <p v-if="detailLoading" class="muted">{{ translate("Memuat foto dengan akses terbatas...") }}</p>
-          <p v-else-if="detailError" class="attendance-error" role="alert">{{ detailError }}</p>
+          <p v-else-if="detailError" class="attendance-error" role="alert">{{ translate(detailError) }}</p>
           <div v-else class="attendance-photo-grid">
             <article v-for="photo in detailPhotos" :key="photo.label" class="attendance-photo-card">
               <h3>{{ photo.label }}</h3>
-              <img :src="photo.url" :alt="`Foto ${photo.label} ${selectedRecord.employee_name}`" />
+              <img :src="photo.url" :alt="`${translate('Foto')} ${translate(photo.label)} ${selectedRecord.employee_name}`" />
               <p>{{ photo.label === "Clock In" ? formatTimestamp(selectedRecord.clock_in_at) : formatTimestamp(selectedRecord.clock_out_at) }}</p>
             </article>
           </div>
@@ -1270,7 +1270,7 @@ onUnmounted(() => {
           <p>
             {{ translate("Data Clock In/Clock Out dan foto terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.") }}
           </p>
-          <p v-if="deleteError" class="attendance-error" role="alert">{{ deleteError }}</p>
+          <p v-if="deleteError" class="attendance-error" role="alert">{{ translate(deleteError) }}</p>
           <div class="attendance-camera-actions">
             <button
               type="button"

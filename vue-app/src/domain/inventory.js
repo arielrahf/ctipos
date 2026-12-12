@@ -674,11 +674,17 @@ export function buildInventoryHistoryRecords(sessionRows = [], movementRows = []
         }
       }
     } else {
-      for (const item of day.movementSnapshotItems.length
+      const hasMovementSnapshot = day.movementSnapshotItems.length > 0;
+      const movementItems = hasMovementSnapshot
         ? day.movementSnapshotItems
-        : day.openingItems || []) {
-        if (!item.name || String(item.name).toLowerCase().includes("token") || !stock.has(item.name)) {
-          continue;
+        : day.openingItems || [];
+      for (const item of movementItems) {
+        if (!item.name || String(item.name).toLowerCase().includes("token")) continue;
+        if (!stock.has(item.name)) {
+          const opening = inventoryValueOrNull(item.opening);
+          if (opening !== null) stock.set(item.name, Math.max(0, opening));
+          else if (hasMovementSnapshot) stock.set(item.name, 0);
+          else continue;
         }
         stock.set(item.name, Math.max(0,
           stock.get(item.name) +

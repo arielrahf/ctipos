@@ -1,5 +1,6 @@
 <script setup>
 import { activeToast } from "../domain/toast.js";
+import { translate } from "../domain/language.js";
 </script>
 
 <template>
@@ -17,7 +18,7 @@ import { activeToast } from "../domain/toast.js";
           :class="activeToast.type"
           :role="activeToast.type === 'error' ? 'alert' : 'status'"
         >
-          {{ activeToast.message }}
+          {{ translate(activeToast.message) }}
         </p>
       </Transition>
     </div>

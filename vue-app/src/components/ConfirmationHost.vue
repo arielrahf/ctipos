@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, ref, watch } from "vue";
 import { activeConfirmation, resolveConfirmation } from "../domain/confirmation.js";
+import { translate } from "../domain/language.js";
 
 const cancelButton = ref(null);
 
@@ -37,13 +38,13 @@ function onKeydown(event) {
           <div class="confirmation-heading">
             <span class="confirmation-icon" :class="activeConfirmation.tone" aria-hidden="true">!</span>
             <div>
-              <h2 id="app-confirmation-title">{{ activeConfirmation.title }}</h2>
-              <p id="app-confirmation-message">{{ activeConfirmation.message }}</p>
+              <h2 id="app-confirmation-title">{{ translate(activeConfirmation.title) }}</h2>
+              <p id="app-confirmation-message">{{ translate(activeConfirmation.message) }}</p>
             </div>
           </div>
           <div class="confirmation-actions">
             <button ref="cancelButton" type="button" class="confirmation-cancel" @click="resolveConfirmation(false)">
-              {{ activeConfirmation.cancelLabel }}
+              {{ translate(activeConfirmation.cancelLabel) }}
             </button>
             <button
               type="button"
@@ -51,7 +52,7 @@ function onKeydown(event) {
               :class="activeConfirmation.tone"
               @click="resolveConfirmation(true)"
             >
-              {{ activeConfirmation.confirmLabel }}
+              {{ translate(activeConfirmation.confirmLabel) }}
             </button>
           </div>
         </section>

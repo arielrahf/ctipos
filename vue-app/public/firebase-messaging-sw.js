@@ -31,8 +31,8 @@ messaging.onBackgroundMessage(payload => {
     notification.title || data.title || "CTI POS",
     {
       body: notification.body || data.body || "",
-      icon: "/favicon.webp",
-      badge: "/favicon.webp",
+      icon: "/assets/favicon.png",
+      badge: "/assets/favicon.png",
       data,
       ...(ticketId ? { tag: `preparation-order:${ticketId}`, renotify: false } : {})
     }

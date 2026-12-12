@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { formatRupiah } from "../domain/currency.js";
+import { translate } from "../domain/language.js";
 import { normalizeOutletBranding } from "../domain/outletBranding.js";
 import { generateReceiptQrDataUrl, isValidReceiptQrUrl } from "../domain/receiptQr.js";
 import {
@@ -13,7 +14,6 @@ import {
   formatReceiptTime,
   getCrewTicketItemGroups
 } from "../domain/thermalReceipt.js";
-import defaultQrImage from "../../../qrscan.jpeg";
 import RefundReceiptPreview from "./RefundReceiptPreview.vue";
 import ShiftReceiptPreview from "./ShiftReceiptPreview.vue";
 
@@ -65,7 +65,7 @@ const previewBranding = computed(() => {
   };
 });
 const qrPreview = computed(() => {
-  if (draft.value.qrMode === "default") return defaultQrImage;
+  if (draft.value.qrMode === "none") return "";
   if (draft.value.qrMode === "image") {
     return selectedQrData.value || draft.value.qrImageUrl;
   }
@@ -315,9 +315,9 @@ function clearLogo() {
   fileError.value = "";
 }
 
-function useDefaultQr() {
+function disableQr() {
   selectedQrData.value = "";
-  draft.value.qrMode = "default";
+  draft.value.qrMode = "none";
   draft.value.qrTargetUrl = "";
   draft.value.qrImageUrl = "";
   qrFileError.value = "";
@@ -333,7 +333,7 @@ function saveSettings() {
     !selectedQrData.value &&
     !draft.value.qrImageUrl
   ) {
-    qrFileError.value = "Upload gambar QR atau pilih QR default.";
+    qrFileError.value = "Upload gambar QR sebelum menyimpan pengaturan.";
     return;
   }
   emit("save", {
@@ -354,65 +354,65 @@ function saveSettings() {
   <section class="page-section outlet-branding-page">
     <div class="section-heading">
       <div>
-        <p class="eyebrow">PENGATURAN CETAKAN</p>
-        <h1>Pengaturan Struk</h1>
-        <p class="muted">Atur logo dan konten secara terpisah untuk setiap jenis struk.</p>
+        <p class="eyebrow">{{ translate("PENGATURAN CETAKAN") }}</p>
+        <h1>{{ translate("Pengaturan Struk") }}</h1>
+        <p class="muted">{{ translate("Atur logo dan konten secara terpisah untuk setiap jenis struk.") }}</p>
       </div>
       <strong class="outlet-branding-current">{{ props.outletName }}</strong>
     </div>
 
-    <p v-if="props.loading" class="muted" role="status">Memuat pengaturan branding...</p>
+    <p v-if="props.loading" class="muted" role="status">{{ translate("Memuat pengaturan branding...") }}</p>
     <template v-else>
-      <p v-if="props.error" class="notice warning" role="alert">{{ props.error }}</p>
+      <p v-if="props.error" class="notice warning" role="alert">{{ translate(props.error) }}</p>
       <form class="outlet-branding-layout" @submit.prevent="saveSettings">
         <section class="card outlet-branding-form">
-          <h2>Identitas pada Struk</h2>
+          <h2>{{ translate("Identitas pada Struk") }}</h2>
           <label>
-            Nama pada struk
+            {{ translate("Nama pada struk") }}
             <input v-model="draft.name" type="text" maxlength="100" required :disabled="props.saving" />
           </label>
           <label>
-            Tagline pada struk
+            {{ translate("Tagline pada struk") }}
             <input v-model="draft.tagline" type="text" maxlength="120" :disabled="props.saving" />
           </label>
-          <h2>Informasi Struk</h2>
+          <h2>{{ translate("Informasi Struk") }}</h2>
           <label>
-            Alamat
+            {{ translate("Alamat") }}
             <input v-model="draft.address" type="text" maxlength="200" :disabled="props.saving" />
           </label>
           <label>
-            Nomor telepon
+            {{ translate("Nomor telepon") }}
             <input v-model="draft.phone" type="text" maxlength="40" :disabled="props.saving" />
           </label>
           <label>
-            Informasi Wi-Fi
+            {{ translate("Informasi Wi-Fi") }}
             <input v-model="draft.wifi" type="text" maxlength="100" :disabled="props.saving" />
           </label>
           <label>
-            Instagram
+            {{ translate("Instagram") }}
             <input v-model="draft.instagram" type="text" maxlength="100" :disabled="props.saving" />
           </label>
           <label>
-            Pesan penutup
+            {{ translate("Pesan penutup") }}
             <input v-model="draft.footer" type="text" maxlength="160" :disabled="props.saving" />
           </label>
-          <section class="receipt-layout-editor" :aria-label="`Pengaturan struk ${activeReceiptDefinition.label}`">
-            <h2>Konten {{ activeReceiptDefinition.label }}</h2>
-            <p class="muted">Urutan dan visibilitas berlaku khusus untuk jenis struk ini. Nilai transaksi tetap otomatis.</p>
+          <section class="receipt-layout-editor" :aria-label="`${translate('Pengaturan struk')} ${activeReceiptDefinition.label}`">
+            <h2>{{ translate("Konten") }} {{ activeReceiptDefinition.label }}</h2>
+            <p class="muted">{{ translate("Urutan dan visibilitas berlaku khusus untuk jenis struk ini. Nilai transaksi tetap otomatis.") }}</p>
             <label>
-              Logo {{ activeReceiptDefinition.label }}
+              {{ translate("Logo") }} {{ activeReceiptDefinition.label }}
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
                 :disabled="props.saving"
                 @change="chooseLogo"
               />
-              <small>Logo ini hanya untuk struk {{ activeReceiptDefinition.label }}. PNG, JPG, atau WebP, maksimal 1 MB.</small>
+              <small>{{ translate("Logo ini hanya untuk struk") }} {{ activeReceiptDefinition.label }}. {{ translate("PNG, JPG, atau WebP, maksimal 1 MB.") }}</small>
             </label>
             <div v-if="activeReceiptLogoPreview" class="outlet-branding-logo-preview">
-              <img :src="activeReceiptLogoPreview" :alt="`Preview logo ${activeReceiptDefinition.label}`" />
+              <img :src="activeReceiptLogoPreview" :alt="`${translate('Preview logo')} ${activeReceiptDefinition.label}`" />
               <button type="button" class="secondary-button" :disabled="props.saving" @click="clearLogo">
-                Hapus logo struk ini
+                {{ translate("Hapus logo struk ini") }}
               </button>
             </div>
             <button
@@ -421,8 +421,8 @@ function saveSettings() {
               class="secondary-button"
               :disabled="props.saving"
               @click="clearLogo"
-            >Tanpa logo</button>
-            <p v-if="fileError" class="notice warning" role="alert">{{ fileError }}</p>
+            >{{ translate("Tanpa logo") }}</button>
+            <p v-if="fileError" class="notice warning" role="alert">{{ translate(fileError) }}</p>
             <ol>
               <li v-for="(section, index) in activeReceiptSections" :key="section.id">
                 <label>
@@ -438,73 +438,73 @@ function saveSettings() {
                   <button
                     type="button"
                     :disabled="props.saving || index === 0"
-                    :aria-label="`Naikkan ${section.label}`"
+                    :aria-label="`${translate('Naikkan')} ${translate(section.label)}`"
                     @click="moveReceiptSection(section.id, -1)"
                   >↑</button>
                   <button
                     type="button"
                     :disabled="props.saving || index === activeReceiptSections.length - 1"
-                    :aria-label="`Turunkan ${section.label}`"
+                    :aria-label="`${translate('Turunkan')} ${translate(section.label)}`"
                     @click="moveReceiptSection(section.id, 1)"
                   >↓</button>
                 </div>
               </li>
             </ol>
             <label>
-              Teks tambahan untuk {{ activeReceiptDefinition.label }}
+              {{ translate("Teks tambahan untuk") }} {{ activeReceiptDefinition.label }}
               <textarea
                 v-model="activeReceiptLayout.customText"
                 rows="3"
                 maxlength="240"
-                placeholder="Opsional"
+                :placeholder="translate('Opsional')"
                 :disabled="props.saving"
               ></textarea>
-              <small>Maksimal 240 karakter. Bagian teks tambahan dapat dipindah atau disembunyikan.</small>
+              <small>{{ translate("Maksimal 240 karakter. Bagian teks tambahan dapat dipindah atau disembunyikan.") }}</small>
             </label>
           </section>
-          <h2>QR pada Struk</h2>
+          <h2>{{ translate("QR pada struk") }}</h2>
           <label>
-            Sumber QR
+            {{ translate("Sumber QR") }}
             <select v-model="draft.qrMode" :disabled="props.saving">
-              <option value="default">QR bawaan</option>
-              <option value="image">Upload gambar QR</option>
-              <option value="url">Buat QR dari URL</option>
+              <option value="none">{{ translate("Tidak menggunakan QR") }}</option>
+              <option value="image">{{ translate("Upload gambar QR") }}</option>
+              <option value="url">{{ translate("Buat QR dari URL") }}</option>
             </select>
           </label>
           <label v-if="draft.qrMode === 'image'">
-            Gambar QR
+            {{ translate("Gambar QR") }}
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"
               :disabled="props.saving"
               @change="chooseQrImage"
             />
-            <small>PNG, JPG, atau WebP. Maksimal 1 MB.</small>
+            <small>{{ translate("PNG, JPG, atau WebP. Maksimal 1 MB.") }}</small>
           </label>
           <label v-else-if="draft.qrMode === 'url'">
-            URL tujuan QR
+            {{ translate("URL tujuan QR") }}
             <input
               v-model.trim="draft.qrTargetUrl"
               type="url"
               maxlength="2048"
-              placeholder="https://contoh.com/feedback"
+              :placeholder="translate('https://contoh.com/feedback')"
               :disabled="props.saving"
             />
-            <small>QR dibuat otomatis dari tautan HTTP atau HTTPS.</small>
+            <small>{{ translate("QR dibuat otomatis dari tautan HTTP atau HTTPS.") }}</small>
           </label>
           <div v-if="qrPreview" class="outlet-branding-qr-preview">
-            <img :src="qrPreview" alt="Preview QR pada struk" />
+            <img :src="qrPreview" :alt="translate('Preview QR pada struk')" />
             <button
-              v-if="draft.qrMode !== 'default'"
+              v-if="draft.qrMode !== 'none'"
               type="button"
               class="secondary-button"
               :disabled="props.saving"
-              @click="useDefaultQr"
+              @click="disableQr"
             >
-              Gunakan QR bawaan
+              {{ translate("Hapus QR") }}
             </button>
           </div>
-          <p v-if="qrFileError" class="notice warning" role="alert">{{ qrFileError }}</p>
+          <p v-if="qrFileError" class="notice warning" role="alert">{{ translate(qrFileError) }}</p>
           <div class="outlet-branding-actions">
             <button class="primary-button" type="submit" :disabled="props.saving || !draft.name.trim()">
               {{ props.saving ? "Menyimpan..." : "Simpan pengaturan" }}
@@ -513,9 +513,9 @@ function saveSettings() {
         </section>
 
         <section class="card outlet-branding-preview">
-          <h2>Preview Struk</h2>
-          <p class="muted">Preview menggunakan branding outlet ini; pengaturan printer dan jumlah salinan tetap di halaman Kasir.</p>
-          <div class="outlet-branding-preview-tabs" aria-label="Jenis preview struk">
+          <h2>{{ translate("Preview Struk") }}</h2>
+          <p class="muted">{{ translate("Preview menggunakan branding outlet ini; pengaturan printer dan jumlah salinan tetap di halaman Kasir.") }}</p>
+          <div class="outlet-branding-preview-tabs" :aria-label="translate('Jenis preview struk')">
             <button
               v-for="preview in receiptPreviewTypes"
               :key="preview.id"
@@ -537,20 +537,20 @@ function saveSettings() {
             </div>
             <div v-if="receiptSectionVisible('orderNumber')" class="receipt-preview-section" :style="receiptSectionStyle('orderNumber')">
               <hr />
-              <strong>NOTA PEMBAYARAN</strong>
-              <span>Nomor Pesanan: #001</span>
+              <strong>{{ translate("NOTA PEMBAYARAN") }}</strong>
+              <span>{{ translate("Nomor Pesanan:") }} #001</span>
             </div>
             <div v-if="receiptSectionVisible('date')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('date')">
-              <span>Tanggal</span><strong>{{ formatReceiptDate(employeePreviewOrder.createdAt) }}</strong>
+              <span>{{ translate("Tanggal") }}</span><strong>{{ formatReceiptDate(employeePreviewOrder.createdAt) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('time')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('time')">
-              <span>Waktu</span><strong>{{ formatReceiptTime(employeePreviewOrder.createdAt) }}</strong>
+              <span>{{ translate("Waktu") }}</span><strong>{{ formatReceiptTime(employeePreviewOrder.createdAt) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('customer')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('customer')">
-              <span>Pelanggan</span><strong>{{ employeePreviewOrder.customerName }}</strong>
+              <span>{{ translate("Pelanggan") }}</span><strong>{{ employeePreviewOrder.customerName }}</strong>
             </div>
             <div v-if="receiptSectionVisible('orderType')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('orderType')">
-              <span>Jenis pesanan</span><strong>{{ employeePreviewOrder.orderType }}</strong>
+              <span>{{ translate("Jenis pesanan") }}</span><strong>{{ translate(employeePreviewOrder.orderType) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('items')" class="receipt-preview-section" :style="receiptSectionStyle('items')">
               <hr />
@@ -575,10 +575,10 @@ function saveSettings() {
                   <span>Subtotal</span><strong>{{ formatRupiah(customerReceiptPreview.subtotal) }}</strong>
                 </div>
                 <div v-if="customerReceiptPreview.discountAmount > 0" class="receipt-preview-field">
-                  <span>Diskon/Promo</span><strong>−{{ formatRupiah(customerReceiptPreview.discountAmount) }}</strong>
+                  <span>{{ translate("Diskon/Promo") }}</span><strong>−{{ formatRupiah(customerReceiptPreview.discountAmount) }}</strong>
                 </div>
                 <div v-for="charge in customerReceiptPreview.charges" :key="charge.id" class="receipt-preview-field">
-                  <span>{{ charge.title }} ({{ Math.trunc(Number(charge.percentage)) }}%)</span>
+                  <span>{{ translate(charge.title) }} ({{ Math.trunc(Number(charge.percentage)) }}%)</span>
                   <strong>{{ formatRupiah(charge.amount) }}</strong>
                 </div>
                 <div class="receipt-preview-field receipt-preview-total">
@@ -592,8 +592,8 @@ function saveSettings() {
               <strong v-if="draft.footer">{{ draft.footer }}</strong>
             </div>
             <div v-if="receiptSectionVisible('feedback')" class="receipt-preview-section" :style="receiptSectionStyle('feedback')">
-              <img class="outlet-branding-receipt-qr" :src="qrPreview || defaultQrImage" alt="QR pada struk" />
-              <strong>Saran & Kritik</strong>
+              <img v-if="qrPreview" class="outlet-branding-receipt-qr" :src="qrPreview" :alt="translate('QR pada struk')" />
+              <strong>{{ translate("Saran & Kritik") }}</strong>
             </div>
             <strong v-if="receiptSectionVisible('status')" :style="receiptSectionStyle('status')">**SUCCESS**</strong>
             <p v-if="receiptSectionVisible('message') && activeReceiptLayout.customText" class="receipt-preview-section" :style="receiptSectionStyle('message')">
@@ -607,19 +607,19 @@ function saveSettings() {
             </div>
             <div v-if="receiptSectionVisible('orderNumber')" class="receipt-preview-section" :style="receiptSectionStyle('orderNumber')">
               <hr />
-              <strong>Nomor Pesanan: #{{ employeePreviewOrder.displayOrderNumber }}</strong>
+              <strong>{{ translate("Nomor Pesanan:") }} #{{ employeePreviewOrder.displayOrderNumber }}</strong>
             </div>
             <div v-if="receiptSectionVisible('date')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('date')">
-              <span>Tanggal</span><strong>{{ formatReceiptDate(employeePreviewOrder.createdAt) }}</strong>
+              <span>{{ translate("Tanggal") }}</span><strong>{{ formatReceiptDate(employeePreviewOrder.createdAt) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('time')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('time')">
-              <span>Waktu</span><strong>{{ formatReceiptTime(employeePreviewOrder.createdAt) }}</strong>
+              <span>{{ translate("Waktu") }}</span><strong>{{ formatReceiptTime(employeePreviewOrder.createdAt) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('customer')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('customer')">
-              <span>Pelanggan</span><strong>{{ employeePreviewOrder.customerName }}</strong>
+              <span>{{ translate("Pelanggan") }}</span><strong>{{ employeePreviewOrder.customerName }}</strong>
             </div>
             <div v-if="receiptSectionVisible('orderType')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('orderType')">
-              <span>Jenis pesanan</span><strong>{{ employeePreviewOrder.orderType }}</strong>
+              <span>{{ translate("Jenis pesanan") }}</span><strong>{{ translate(employeePreviewOrder.orderType) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('items')" class="receipt-preview-section" :style="receiptSectionStyle('items')">
               <hr />
@@ -638,7 +638,7 @@ function saveSettings() {
             </div>
             <div v-if="receiptSectionVisible('notice')" class="receipt-preview-section" :style="receiptSectionStyle('notice')">
               <hr />
-              <strong>**INI BUKAN STRUK**</strong>
+              <strong>{{ translate("**INI BUKAN STRUK**") }}</strong>
             </div>
             <p v-if="receiptSectionVisible('message') && activeReceiptLayout.customText" class="receipt-preview-section" :style="receiptSectionStyle('message')">
               {{ activeReceiptLayout.customText }}

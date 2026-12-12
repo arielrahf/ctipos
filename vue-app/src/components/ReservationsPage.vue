@@ -377,8 +377,8 @@ onUnmounted(() => {
       </button>
     </header>
 
-    <p v-if="errorMessage" class="reservations-alert error" role="alert">{{ errorMessage }}</p>
-    <p v-if="successMessage" class="reservations-alert success" role="status">{{ successMessage }}</p>
+    <p v-if="errorMessage" class="reservations-alert error" role="alert">{{ translate(errorMessage) }}</p>
+    <p v-if="successMessage" class="reservations-alert success" role="status">{{ translate(successMessage) }}</p>
     <p v-if="loading && !reservations.length" class="reservations-empty">{{ translate("Memuat reservasi...") }}</p>
 
     <section v-if="activeReservations.length" class="reservations-section">

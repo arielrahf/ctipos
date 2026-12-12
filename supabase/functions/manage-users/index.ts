@@ -10,6 +10,7 @@ const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const outletBrandingBucket = "cti-outlet-branding";
+const paymentMethodQrBucket = "cti-payment-methods";
 const outletBrandingMaxLogoBytes = 1024 * 1024;
 const allowedOutletLogoTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const receiptLayoutSections: Record<string, string[]> = {
@@ -501,10 +502,12 @@ Deno.serve(async (request: Request) => {
         ? savedBranding.qrTargetUrl
         : "";
       const savedQrMode = savedBranding.qrMode;
-      const qrMode = typeof savedQrMode === "string" &&
-        ["default", "image", "url"].includes(savedQrMode)
-        ? savedQrMode
-        : qrTargetUrl ? "url" : qrPath ? "image" : "default";
+      const qrMode = savedQrMode === "default"
+        ? "none"
+        : typeof savedQrMode === "string" &&
+            ["none", "image", "url"].includes(savedQrMode)
+          ? savedQrMode
+          : qrTargetUrl ? "url" : qrPath ? "image" : "none";
       const logoUrl = logoPath
         ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
         : "";
@@ -597,10 +600,11 @@ Deno.serve(async (request: Request) => {
     const previousQrTargetUrl = typeof savedBranding.qrTargetUrl === "string"
       ? savedBranding.qrTargetUrl
       : "";
-    const qrMode: unknown = input.qrMode === undefined
-      ? (savedBranding.qrMode || (previousQrTargetUrl ? "url" : previousQrPath ? "image" : "default"))
+    const requestedQrMode: unknown = input.qrMode === undefined
+      ? (savedBranding.qrMode || (previousQrTargetUrl ? "url" : previousQrPath ? "image" : "none"))
       : input.qrMode;
-    if (typeof qrMode !== "string" || !["default", "image", "url"].includes(qrMode)) {
+    const qrMode: unknown = requestedQrMode === "default" ? "none" : requestedQrMode;
+    if (typeof qrMode !== "string" || !["none", "image", "url"].includes(qrMode)) {
       return jsonResponse({ error: "Sumber QR tidak valid." }, 400);
     }
     const qrTargetUrl = input.qrTargetUrl === undefined
@@ -955,6 +959,147 @@ Deno.serve(async (request: Request) => {
     return jsonResponse({ outlets });
   }
 
+  if (payload.action === "delete_outlet") {
+    if (!callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat menghapus outlet." }, 403);
+    }
+    if (!isUuid(payload.outletId)) {
+      return jsonResponse({ error: "Outlet yang akan dihapus tidak valid." }, 400);
+    }
+
+    const outletId = payload.outletId;
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id, name")
+      .eq("id", outletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to load outlet for deletion:", outletError.message);
+      return jsonResponse({ error: "Gagal memuat outlet yang akan dihapus." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet tidak ditemukan." }, 404);
+
+    const usersToDelete: Array<{
+      id: string;
+      appMetadata: Record<string, unknown>;
+    }> = [];
+    const superadminsToUnselect: Array<{
+      id: string;
+      appMetadata: Record<string, unknown>;
+    }> = [];
+    const perPage = 1000;
+    for (let page = 1; ; page += 1) {
+      const { data, error } = await adminClient.auth.admin.listUsers({ page, perPage });
+      if (error) {
+        console.error("Failed to find users assigned to deleted outlet:", error.message);
+        return jsonResponse({ error: "Gagal memeriksa akun yang terhubung ke outlet." }, 500);
+      }
+      for (const candidate of data.users) {
+        const appMetadata = isRecord(candidate.app_metadata) ? candidate.app_metadata : {};
+        const role = String(appMetadata.role || "").toLowerCase();
+        if (role !== "superadmin" && appMetadata.outlet_id === outletId) {
+          usersToDelete.push({ id: candidate.id, appMetadata });
+        } else if (role === "superadmin" && appMetadata.current_outlet_id === outletId) {
+          superadminsToUnselect.push({ id: candidate.id, appMetadata });
+        }
+      }
+      if (data.users.length < perPage) break;
+    }
+
+    const { error: deleteError } = await adminClient.rpc("delete_outlet_cascade", {
+      p_outlet_id: outletId,
+    });
+    if (deleteError) {
+      console.error("Failed to delete outlet and its operational data:", deleteError.message);
+      return jsonResponse({ error: "Outlet atau data operasionalnya gagal dihapus." }, 500);
+    }
+
+    const warnings: string[] = [];
+    for (const candidate of usersToDelete) {
+      const { error } = await adminClient.auth.admin.deleteUser(candidate.id);
+      if (error) {
+        console.error(`Failed to delete user ${candidate.id} assigned to deleted outlet:`, error.message);
+        const appMetadata = { ...candidate.appMetadata };
+        delete appMetadata.outlet_id;
+        delete appMetadata.current_outlet_id;
+        const { error: unassignError } = await adminClient.auth.admin.updateUserById(candidate.id, {
+          app_metadata: appMetadata,
+        });
+        if (unassignError) {
+          console.error(`Failed to unassign user ${candidate.id} after deletion failed:`, unassignError.message);
+          warnings.push("Sebagian akun pengguna gagal dihapus dan masih perlu ditangani.");
+        } else {
+          warnings.push("Sebagian akun pengguna gagal dihapus, tetapi sudah dilepas dari outlet.");
+        }
+      }
+    }
+
+    for (const candidate of superadminsToUnselect) {
+      const appMetadata = { ...candidate.appMetadata };
+      delete appMetadata.current_outlet_id;
+      const { error } = await adminClient.auth.admin.updateUserById(candidate.id, {
+        app_metadata: appMetadata,
+      });
+      if (error) {
+        console.error(`Failed to clear active outlet for superadmin ${candidate.id}:`, error.message);
+        warnings.push("Akun Superadmin masih perlu mengosongkan outlet aktifnya.");
+      }
+    }
+
+    for (const bucketName of [outletBrandingBucket, paymentMethodQrBucket]) {
+      const { data: bucket, error: bucketError } = await adminClient.storage.getBucket(bucketName);
+      if (bucketError?.statusCode === "404") continue;
+      if (bucketError || !bucket) {
+        console.error(`Failed to check deleted outlet storage bucket ${bucketName}:`, bucketError?.message || "Bucket not found.");
+        warnings.push("Sebagian file logo, branding, atau gambar QR outlet mungkin masih tersimpan.");
+        continue;
+      }
+
+      const folderPaths = [outletId];
+      const storagePaths: string[] = [];
+      let storageListFailed = false;
+      while (folderPaths.length) {
+        const folderPath = folderPaths.pop();
+        if (!folderPath) continue;
+        for (let offset = 0; ; offset += 1000) {
+          const { data: files, error } = await adminClient.storage
+            .from(bucketName)
+            .list(folderPath, { limit: 1000, offset });
+          if (error) {
+            console.error(`Failed to list deleted outlet files in ${bucketName}:`, error.message);
+            warnings.push("Sebagian file logo, branding, atau gambar QR outlet mungkin masih tersimpan.");
+            storageListFailed = true;
+            break;
+          }
+          for (const file of files ?? []) {
+            const path = `${folderPath}/${file.name}`;
+            if (file.id) storagePaths.push(path);
+            else folderPaths.push(path);
+          }
+          if (!files || files.length < 1000) break;
+        }
+        if (storageListFailed) break;
+      }
+
+      for (let offset = 0; offset < storagePaths.length; offset += 100) {
+        const { error } = await adminClient.storage
+          .from(bucketName)
+          .remove(storagePaths.slice(offset, offset + 100));
+        if (error) {
+          console.error(`Failed to remove deleted outlet files from ${bucketName}:`, error.message);
+          warnings.push("Sebagian file logo, branding, atau gambar QR outlet mungkin masih tersimpan.");
+          break;
+        }
+      }
+    }
+
+    return jsonResponse({
+      success: true,
+      outletName: outlet.name,
+      warnings: [...new Set(warnings)],
+    });
+  }
+
   if (payload.action === "create_outlet") {
     if (!callerIsSuperadmin) {
       return jsonResponse({ error: "Hanya Superadmin yang dapat menambah outlet." }, 403);
@@ -1132,6 +1277,185 @@ Deno.serve(async (request: Request) => {
 
   if (!callerIsAdmin) {
     return jsonResponse({ error: "Aksi ini hanya tersedia untuk Admin atau Superadmin." }, 403);
+  }
+
+  if (
+    payload.action === "save_payment_method_config" ||
+    payload.action === "delete_payment_method"
+  ) {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola metode pembayaran." }, 409);
+    }
+    const paymentMethodId = Number(payload.paymentMethodId);
+    if (!Number.isSafeInteger(paymentMethodId) || paymentMethodId <= 0) {
+      return jsonResponse({ error: "Metode pembayaran yang dipilih tidak valid." }, 400);
+    }
+
+    const { data: method, error: methodError } = await adminClient
+      .from("payment_methods")
+      .select("id, qr_image_path")
+      .eq("id", paymentMethodId)
+      .eq("outlet_id", callerOutletId)
+      .maybeSingle();
+    if (methodError) {
+      console.error("Failed to load payment method configuration:", methodError.message);
+      return jsonResponse({ error: "Gagal memuat metode pembayaran." }, 500);
+    }
+    if (!method) return jsonResponse({ error: "Metode pembayaran tidak ditemukan." }, 404);
+
+    if (payload.action === "delete_payment_method") {
+      const { error: deleteError } = await adminClient
+        .from("payment_methods")
+        .delete()
+        .eq("id", paymentMethodId)
+        .eq("outlet_id", callerOutletId);
+      if (deleteError) {
+        console.error("Failed to delete payment method:", deleteError.message);
+        return jsonResponse({ error: "Metode pembayaran gagal dihapus." }, 500);
+      }
+
+      const warnings: string[] = [];
+      if (typeof method.qr_image_path === "string" && method.qr_image_path) {
+        const { error: removeError } = await adminClient.storage
+          .from(paymentMethodQrBucket)
+          .remove([method.qr_image_path]);
+        if (removeError) {
+          console.error("Failed to remove payment method QR image:", removeError.message);
+          warnings.push("Gambar QR metode pembayaran mungkin masih tersimpan.");
+        }
+      }
+      return jsonResponse({ success: true, warnings });
+    }
+
+    const title = typeof payload.title === "string" ? payload.title.trim() : "";
+    const paymentType = payload.paymentType;
+    if (!title || title.length > 80) {
+      return jsonResponse({ error: "Judul metode pembayaran wajib diisi dan maksimal 80 karakter." }, 400);
+    }
+    if (!["cash", "manual", "qr_static"].includes(String(paymentType))) {
+      return jsonResponse({ error: "Jenis pembayaran tidak valid." }, 400);
+    }
+    if (typeof payload.isActive !== "boolean") {
+      return jsonResponse({ error: "Status metode pembayaran tidak valid." }, 400);
+    }
+    const removeQrImage = payload.removeQrImage === true;
+    const qrImage = payload.qrDataUrl === null || payload.qrDataUrl === undefined
+      ? null
+      : decodeOutletLogo(payload.qrDataUrl);
+    if (payload.qrDataUrl !== null && payload.qrDataUrl !== undefined && !qrImage) {
+      return jsonResponse({
+        error: "Gambar QR harus PNG, JPG, atau WebP yang valid dan maksimal 1 MB.",
+      }, 400);
+    }
+    const previousQrPath = typeof method.qr_image_path === "string"
+      ? method.qr_image_path
+      : "";
+    if (qrImage && paymentType !== "qr_static") {
+      return jsonResponse({ error: "Gambar QR hanya dapat digunakan pada metode QR statis." }, 400);
+    }
+    if (paymentType === "qr_static" && (removeQrImage || (!qrImage && !previousQrPath))) {
+      return jsonResponse({ error: "Upload gambar QR sebelum mengaktifkan metode QR statis." }, 400);
+    }
+
+    let uploadedQrPath = "";
+    let qrImagePath = removeQrImage ? "" : previousQrPath;
+    if (qrImage) {
+      const { data: bucket, error: bucketError } = await adminClient.storage
+        .getBucket(paymentMethodQrBucket);
+      if (bucketError && bucketError.statusCode !== "404") {
+        console.error("Failed to check payment method QR bucket:", bucketError.message);
+        return jsonResponse({ error: "Tidak dapat menyiapkan penyimpanan QR." }, 500);
+      }
+      if (bucketError || !bucket) {
+        const { error: createBucketError } = await adminClient.storage.createBucket(
+          paymentMethodQrBucket,
+          {
+            public: true,
+            fileSizeLimit: outletBrandingMaxLogoBytes,
+            allowedMimeTypes: [...allowedOutletLogoTypes],
+          },
+        );
+        if (createBucketError) {
+          console.error("Failed to create payment method QR bucket:", createBucketError.message);
+          return jsonResponse({ error: "Gagal menyiapkan penyimpanan gambar QR." }, 500);
+        }
+      } else if (!bucket.public) {
+        console.error("Payment method QR bucket exists but is not public.");
+        return jsonResponse({ error: "Penyimpanan gambar QR harus dapat diakses oleh Kasir." }, 500);
+      }
+
+      uploadedQrPath = `${callerOutletId}/${paymentMethodId}-${crypto.randomUUID()}`;
+      const { error: uploadError } = await adminClient.storage
+        .from(paymentMethodQrBucket)
+        .upload(uploadedQrPath, qrImage.bytes, {
+          contentType: qrImage.contentType,
+          cacheControl: "3600",
+          upsert: false,
+        });
+      if (uploadError) {
+        console.error("Failed to upload payment method QR image:", uploadError.message);
+        return jsonResponse({ error: "Gagal mengunggah gambar QR." }, 500);
+      }
+      qrImagePath = uploadedQrPath;
+    }
+
+    const callerClient = createClient(supabaseUrl, anonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+      global: { headers: { Authorization: `Bearer ${accessToken}` } },
+    });
+    const { data: updatedMethod, error: updateError } = await callerClient
+      .from("payment_methods")
+      .update({
+        title,
+        is_active: payload.isActive,
+        payment_type: paymentType,
+        qr_image_path: qrImagePath || null,
+      })
+      .eq("id", paymentMethodId)
+      .eq("outlet_id", callerOutletId)
+      .select("id, title, is_active, sort_order, payment_type, qr_image_path")
+      .single();
+    if (updateError) {
+      if (uploadedQrPath) {
+        const { error: cleanupError } = await adminClient.storage
+          .from(paymentMethodQrBucket)
+          .remove([uploadedQrPath]);
+        if (cleanupError) {
+          console.error("Failed to clean up rejected payment method QR image:", cleanupError.message);
+        }
+      }
+      console.error("Failed to update payment method configuration:", updateError.message);
+      const isDuplicate = updateError.code === "23505";
+      const missingOutletContext = updateError.message.includes(
+        "Pilih outlet sebelum mengakses data outlet.",
+      );
+      return jsonResponse({
+        error: isDuplicate
+          ? "Judul metode pembayaran tersebut sudah digunakan."
+          : missingOutletContext
+          ? "Outlet aktif belum terbaca. Pilih outlet kembali, lalu coba simpan lagi."
+          : "Pengaturan metode pembayaran gagal disimpan.",
+      }, isDuplicate || missingOutletContext ? 409 : 500);
+    }
+
+    const warnings: string[] = [];
+    if (previousQrPath && previousQrPath !== qrImagePath) {
+      const { error: removeError } = await adminClient.storage
+        .from(paymentMethodQrBucket)
+        .remove([previousQrPath]);
+      if (removeError) {
+        console.error("Failed to remove replaced payment method QR image:", removeError.message);
+        warnings.push("Gambar QR sebelumnya mungkin masih tersimpan.");
+      }
+    }
+    const qrImageUrl = qrImagePath
+      ? adminClient.storage.from(paymentMethodQrBucket).getPublicUrl(qrImagePath).data.publicUrl
+      : "";
+    return jsonResponse({
+      success: true,
+      method: { ...updatedMethod, qr_image_url: qrImageUrl },
+      warnings,
+    });
   }
 
   if (payload.action === "list_users") {

@@ -595,10 +595,10 @@ async function exportExcel() {
     const chartAdded = await downloadWorkbook(workbook, filename, chartInfos);
     if (chartAdded) {
       const chartLabels = [
-        movementChart && `batang In/Out/${movementChart.thirdMetricLabel}`,
-        stockTrendChart && "garis stok akhir harian"
+        movementChart && `${translate("In/Out bar chart")}: ${translate(movementChart.thirdMetricLabel)}`,
+        stockTrendChart && translate("Daily ending stock line chart")
       ].filter(Boolean);
-      statusMessage.value = `Excel berhasil dibuat dengan grafik ${chartLabels.join(" dan ")}.`;
+      statusMessage.value = `${translate("Excel file created with charts")} ${chartLabels.join(` ${translate("and")} `)}.`;
     } else if (chartInfos.length) {
       statusMessage.value = "Excel berhasil dibuat. Grafik tidak dapat disisipkan; ringkasan pergerakan dan data tren tersedia di sheet alternatif.";
     } else {

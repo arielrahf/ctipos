@@ -519,7 +519,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <p v-if="statusMessage && !editingCategory" class="notice" role="status">{{ statusMessage }}</p>
+    <p v-if="statusMessage && !editingCategory" class="notice" role="status">{{ translate(statusMessage) }}</p>
 
     <section class="card category-create-card">
       <h2>{{ translate("Tambah subkategori") }}</h2>
@@ -606,7 +606,7 @@ onBeforeUnmount(() => {
               @click="cancelEditing"
             >×</button>
           </div>
-          <p v-if="statusMessage" class="notice" role="status">{{ statusMessage }}</p>
+          <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
           <template v-if="editingCategory">
             <div class="category-edit-grid">
               <label>
