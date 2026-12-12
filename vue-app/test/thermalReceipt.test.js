@@ -164,11 +164,12 @@ test("custom outlet branding is used across customer, refund, and shift receipts
   }
 });
 
-test("customer receipts show promotion discounts and free item quantities", () => {
-  const receipt = formatCustomerReceipt({
+test("customer receipts show promotion discounts and free item quantities without the promo code", () => {
+  const order = {
     subtotal: 10000,
     discountAmount: 5000,
     promoCode: "BUY2GET1",
+    order_promotions: [{ code: "BUY2GET1" }],
     total: 5500,
     items: [{
       name: "Kopi",
@@ -178,10 +179,15 @@ test("customer receipts show promotion discounts and free item quantities", () =
       promoFreeQuantity: 1
     }],
     charges: [{ title: "PPN", percentage: 10, amount: 500 }]
-  });
+  };
+  const receipt = formatCustomerReceipt(order);
+  const printedReceipt = printableText(formatCustomerReceiptEscPos(order));
 
   assert.match(receipt, /1 item gratis/);
-  assert.match(receipt, /Diskon\/Promo \(BUY2GET1\)\s+-Rp5\.000/);
+  assert.match(receipt, /Diskon\/Promo\s+-Rp5\.000/);
+  assert.doesNotMatch(receipt, /BUY2GET1/);
+  assert.match(printedReceipt, /Diskon\/Promo\s+-Rp 5\.000/);
+  assert.doesNotMatch(printedReceipt, /BUY2GET1/);
 });
 
 test("customer receipts show reservation deposit applied and remaining payment", () => {

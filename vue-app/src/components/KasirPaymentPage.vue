@@ -149,10 +149,7 @@ function receiptSectionStyle(sectionId) {
         >
           <div><span>{{ translate("Subtotal") }}</span><strong>{{ formatRupiah(receipt.subtotal) }}</strong></div>
           <div v-if="receipt.discountAmount > 0">
-            <span>
-              {{ translate("Diskon/Promo") }}
-              <small v-if="receipt.promoCode">{{ receipt.promoCode }}</small>
-            </span>
+            <span>{{ translate("Diskon/Promo") }}</span>
             <strong>−{{ formatRupiah(receipt.discountAmount) }}</strong>
           </div>
           <div v-for="charge in receipt.charges" :key="charge.id">

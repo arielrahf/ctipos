@@ -1053,7 +1053,7 @@ for each row execute function public.enforce_inventory_operational_date();
 create or replace function public.enforce_inventory_daily_movement()
 returns trigger language plpgsql as $$
 begin
-  if current_user = 'postgres'
+  if current_user in ('postgres', 'cti_rpc_owner')
     and current_setting('kopinisihub.kasir_checkout', true) = 'on' then
     new.updated_at := now();
     return new;
@@ -1396,7 +1396,7 @@ begin
       where lower(regexp_replace(trim(menu_name.value), '[[:space:]]+', ' ', 'g'))
         = lower(regexp_replace(trim(recipe.name), '[[:space:]]+', ' ', 'g'))
     )
-  group by recipe.id, recipe.name, recipe.recipe_area;
+  group by recipe.id, recipe.name, recipe.recipe_area, recipe.kasir_modifiers;
 end;
 $$;
 alter function public.get_kasir_recipe_choices(text, text[]) owner to postgres;

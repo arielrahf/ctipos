@@ -333,8 +333,6 @@ export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding =
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
   const { depositApplied, amountDue } = receiptDepositSummary(order);
   const discountAmount = Math.max(0, Number(field(order, "discountAmount", "discount_amount")) || 0);
-  const promoCode = field(order, "promoCode", "promo_code") ||
-    order?.order_promotions?.[0]?.code || "";
   const layout = getReceiptLayout(outletBranding, "customer");
   const lines = [];
   forEachReceiptSection(layout, {
@@ -382,7 +380,7 @@ export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding =
       addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0), columns);
       if (discountAmount > 0) {
         lines.push(...pairLines(
-          `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}`,
+          "Diskon/Promo",
           `-${formatCurrency(discountAmount)}`,
           columns
         ));
@@ -696,8 +694,6 @@ export function formatCustomerReceiptEscPos(
   const totalRefunded = items.reduce((total, item) => total + refundedAmount(item), 0);
   const { depositApplied, amountDue } = receiptDepositSummary(order);
   const discountAmount = Math.max(0, Number(field(order, "discountAmount", "discount_amount")) || 0);
-  const promoCode = field(order, "promoCode", "promo_code") ||
-    order?.order_promotions?.[0]?.code || "";
   const builder = new EscPosReceiptBuilder(columns);
   const layout = getReceiptLayout(outletBranding, "customer");
   forEachReceiptSection(layout, {
@@ -739,7 +735,7 @@ export function formatCustomerReceiptEscPos(
       ));
       if (discountAmount > 0) {
         builder.pair(
-          `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}`,
+          "Diskon/Promo",
           `-${formatPreviewCurrency(discountAmount)}`
         );
       }
