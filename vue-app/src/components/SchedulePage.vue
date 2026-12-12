@@ -2354,10 +2354,12 @@ onUnmounted(() => {
 .schedule-manual-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .schedule-manual-dates label { display: grid; gap: 6px; color: #52635f; font-size: 0.82rem; font-weight: 600; }
 .schedule-manual-dates input { min-height: 40px; }
-.schedule-manual-accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; max-height: 230px; overflow: auto; margin: 0; padding: 12px; border: 1px solid #dfe8e5; border-radius: 10px; }
+.schedule-manual-accounts { display: grid; box-sizing: border-box; width: 100%; min-inline-size: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); align-content: start; gap: 8px; max-height: 230px; overflow: auto; margin: 0; padding: 12px; border: 1px solid #dfe8e5; border-radius: 10px; }
 .schedule-manual-accounts legend { padding: 0 6px; font-weight: 650; }
-.schedule-manual-account { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 8px; border: 1px solid #e6eeea; border-radius: 8px; background: #fff; cursor: pointer; }
-.schedule-manual-account span { overflow-wrap: anywhere; font-size: 0.82rem; }
+.schedule-manual-accounts > .schedule-account-error, .schedule-manual-accounts > .muted { grid-column: 1 / -1; }
+.schedule-manual-account { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid #e6eeea; border-radius: 8px; background: #fff; cursor: pointer; }
+.schedule-manual-account input[type="checkbox"] { flex: 0 0 18px; width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; border-radius: 4px; accent-color: #087e72; }
+.schedule-manual-account span { min-width: 0; overflow-wrap: anywhere; font-size: 0.82rem; line-height: 1.4; }
 .schedule-week-picker { display: inline-grid; gap: 5px; margin-bottom: 10px; color: #52635f; font-size: 0.82rem; font-weight: 600; }
 .schedule-week-picker select { min-width: min(100%, 320px); }
 .schedule-table-scroll { margin-top: 12px; }
