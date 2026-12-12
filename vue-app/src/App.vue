@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import packageMetadata from "../package.json";
 import logoUrl from "../../Kopinis Hub trans.webp";
+import loginLogoUrl from "../../ctiposlogonoteks.png";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import {
   getAttendanceCompletion,
@@ -25,6 +26,8 @@ import {
   createInventoryRecipeUsageSet,
   isInventoryRecipeUsed
 } from "./domain/inventoryRecipeUsage.js";
+import { normalizeOutletBranding } from "./domain/outletBranding.js";
+import { generateReceiptQrDataUrl } from "./domain/receiptQr.js";
 import {
   canOfferWebPush,
   connectPushNotifications,
@@ -54,11 +57,23 @@ const UsersPage = defineAsyncComponent(() => import("./components/UsersPage.vue"
 const AttendancePage = defineAsyncComponent(() => import("./components/AttendancePage.vue"));
 const KasirPage = defineAsyncComponent(() => import("./components/KasirPage.vue"));
 const BookkeepingPage = defineAsyncComponent(() => import("./components/BookkeepingPage.vue"));
+const OutletProfilePage = defineAsyncComponent(() =>
+  import("./components/OutletProfilePage.vue")
+);
 const PreparationOrdersPage = defineAsyncComponent(() =>
   import("./components/PreparationOrdersPage.vue")
 );
+const ReceiptSettingsPage = defineAsyncComponent(() =>
+  import("./components/ReceiptSettingsPage.vue")
+);
 
-const managementPageIds = new Set(["categories", "catalog", "users"]);
+const managementPageIds = new Set([
+  "categories",
+  "catalog",
+  "users",
+  "outletProfile",
+  "receiptSettings"
+]);
 const appVersion = packageMetadata.version;
 const operationalPageIds = new Set(["inventory", "requestOrder", "history"]);
 const dashboardSalesPeriods = [
@@ -102,6 +117,8 @@ const pages = [
   { id: "bookkeeping", label: "Pembukuan", roles: ["admin"] },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
   { id: "users", label: "Kelola akun", roles: ["admin", "superadmin"] },
+  { id: "outletProfile", label: "Kelola Outlet", roles: ["superadmin"] },
+  { id: "receiptSettings", label: "Pengaturan Struk", roles: ["superadmin"] },
   { id: "schedule", label: "Jadwal Shift" },
   { id: "export", label: "Export Excel", roles: ["admin", "tester"] },
   { id: "kasir", label: "Kasir", roles: ["Kasir"] }
@@ -122,6 +139,22 @@ const sessionPending = ref(true);
 const pagePending = ref(false);
 const loginError = ref("");
 const pageError = ref("");
+const activeOutletId = ref("");
+const activeOutletName = ref("");
+const outletBranding = ref(normalizeOutletBranding());
+const outletProfile = ref({ name: "", logoUrl: "" });
+const outletBrandingLoading = ref(false);
+const outletBrandingSaving = ref(false);
+const outletBrandingError = ref("");
+const outletProfileLoading = ref(false);
+const outletProfileSaving = ref(false);
+const outletProfileError = ref("");
+const outletOptions = ref([]);
+const outletSelectionPending = ref(false);
+const outletSelectionError = ref("");
+const outletCreateDialogOpen = ref(false);
+const newOutletName = ref("");
+const outletCreatePending = ref(false);
 const selectedArea = ref("waiter");
 const catalogArea = ref("waiter");
 const catalogRows = ref([]);
@@ -227,6 +260,7 @@ const LOGIN_ACTIVITY_PERSIST_INTERVAL_MS = 15_000;
 const sessionWarningVisible = ref(false);
 let appHiddenAt = 0;
 let lastResumeRefreshAt = 0;
+let outletBrandingRequestVersion = 0;
 
 function restoreRememberedLogin() {
   try {
@@ -268,6 +302,14 @@ function resetLoginForm() {
 }
 
 const role = computed(() => user.value?.app_metadata?.role || "waiter");
+const outletSelectionRequired = computed(() =>
+  role.value.toLowerCase() === "superadmin" && !activeOutletId.value
+);
+const outletAssignmentMissing = computed(() =>
+  Boolean(user.value) &&
+  role.value.toLowerCase() !== "superadmin" &&
+  !activeOutletId.value
+);
 const canManageWebPush = computed(() =>
   canOfferWebPush() &&
   ["admin", "superadmin", "waiter", "barista", "kitchen"].includes(role.value.toLowerCase())
@@ -820,11 +862,15 @@ async function loadDashboardShift(date) {
 }
 
 async function loadActivePage() {
-  if (!user.value) return;
+  if (!user.value || outletSelectionRequired.value || outletAssignmentMissing.value) return;
   if (activePage.value === "catalog") {
     await loadCatalog();
   } else if (activePage.value === "dashboard") {
     await loadDashboard();
+  } else if (activePage.value === "receiptSettings") {
+    await loadOutletBranding();
+  } else if (activePage.value === "outletProfile") {
+    await loadOutletProfile();
   } else {
     pageError.value = "";
   }
@@ -867,6 +913,9 @@ async function expireLoginSession(userId) {
     clearLoginExpiry();
     resetLoginForm();
     user.value = null;
+    activeOutletId.value = "";
+    activeOutletName.value = "";
+    outletOptions.value = [];
     loginError.value = "Sesi login berakhir setelah 8 jam tanpa aktivitas. Silakan masuk kembali.";
   } catch (error) {
     console.error("Logout otomatis sesi gagal:", error);
@@ -1004,6 +1053,370 @@ async function configureLoginExpiry(nextUser, freshLogin = false) {
   return true;
 }
 
+async function callOutletAction(action, payload = {}) {
+  const { data, error } = await supabase.functions.invoke("manage-users", {
+    body: { action, ...payload }
+  });
+  if (error) {
+    let message = error.message;
+    if (error.context instanceof Response) {
+      const body = await error.context.clone().json().catch(() => null);
+      if (typeof body?.error === "string" && body.error.trim()) {
+        message = `${body.error} (HTTP ${error.context.status})`;
+      } else {
+        message = `${message} (HTTP ${error.context.status})`;
+      }
+    }
+    throw new Error(message || "Edge Function request failed.");
+  }
+  if (!data || data.error) throw new Error(data?.error || "Permintaan outlet gagal.");
+  return data;
+}
+
+async function resolveOutletReceiptQr(branding, outletName) {
+  const normalized = normalizeOutletBranding(branding, outletName);
+  const qrCodeUrl = normalized.qrMode === "url"
+    ? await generateReceiptQrDataUrl(normalized.qrTargetUrl)
+    : normalized.qrMode === "image" ? normalized.qrImageUrl : "";
+  return { ...normalized, qrCodeUrl };
+}
+
+async function loadOutletBranding(outletNameHint = activeOutletName.value) {
+  const outletId = activeOutletId.value;
+  if (!outletId) return;
+  const requestVersion = ++outletBrandingRequestVersion;
+  outletBrandingLoading.value = true;
+  outletBrandingError.value = "";
+  try {
+    const data = await callOutletAction("get_outlet_branding");
+    if (requestVersion !== outletBrandingRequestVersion || activeOutletId.value !== outletId) return;
+    const outletName = typeof data.outletName === "string" ? data.outletName : outletNameHint;
+    if (outletName) activeOutletName.value = outletName;
+    const normalizedBranding = normalizeOutletBranding(data.branding, outletName);
+    try {
+      const resolvedBranding = await resolveOutletReceiptQr(normalizedBranding, outletName);
+      if (requestVersion !== outletBrandingRequestVersion || activeOutletId.value !== outletId) return;
+      outletBranding.value = resolvedBranding;
+    } catch (error) {
+      if (requestVersion !== outletBrandingRequestVersion || activeOutletId.value !== outletId) return;
+      console.error("Gagal membuat QR struk outlet:", error);
+      outletBranding.value = normalizedBranding;
+      outletBrandingError.value = `QR struk outlet gagal dibuat: ${error.message}`;
+      pageError.value = outletBrandingError.value;
+    }
+  } catch (error) {
+    if (requestVersion !== outletBrandingRequestVersion || activeOutletId.value !== outletId) return;
+    console.error("Gagal memuat branding outlet:", error);
+    outletBranding.value = normalizeOutletBranding({}, outletNameHint);
+    outletBrandingError.value = `Branding outlet gagal dimuat: ${error.message}`;
+    pageError.value = outletBrandingError.value;
+  } finally {
+    if (requestVersion === outletBrandingRequestVersion) outletBrandingLoading.value = false;
+  }
+}
+
+async function loadOutletProfile() {
+  const outletId = activeOutletId.value;
+  if (!outletId) return;
+  outletProfileLoading.value = true;
+  outletProfileError.value = "";
+  try {
+    const data = await callOutletAction("get_outlet_profile");
+    if (activeOutletId.value !== outletId) return;
+    if (!data.outlet || typeof data.outlet.name !== "string") {
+      throw new Error("Data outlet tidak valid.");
+    }
+    outletProfile.value = data.outlet;
+    activeOutletName.value = data.outlet.name;
+  } catch (error) {
+    if (activeOutletId.value !== outletId) return;
+    console.error("Gagal memuat profil outlet:", error);
+    outletProfileError.value = `Profil outlet gagal dimuat: ${error.message}`;
+  } finally {
+    if (activeOutletId.value === outletId) outletProfileLoading.value = false;
+  }
+}
+
+async function saveOutletBranding(input) {
+  if (role.value !== "superadmin" || !activeOutletId.value || outletBrandingSaving.value) return;
+  outletBrandingSaving.value = true;
+  outletBrandingError.value = "";
+  pageError.value = "";
+  try {
+    const {
+      logoDataUrl,
+      removeLogo,
+      receiptLogoDataUrls,
+      removeReceiptLogos,
+      ...branding
+    } = input;
+    const resolvedQrCodeUrl = branding.qrMode === "url"
+      ? await generateReceiptQrDataUrl(branding.qrTargetUrl)
+      : branding.qrMode === "image" ? branding.qrImageUrl || "" : "";
+    const data = await callOutletAction("save_outlet_branding", {
+      branding: {
+        ...branding,
+        logoDataUrl,
+        removeLogo,
+        receiptLogoDataUrls,
+        removeReceiptLogos
+      }
+    });
+    if (!data.branding || typeof data.branding !== "object") {
+      throw new Error("Respons pengaturan branding tidak valid.");
+    }
+    const expectedReceiptLayouts = normalizeOutletBranding(
+      branding,
+      data.outletName || activeOutletName.value
+    ).receiptLayouts;
+    const savedReceiptLayouts = normalizeOutletBranding(
+      data.branding,
+      data.outletName || activeOutletName.value
+    ).receiptLayouts;
+    const receiptLayoutsSaved = Object.keys(expectedReceiptLayouts).every(type => {
+      const expected = expectedReceiptLayouts[type];
+      const saved = savedReceiptLayouts[type];
+      return expected.logoEnabled === saved.logoEnabled &&
+        expected.customText === saved.customText &&
+        JSON.stringify(expected.sectionOrder) === JSON.stringify(saved.sectionOrder) &&
+        JSON.stringify(expected.hiddenSections) === JSON.stringify(saved.hiddenSections);
+    });
+    const returnedReceiptLayouts = data.branding.receiptLayouts &&
+      typeof data.branding.receiptLayouts === "object"
+      ? data.branding.receiptLayouts
+      : {};
+    const receiptLogoUploadsSaved = Object.keys(receiptLogoDataUrls || {}).every(type =>
+      typeof returnedReceiptLayouts[type]?.logoUrl === "string" &&
+      returnedReceiptLayouts[type].logoUrl.length > 0
+    );
+    if (!receiptLayoutsSaved || !receiptLogoUploadsSaved) {
+      throw new Error(
+        "Server belum menyimpan pengaturan logo dan konten struk terbaru. Deploy Edge Function manage-users terbaru, lalu muat ulang dan coba lagi."
+      );
+    }
+    outletBranding.value = {
+      ...normalizeOutletBranding(data.branding, data.outletName || activeOutletName.value),
+      qrCodeUrl: resolvedQrCodeUrl
+    };
+    showToast("Pengaturan branding outlet berhasil disimpan.");
+  } catch (error) {
+    console.error("Gagal menyimpan branding outlet:", error);
+    outletBrandingError.value = `Branding outlet gagal disimpan: ${error.message}`;
+    pageError.value = outletBrandingError.value;
+  } finally {
+    outletBrandingSaving.value = false;
+  }
+}
+
+async function saveOutletProfile(input) {
+  if (role.value !== "superadmin" || !activeOutletId.value || outletProfileSaving.value) return;
+  const outletId = activeOutletId.value;
+  outletProfileSaving.value = true;
+  pageError.value = "";
+  outletProfileError.value = "";
+  try {
+    const data = await callOutletAction("save_outlet_profile", {
+      outletId: input.outletId,
+      name: input.name,
+      logoDataUrl: input.logoDataUrl,
+      removeLogo: input.removeLogo
+    });
+    if (!data.outlet || typeof data.outlet.name !== "string") {
+      throw new Error("Respons profil outlet tidak valid.");
+    }
+    if (activeOutletId.value !== outletId) return;
+    outletOptions.value = outletOptions.value.map(outlet =>
+      outlet.id === input.outletId
+        ? { ...outlet, name: data.outlet.name, logoUrl: data.outlet.logoUrl }
+        : outlet
+    );
+    if (input.outletId === activeOutletId.value) {
+      outletProfile.value = data.outlet;
+      activeOutletName.value = data.outlet.name;
+    }
+    showToast("Profil outlet berhasil disimpan.");
+  } catch (error) {
+    console.error("Gagal menyimpan profil outlet:", error);
+    outletProfileError.value = `Profil outlet gagal disimpan: ${error.message}`;
+    pageError.value = outletProfileError.value;
+  } finally {
+    outletProfileSaving.value = false;
+  }
+}
+
+function resetOutletData() {
+  outletBrandingRequestVersion += 1;
+  outletBrandingLoading.value = false;
+  outletBrandingError.value = "";
+  outletBranding.value = normalizeOutletBranding();
+  outletProfile.value = { name: "", logoUrl: "" };
+  outletProfileLoading.value = false;
+  outletProfileSaving.value = false;
+  outletProfileError.value = "";
+  dashboardRows.value = [];
+  catalogRows.value = [];
+  catalogOriginalRows.value = [];
+  catalogRecipeUsedItems.value = new Set();
+  dashboardSales.value = {
+    total_sales: 0,
+    refund_count: 0,
+    order_count: 0,
+    items_sold: 0,
+    daily_sales: [],
+    top_products: [],
+    order_types: {
+      "Dine In": { order_count: 0, total_sales: 0 },
+      "Take Away": { order_count: 0, total_sales: 0 }
+    }
+  };
+  dashboardSalesError.value = "";
+  dashboardSalesChartDaily.value = [];
+  dashboardSalesChartError.value = "";
+  dashboardSalesChartPending.value = false;
+  dashboardSalesChartLoadedYear.value = null;
+  dashboardSalesChartRequestVersion += 1;
+  dashboardShiftError.value = "";
+  pageError.value = "";
+  pendingShiftSwapNotices.value = [];
+  shiftSwapFocusRequestId.value = "";
+  shiftSwapNotificationSuppressed.value = false;
+  pendingLeaveNotices.value = [];
+  leaveFocusRequestId.value = "";
+  activePreparationNotice.value = null;
+  seenPreparationNotificationIds.clear();
+}
+
+async function refreshAuthenticatedUser() {
+  const { data, error } = await supabase.auth.refreshSession();
+  if (error) throw error;
+  if (!data.session?.user) throw new Error("Sesi login tidak tersedia setelah memilih outlet.");
+  user.value = data.session.user;
+  return data.session.user;
+}
+
+async function loadOutletOptions() {
+  outletSelectionPending.value = true;
+  outletSelectionError.value = "";
+  try {
+    const data = await callOutletAction("list_outlets");
+    if (!Array.isArray(data.outlets)) throw new Error("Daftar outlet tidak valid.");
+    outletOptions.value = data.outlets.filter(outlet =>
+      typeof outlet?.id === "string" && typeof outlet?.name === "string"
+    );
+    if (!outletOptions.value.length) {
+      outletSelectionError.value = "Belum ada outlet. Tambahkan outlet terlebih dahulu.";
+    }
+  } catch (error) {
+    console.error("Gagal memuat pilihan outlet:", error);
+    outletSelectionError.value = `Daftar outlet gagal dimuat: ${error.message}`;
+  } finally {
+    outletSelectionPending.value = false;
+  }
+}
+
+function startAuthenticatedFeatures(nextUser) {
+  void connectPushNotifications(supabase, nextUser).then(enabled => {
+    if (user.value?.id === nextUser.id && canOfferWebPush()) {
+      webPushActive.value = enabled;
+    }
+  }).catch(error => {
+    console.error("Registrasi push notification gagal:", error);
+    pageError.value = `Notifikasi push gagal diaktifkan: ${error.message}`;
+  });
+  activePage.value = nextUser.app_metadata?.role === "Kasir" ? "kasir" : "dashboard";
+  selectedArea.value = canSelectArea.value ? "waiter" : role.value;
+  if (pendingPushNavigation) {
+    const detail = pendingPushNavigation;
+    pendingPushNavigation = null;
+    onPushNotificationOpen({ detail });
+  }
+  void refreshBootstrapAvailability();
+  void loadPendingShiftSwapNotifications();
+  void loadPendingLeaveNotifications();
+}
+
+async function selectOutlet(outlet) {
+  if (!outlet || outletSelectionPending.value) return;
+  outletSelectionPending.value = true;
+  outletSelectionError.value = "";
+  try {
+    await callOutletAction("select_outlet", { outletId: outlet.id });
+    const nextUser = await refreshAuthenticatedUser();
+    const selectedId = nextUser.app_metadata?.current_outlet_id;
+    if (selectedId !== outlet.id) {
+      throw new Error("Outlet aktif tidak cocok dengan pilihan.");
+    }
+    resetOutletData();
+    activeOutletId.value = selectedId;
+    activeOutletName.value = outlet.name;
+    outletProfile.value = { name: outlet.name, logoUrl: outlet.logoUrl || "" };
+    await loadOutletBranding(outlet.name);
+    await loadOutletProfile();
+    startRealtime();
+    startAuthenticatedFeatures(nextUser);
+    if (activePage.value !== "kasir") await loadActivePage();
+  } catch (error) {
+    console.error("Gagal memilih outlet:", error);
+    outletSelectionError.value = `Outlet gagal dipilih: ${error.message}`;
+  } finally {
+    outletSelectionPending.value = false;
+  }
+}
+
+async function createOutlet() {
+  const name = newOutletName.value.trim();
+  if (!name || outletCreatePending.value) return;
+  outletCreatePending.value = true;
+  outletSelectionError.value = "";
+  try {
+    const data = await callOutletAction("create_outlet", { name });
+    if (!data.outlet?.id || !data.outlet?.name) {
+      throw new Error("Respons outlet baru tidak valid.");
+    }
+    outletOptions.value = [...outletOptions.value, data.outlet];
+    newOutletName.value = "";
+    outletCreateDialogOpen.value = false;
+    await selectOutlet(data.outlet);
+  } catch (error) {
+    console.error("Gagal membuat outlet:", error);
+    outletSelectionError.value = `Outlet gagal dibuat: ${error.message}`;
+  } finally {
+    outletCreatePending.value = false;
+  }
+}
+
+function openOutletCreateDialog() {
+  if (outletCreatePending.value || outletSelectionPending.value) return;
+  outletSelectionError.value = "";
+  newOutletName.value = "";
+  outletCreateDialogOpen.value = true;
+}
+
+function closeOutletCreateDialog() {
+  if (outletCreatePending.value) return;
+  outletCreateDialogOpen.value = false;
+  outletSelectionError.value = "";
+}
+
+async function changeOutlet() {
+  if (outletSelectionPending.value || !user.value || role.value.toLowerCase() !== "superadmin") return;
+  outletCreateDialogOpen.value = false;
+  stopRealtime();
+  resetOutletData();
+  activeOutletId.value = "";
+  activeOutletName.value = "";
+  outletOptions.value = [];
+  outletSelectionError.value = "";
+  try {
+    await callOutletAction("clear_current_outlet");
+    await refreshAuthenticatedUser();
+    await loadOutletOptions();
+  } catch (error) {
+    console.error("Gagal mengosongkan outlet aktif:", error);
+    outletSelectionError.value = `Pemilih outlet gagal dibuka: ${error.message}`;
+  }
+}
+
 async function setAuthenticatedUser(nextUser, freshLogin = false) {
   user.value = nextUser;
   if (!nextUser) {
@@ -1011,6 +1424,21 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     clearLoginExpiry();
     resetLoginForm();
     activePage.value = "dashboard";
+    outletBrandingRequestVersion += 1;
+    outletBrandingLoading.value = false;
+    outletBrandingSaving.value = false;
+    outletBrandingError.value = "";
+    outletBranding.value = normalizeOutletBranding();
+    outletProfile.value = { name: "", logoUrl: "" };
+    outletProfileLoading.value = false;
+    outletProfileSaving.value = false;
+    outletProfileError.value = "";
+    outletCreateDialogOpen.value = false;
+    newOutletName.value = "";
+    activeOutletId.value = "";
+    activeOutletName.value = "";
+    outletOptions.value = [];
+    outletSelectionError.value = "";
     dashboardRows.value = [];
     catalogRows.value = [];
     bootstrapAvailable.value = false;
@@ -1023,34 +1451,50 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   }
 
   const nextRole = nextUser.app_metadata?.role;
+  outletBrandingRequestVersion += 1;
+  outletBranding.value = normalizeOutletBranding();
+  outletProfile.value = { name: "", logoUrl: "" };
+  outletProfileLoading.value = false;
+  outletProfileError.value = "";
+  outletBrandingError.value = "";
+  activeOutletId.value = nextRole === "superadmin"
+    ? ""
+    : String(nextUser.app_metadata?.outlet_id || "");
+  activeOutletName.value = "";
   setLanguage(nextUser.user_metadata?.preferred_language);
   if (nextRole && !Object.hasOwn(roleLabels, nextRole)) {
     clearLoginExpiry();
     await supabase.auth.signOut();
     resetLoginForm();
     user.value = null;
+    activeOutletId.value = "";
+    activeOutletName.value = "";
+    outletOptions.value = [];
     loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
     return;
   }
   if (!await configureLoginExpiry(nextUser, freshLogin)) return;
-  void connectPushNotifications(supabase, nextUser).then(enabled => {
-    if (user.value?.id === nextUser.id && canOfferWebPush()) {
-      webPushActive.value = enabled;
+  if (nextRole === "superadmin") {
+    stopRealtime();
+    resetOutletData();
+    outletSelectionError.value = "";
+    try {
+      await callOutletAction("clear_current_outlet");
+      await refreshAuthenticatedUser();
+      await loadOutletOptions();
+    } catch (error) {
+      console.error("Gagal memulai sesi pemilihan outlet:", error);
+      outletSelectionError.value = `Pemilih outlet gagal dimuat: ${error.message}`;
     }
-  }).catch(error => {
-    console.error("Registrasi push notification gagal:", error);
-    pageError.value = `Notifikasi push gagal diaktifkan: ${error.message}`;
-  });
-  activePage.value = nextRole === "Kasir" ? "kasir" : "dashboard";
-  selectedArea.value = canSelectArea.value ? "waiter" : role.value;
-  if (pendingPushNavigation) {
-    const detail = pendingPushNavigation;
-    pendingPushNavigation = null;
-    onPushNotificationOpen({ detail });
+    activePage.value = "dashboard";
+    return;
   }
-  void refreshBootstrapAvailability();
-  void loadPendingShiftSwapNotifications();
-  void loadPendingLeaveNotifications();
+
+  startAuthenticatedFeatures(nextUser);
+  if (activeOutletId.value) {
+    void loadOutletBranding();
+    void loadOutletProfile();
+  }
 }
 
 async function restoreSession() {
@@ -1084,7 +1528,14 @@ async function login() {
     if (error) throw error;
     if (rememberMe.value) persistRememberedLogin();
     await setAuthenticatedUser(data.user, true);
-    if (user.value && activePage.value !== "kasir") void loadActivePage();
+    if (
+      user.value &&
+      !outletSelectionRequired.value &&
+      !outletAssignmentMissing.value &&
+      activePage.value !== "kasir"
+    ) {
+      void loadActivePage();
+    }
   } catch (error) {
     console.error("Login gagal:", error);
     const message = error.message === "Invalid login credentials"
@@ -1114,6 +1565,9 @@ async function logout() {
   clearLoginExpiry();
   resetLoginForm();
   user.value = null;
+  activeOutletId.value = "";
+  activeOutletName.value = "";
+  outletOptions.value = [];
   webPushActive.value = false;
   activePreparationNotice.value = null;
   seenPreparationNotificationIds.clear();
@@ -1163,6 +1617,7 @@ async function changeLanguage(event) {
 }
 
 function navigateTo(pageId) {
+  if (outletSelectionRequired.value || outletAssignmentMissing.value) return;
   if (!visiblePages.value.some(page => page.id === pageId)) return;
   if (operationalDropdown.value) operationalDropdown.value.open = false;
   if (manageDropdown.value) manageDropdown.value.open = false;
@@ -1363,6 +1818,9 @@ function changeInventoryArea(area) {
 
 function handleLoggedOut() {
   user.value = null;
+  activeOutletId.value = "";
+  activeOutletName.value = "";
+  outletOptions.value = [];
   setLanguage("id");
   activePage.value = "dashboard";
   activePreparationNotice.value = null;
@@ -1597,7 +2055,13 @@ function scheduleRealtimeRetry(generation) {
 }
 
 function startRealtime() {
-  if (!supabase || !user.value || realtimeChannel) return;
+  if (
+    !supabase ||
+    !user.value ||
+    outletSelectionRequired.value ||
+    outletAssignmentMissing.value ||
+    realtimeChannel
+  ) return;
   const generation = ++realtimeGeneration;
   let channel = supabase
     .channel("kopinisihub-vue-live-updates")
@@ -2073,6 +2537,9 @@ onMounted(async () => {
       clearLoginExpiry();
       resetLoginForm();
       user.value = null;
+      activeOutletId.value = "";
+      activeOutletName.value = "";
+      outletOptions.value = [];
       webPushActive.value = false;
       pendingShiftSwapNotices.value = [];
       shiftSwapFocusRequestId.value = "";
@@ -2088,7 +2555,11 @@ onMounted(async () => {
   });
   authSubscription = data.subscription;
   if (user.value) startRealtime();
-  if (user.value) await loadActivePage();
+  if (
+    user.value &&
+    !outletSelectionRequired.value &&
+    !outletAssignmentMissing.value
+  ) await loadActivePage();
 });
 
 onUnmounted(() => {
@@ -2211,10 +2682,10 @@ onUnmounted(() => {
   <main v-if="!user" class="login-page">
     <section class="login-card">
       <header class="brand">
-        <img :src="logoUrl" alt="KoPinisi Hub" class="brand-logo" />
+        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
         <div>
-          <strong>KoPinisi Hub</strong>
-          <small>Ruang Kerja Tim KoPinisi</small>
+          <strong>CTI POS</strong>
+          <small>Connected Transactions &amp; Inventory Point Of Sales</small>
         </div>
       </header>
       <h1>Masuk</h1>
@@ -2280,12 +2751,163 @@ onUnmounted(() => {
     </section>
   </main>
 
+  <main v-else-if="outletSelectionRequired" class="login-page outlet-selection-page">
+    <section class="login-card outlet-selection-card">
+      <header class="brand">
+        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
+        <div>
+          <strong>CTI POS</strong>
+          <small>Pilih outlet untuk melanjutkan</small>
+        </div>
+      </header>
+      <h1>Pilih Outlet</h1>
+      <p class="muted">Pilih outlet yang ingin dikelola, atau tambahkan outlet baru.</p>
+
+      <p v-if="outletSelectionPending" class="muted" role="status">Memuat outlet...</p>
+      <div v-else-if="outletOptions.length" class="outlet-picker-list">
+        <button
+          v-for="outlet in outletOptions"
+          :key="outlet.id"
+          class="outlet-picker-option"
+          type="button"
+          :disabled="outletSelectionPending || outletCreatePending"
+          @click="selectOutlet(outlet)"
+        >
+          <span class="outlet-picker-mark" aria-hidden="true">
+            <img v-if="outlet.logoUrl" :src="outlet.logoUrl" alt="" />
+            <span v-else>O</span>
+          </span>
+          <span class="outlet-picker-option-info">
+            <strong>{{ outlet.name }}</strong>
+            <small>Pilih outlet ini</small>
+          </span>
+        </button>
+        <button
+          class="outlet-add-tile"
+          type="button"
+          :disabled="outletSelectionPending || outletCreatePending"
+          @click="openOutletCreateDialog"
+        >
+          <span class="outlet-add-icon" aria-hidden="true">+</span>
+          <strong>Tambah Outlet</strong>
+        </button>
+      </div>
+      <div v-else-if="!outletSelectionPending" class="outlet-picker-list">
+        <button
+          class="outlet-add-tile"
+          type="button"
+          :disabled="outletSelectionPending || outletCreatePending"
+          @click="openOutletCreateDialog"
+        >
+          <span class="outlet-add-icon" aria-hidden="true">+</span>
+          <strong>Tambah Outlet</strong>
+        </button>
+      </div>
+
+      <p v-if="outletSelectionError && !outletCreateDialogOpen" class="notice warning" role="alert">
+        {{ outletSelectionError }}
+      </p>
+
+      <button class="secondary-button outlet-picker-logout" type="button" @click="logout">
+        Keluar
+      </button>
+
+      <Transition name="outlet-dialog">
+        <div
+          v-if="outletCreateDialogOpen"
+          class="outlet-dialog-backdrop"
+          @click.self="closeOutletCreateDialog"
+        >
+          <section
+            class="outlet-create-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="outlet-create-title"
+            @keydown.esc.stop="closeOutletCreateDialog"
+          >
+            <header class="outlet-create-dialog-header">
+              <div>
+                <h2 id="outlet-create-title">Tambah Outlet</h2>
+                <p>Isi nama untuk membuat outlet baru.</p>
+              </div>
+              <button
+                class="outlet-dialog-close"
+                type="button"
+                aria-label="Tutup"
+                :disabled="outletCreatePending"
+                @click="closeOutletCreateDialog"
+              >
+                ×
+              </button>
+            </header>
+            <p v-if="outletSelectionError" class="notice warning" role="alert">
+              {{ outletSelectionError }}
+            </p>
+            <form class="outlet-create-form" @submit.prevent="createOutlet">
+              <label for="new-outlet-name">Nama outlet</label>
+              <input
+                id="new-outlet-name"
+                v-model="newOutletName"
+                type="text"
+                maxlength="100"
+                autocomplete="off"
+                placeholder="Contoh: CTI POS Setiabudi"
+                :disabled="outletCreatePending || outletSelectionPending"
+                required
+                autofocus
+              />
+              <small>Outlet baru dimulai tanpa menu, stok, atau riwayat transaksi.</small>
+              <div class="outlet-dialog-actions">
+                <button
+                  class="secondary-button"
+                  type="button"
+                  :disabled="outletCreatePending"
+                  @click="closeOutletCreateDialog"
+                >
+                  Batal
+                </button>
+                <button
+                  class="primary-button"
+                  type="submit"
+                  :disabled="outletCreatePending || outletSelectionPending || !newOutletName.trim()"
+                >
+                  {{ outletCreatePending ? "Membuat outlet..." : "Buat Outlet" }}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </Transition>
+    </section>
+  </main>
+
+  <main v-else-if="outletAssignmentMissing" class="login-page outlet-assignment-page">
+    <section class="login-card">
+      <header class="brand">
+        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
+        <div>
+          <strong>CTI POS</strong>
+          <small>Akses akun outlet</small>
+        </div>
+      </header>
+      <h1>Akun belum terhubung ke outlet</h1>
+      <p class="muted">
+        Minta Superadmin menetapkan akun ini ke outlet sebelum melanjutkan.
+      </p>
+      <button class="secondary-button outlet-picker-logout" type="button" @click="logout">
+        Keluar
+      </button>
+    </section>
+  </main>
+
   <div v-else-if="role === 'Kasir'" class="kasir-only-shell">
     <KasirPage
       :employee-name="displayName"
       :employee-id="user?.id || ''"
       :language="language"
       :language-saving="languageSaving"
+      :outlet-branding="outletBranding"
+      :website-logo-url="outletProfile.logoUrl"
       @language-change="changeLanguage"
       @logout="logout"
     />
@@ -2294,13 +2916,20 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <header class="app-header">
       <a class="brand" href="#" @click.prevent="navigateTo(role === 'Kasir' ? 'kasir' : 'dashboard')">
-        <img :src="logoUrl" alt="" class="brand-logo" />
+        <img :src="outletProfile.logoUrl || logoUrl" :alt="activeOutletName || 'CTI POS'" class="brand-logo" />
         <span>
-          <strong>KoPinisi Hub</strong>
-          <small>{{ translate("Ruang Kerja Tim KoPinisi") }}</small>
+          <strong>{{ activeOutletName || "CTI POS" }}</strong>
         </span>
       </a>
       <div class="user-panel">
+        <button
+          v-if="role === 'superadmin' && activeOutletId"
+          class="secondary-button"
+          type="button"
+          @click="changeOutlet"
+        >
+          Ganti outlet
+        </button>
         <label class="language-control">
           <select
             :value="language"
@@ -2751,6 +3380,28 @@ onUnmounted(() => {
 
         <BookkeepingPage
           v-else-if="activePage === 'bookkeeping'"
+        />
+
+        <OutletProfilePage
+          v-else-if="activePage === 'outletProfile' && role === 'superadmin'"
+          :outlets="outletOptions"
+          :active-outlet-id="activeOutletId"
+          :outlet-name="outletProfile.name || activeOutletName"
+          :logo-url="outletProfile.logoUrl"
+          :loading="outletProfileLoading"
+          :saving="outletProfileSaving"
+          :error="outletProfileError"
+          @save="saveOutletProfile"
+        />
+
+        <ReceiptSettingsPage
+          v-else-if="activePage === 'receiptSettings' && role === 'superadmin'"
+          :outlet-name="activeOutletName"
+          :branding="outletBranding"
+          :loading="outletBrandingLoading"
+          :saving="outletBrandingSaving"
+          :error="outletBrandingError"
+          @save="saveOutletBranding"
         />
 
         <UsersPage

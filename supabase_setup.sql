@@ -2,6 +2,15 @@
 -- Jalankan seluruh SQL ini di Supabase Dashboard > SQL Editor.
 -- Semua timestamp diset oleh PostgreSQL (server), bukan browser/perangkat waiter.
 
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'cti_rpc_owner') then
+    execute 'create role cti_rpc_owner nologin inherit nosuperuser nobypassrls';
+  end if;
+  execute 'grant cti_rpc_owner to postgres';
+end;
+$$;
+
 create table if not exists public.inventory_sessions (
   id uuid primary key default gen_random_uuid(),
   area text not null default 'waiter',
@@ -3294,7 +3303,7 @@ begin
     )
   from jsonb_array_elements(p_menus) as menu(value)
   where trim(coalesce(menu.value ->> 'category', '')) <> ''
-  on conflict (name) do nothing;
+  on conflict do nothing;
 
   with menu_rows as (
     select
@@ -3897,30 +3906,6 @@ revoke all on function public.manage_kasir_menu_variant_group(text, text, text, 
   from public, anon;
 grant execute on function public.manage_kasir_menu_variant_group(text, text, text, text[])
   to authenticated;
-
-delete from public.products as product
-where product.recipe_area = 'barista'
-  and lower(trim(product.name)) = 'americano'
-  and not exists (
-    select 1
-    from public.order_items as item
-    where item.product_id = product.id
-  )
-  and not exists (
-    select 1
-    from public.kasir_promotions as promotion
-    where product.id = any(promotion.qualifying_product_ids)
-      or product.id = any(promotion.reward_product_ids)
-  )
-  and not exists (
-    select 1
-    from public.barista_recipes_shared as recipe
-    where recipe.recipe_area = product.recipe_area
-      and recipe.is_active
-      and not recipe.is_prep_recipe
-      and public.normalize_kasir_recipe_name(recipe.name)
-        = public.normalize_kasir_recipe_name(product.name)
-  );
 
 revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb, text) from public, anon;
 revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb) from public, anon;
@@ -4838,11 +4823,12 @@ begin
   end if;
 
   insert into public.inventory_daily_movements (
-    operational_date, area, items, updated_by, updated_by_name
+    outlet_id, operational_date, area, items, updated_by, updated_by_name
   ) values (
-    p_operational_date, p_area, latest_session_items, auth.uid(), v_updated_by_name
+    public.current_outlet_id(), p_operational_date, p_area, latest_session_items,
+    auth.uid(), v_updated_by_name
   )
-  on conflict (operational_date, area) do nothing;
+  on conflict (outlet_id, operational_date, area) do nothing;
 
   select items, updated_at
   into movement_items, movement_updated_at
@@ -7024,11 +7010,12 @@ begin
   end if;
 
   insert into public.attendance_location_settings (
-    id, latitude, longitude, radius_m, updated_by, updated_at
+    outlet_id, id, latitude, longitude, radius_m, updated_by, updated_at
   ) values (
-    true, p_latitude, p_longitude, p_radius_m, actor_id, now()
+    public.current_outlet_id(), true, p_latitude, p_longitude,
+    p_radius_m, actor_id, now()
   )
-  on conflict (id) do update
+  on conflict (outlet_id, id) do update
   set latitude = excluded.latitude,
       longitude = excluded.longitude,
       radius_m = excluded.radius_m,
@@ -8543,3 +8530,502 @@ revoke all on function public.checkout_kasir_reservation_order(
 grant execute on function public.checkout_kasir_reservation_order(
   uuid, text, text, jsonb, bigint, numeric, uuid, text, boolean
 ) to authenticated;
+
+-- The first outlet keeps existing rows. New outlets are created without operational data.
+
+begin;
+
+create table if not exists public.outlets (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(trim(name)) between 1 and 100),
+  settings jsonb not null default
+    '{"timezone":"Asia/Jakarta","currency":"IDR","receipt":{"copies":1}}'::jsonb
+    check (jsonb_typeof(settings) = 'object'),
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists outlets_name_ci_uidx
+  on public.outlets (lower(trim(name)));
+
+insert into public.outlets (id, name)
+values (
+  '8ad01250-848e-4e56-901a-14f0d7b6e001',
+  'KoPinisi Coffee & Eatery'
+)
+on conflict (id) do nothing;
+
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'cti_rpc_owner') then
+    execute 'create role cti_rpc_owner nologin inherit nosuperuser nobypassrls';
+  end if;
+end;
+$$;
+grant authenticated to cti_rpc_owner;
+grant usage, create on schema public to cti_rpc_owner;
+grant usage on schema auth to cti_rpc_owner;
+grant select (id, email, raw_app_meta_data, raw_user_meta_data)
+  on auth.users to cti_rpc_owner;
+grant usage, select, update on all sequences in schema public to cti_rpc_owner;
+
+create or replace function public.current_outlet_id()
+returns uuid
+language sql
+stable
+set search_path = public, pg_temp
+as $$
+  select case
+    when lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin'
+      then nullif(auth.jwt() -> 'app_metadata' ->> 'current_outlet_id', '')::uuid
+    else nullif(auth.jwt() -> 'app_metadata' ->> 'outlet_id', '')::uuid
+  end;
+$$;
+
+create or replace function public.enforce_current_outlet()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+  actor_outlet_id uuid := public.current_outlet_id();
+begin
+  if actor_outlet_id is null then
+    raise exception 'Pilih outlet sebelum mengakses data outlet.';
+  end if;
+
+  if tg_op = 'INSERT' then
+    if new.outlet_id is null then
+      new.outlet_id := actor_outlet_id;
+    elsif new.outlet_id <> actor_outlet_id then
+      raise exception 'Data tidak dapat dibuat di luar outlet aktif.';
+    end if;
+  elsif new.outlet_id is distinct from old.outlet_id
+    or old.outlet_id <> actor_outlet_id then
+    raise exception 'Data outlet tidak dapat dipindahkan atau diubah lintas outlet.';
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+declare
+  tenant_table text;
+  tenant_tables text[] := array[
+    'inventory_sessions',
+    'work_schedules',
+    'schedule_shift_swap_requests',
+    'schedule_leave_requests',
+    'attendance_records',
+    'attendance_location_settings',
+    'inventory_daily_movements',
+    'inventory_catalog_items',
+    'inventory_catalog_source_state',
+    'inventory_area_columns',
+    'barista_recipes_shared',
+    'categories',
+    'products',
+    'payment_methods',
+    'kasir_shifts',
+    'kasir_reservations',
+    'reservation_deposits',
+    'kasir_reservation_pending_orders',
+    'orders',
+    'order_items',
+    'kasir_preparation_orders',
+    'order_item_refunds',
+    'kasir_charges',
+    'kasir_promotions',
+    'order_promotions',
+    'order_charges',
+    'kasir_order_recipe_consumptions',
+    'ingredients',
+    'product_recipes',
+    'stock_movements'
+  ];
+begin
+  foreach tenant_table in array tenant_tables loop
+    execute format(
+      'alter table public.%I add column if not exists outlet_id uuid references public.outlets(id)',
+      tenant_table
+    );
+    -- This is a metadata-only backfill; don't revalidate historical rows or emit notifications.
+    execute format('alter table public.%I disable trigger user', tenant_table);
+    execute format(
+      'update public.%I set outlet_id = %L::uuid where outlet_id is null',
+      tenant_table,
+      '8ad01250-848e-4e56-901a-14f0d7b6e001'
+    );
+    execute format('alter table public.%I enable trigger user', tenant_table);
+    execute format(
+      'alter table public.%I alter column outlet_id set not null',
+      tenant_table
+    );
+    execute format('drop trigger if exists trg_enforce_current_outlet on public.%I', tenant_table);
+    execute format(
+      'create trigger trg_enforce_current_outlet before insert or update on public.%I '
+      'for each row execute function public.enforce_current_outlet()',
+      tenant_table
+    );
+    execute format(
+      'alter table public.%I enable row level security',
+      tenant_table
+    );
+    execute format(
+      'alter table public.%I force row level security',
+      tenant_table
+    );
+    execute format(
+      'create index if not exists %I on public.%I (outlet_id)',
+      tenant_table || '_outlet_id_idx',
+      tenant_table
+    );
+    execute format(
+      'drop policy if exists outlet_boundary on public.%I',
+      tenant_table
+    );
+    execute format(
+      'create policy outlet_boundary on public.%I as restrictive for all to authenticated '
+      'using (outlet_id = public.current_outlet_id()) '
+      'with check (outlet_id = public.current_outlet_id())',
+      tenant_table
+    );
+  end loop;
+end;
+$$;
+
+alter table public.schedule_shift_swap_requests
+  drop constraint if exists schedule_shift_swap_requests_week_start_fkey;
+alter table public.schedule_leave_requests
+  drop constraint if exists schedule_leave_requests_week_start_fkey;
+alter table public.work_schedules
+  drop constraint if exists work_schedules_pkey;
+alter table public.work_schedules
+  add constraint work_schedules_pkey primary key (outlet_id, week_start);
+alter table public.schedule_shift_swap_requests
+  add constraint schedule_shift_swap_requests_week_start_fkey
+  foreign key (outlet_id, week_start)
+  references public.work_schedules(outlet_id, week_start) on delete cascade;
+alter table public.schedule_leave_requests
+  add constraint schedule_leave_requests_week_start_fkey
+  foreign key (outlet_id, week_start)
+  references public.work_schedules(outlet_id, week_start) on delete cascade;
+
+alter table public.attendance_location_settings
+  drop constraint if exists attendance_location_settings_pkey;
+alter table public.attendance_location_settings
+  add constraint attendance_location_settings_pkey primary key (outlet_id, id);
+alter table public.inventory_daily_movements
+  drop constraint if exists inventory_daily_movements_pkey;
+alter table public.inventory_daily_movements
+  add constraint inventory_daily_movements_pkey
+  primary key (outlet_id, operational_date, area);
+drop index if exists public.inventory_sessions_date_area_shift_key;
+create unique index inventory_sessions_date_area_shift_key
+  on public.inventory_sessions (outlet_id, operational_date, area, shift);
+alter table public.inventory_catalog_items
+  drop constraint if exists inventory_catalog_items_area_name_key;
+alter table public.inventory_catalog_items
+  add constraint inventory_catalog_items_area_name_key
+  unique (outlet_id, area, name);
+alter table public.inventory_catalog_source_state
+  drop constraint if exists inventory_catalog_source_state_pkey;
+alter table public.inventory_catalog_source_state
+  add constraint inventory_catalog_source_state_pkey primary key (outlet_id, id);
+alter table public.inventory_area_columns
+  drop constraint if exists inventory_area_columns_pkey;
+alter table public.inventory_area_columns
+  add constraint inventory_area_columns_pkey primary key (outlet_id, area);
+alter table public.barista_recipes_shared
+  drop constraint if exists barista_recipes_shared_pkey;
+alter table public.barista_recipes_shared
+  add constraint barista_recipes_shared_pkey primary key (outlet_id, id);
+
+alter table public.categories drop constraint if exists categories_name_key;
+create unique index if not exists categories_outlet_name_uidx
+  on public.categories (outlet_id, name);
+alter table public.kasir_promotions drop constraint if exists kasir_promotions_code_key;
+create unique index if not exists kasir_promotions_outlet_code_uidx
+  on public.kasir_promotions (outlet_id, code);
+drop index if exists public.payment_methods_title_ci_uidx;
+create unique index payment_methods_title_ci_uidx
+  on public.payment_methods (outlet_id, lower(trim(title)));
+drop index if exists public.products_shared_recipe_id_uidx;
+create unique index products_shared_recipe_id_uidx
+  on public.products (outlet_id, recipe_area, shared_recipe_id)
+  where shared_recipe_id is not null;
+
+create or replace function public.enqueue_push_notification(
+  p_event_key text,
+  p_recipient_user_id uuid,
+  p_title text,
+  p_body text,
+  p_data jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_outlet_id uuid := public.current_outlet_id();
+  recipient_metadata jsonb;
+  recipient_outlet_id uuid;
+begin
+  if auth.role() not in ('service_role', 'supabase_admin') then
+    if actor_outlet_id is null then
+      return;
+    end if;
+
+    select raw_app_meta_data
+    into recipient_metadata
+    from auth.users
+    where id = p_recipient_user_id;
+
+    if not found then
+      return;
+    end if;
+
+    recipient_outlet_id := case
+      when lower(coalesce(recipient_metadata ->> 'role', '')) = 'superadmin'
+        then nullif(recipient_metadata ->> 'current_outlet_id', '')::uuid
+      else nullif(recipient_metadata ->> 'outlet_id', '')::uuid
+    end;
+    if recipient_outlet_id is distinct from actor_outlet_id then
+      return;
+    end if;
+  end if;
+
+  insert into public.push_notification_outbox(
+    event_key, recipient_user_id, title, body, data
+  )
+  values (
+    p_event_key, p_recipient_user_id, p_title, p_body, coalesce(p_data, '{}'::jsonb)
+  )
+  on conflict (event_key) do nothing;
+end;
+$$;
+
+create or replace function public.complete_kasir_preparation_order(p_ticket_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_outlet_id uuid := public.current_outlet_id();
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  ticket_row public.kasir_preparation_orders%rowtype;
+  recipient record;
+begin
+  if actor_id is null or actor_outlet_id is null
+    or actor_role not in ('barista', 'kitchen') then
+    raise exception 'Hanya role Barista atau Kitchen yang dapat menyelesaikan pesanan.';
+  end if;
+
+  select * into ticket_row
+  from public.kasir_preparation_orders
+  where id = p_ticket_id
+    and outlet_id = actor_outlet_id
+  for update;
+  if not found then
+    raise exception 'Pesanan tidak ditemukan.';
+  end if;
+  if ticket_row.station <> actor_role then
+    raise exception 'Pesanan ini bukan untuk bagian kamu.';
+  end if;
+
+  if ticket_row.status = 'pending' then
+    update public.kasir_preparation_orders
+    set status = 'completed',
+        completed_at = now(),
+        completed_by = actor_id
+    where id = ticket_row.id
+      and outlet_id = actor_outlet_id
+    returning * into ticket_row;
+
+    for recipient in
+      select distinct recipient_user_id, id as previous_notification_tag
+      from public.push_notification_outbox
+      where data ->> 'page' = 'orders'
+        and data ->> 'preparation_order_id' = ticket_row.id::text
+    loop
+      perform public.enqueue_push_notification(
+        'kasir-preparation-cancel:' || ticket_row.id::text || ':' || recipient.recipient_user_id::text,
+        recipient.recipient_user_id,
+        'Pesanan selesai',
+        'Pesanan #' || coalesce(ticket_row.display_order_number::text, ticket_row.order_id::text) || ' sudah selesai dibuat.',
+        jsonb_build_object(
+          'page', 'orders',
+          'action', 'cancel_preparation_order',
+          'preparation_order_id', ticket_row.id::text,
+          'previous_notification_tag', recipient.previous_notification_tag::text
+        )
+      );
+    end loop;
+  end if;
+
+  return to_jsonb(ticket_row);
+end;
+$$;
+
+do $$
+declare
+  tenant_table text;
+  tenant_tables text[] := array[
+    'inventory_sessions',
+    'work_schedules',
+    'schedule_shift_swap_requests',
+    'schedule_leave_requests',
+    'attendance_records',
+    'attendance_location_settings',
+    'inventory_daily_movements',
+    'inventory_catalog_items',
+    'inventory_catalog_source_state',
+    'inventory_area_columns',
+    'barista_recipes_shared',
+    'categories',
+    'products',
+    'payment_methods',
+    'kasir_shifts',
+    'kasir_reservations',
+    'reservation_deposits',
+    'kasir_reservation_pending_orders',
+    'orders',
+    'order_items',
+    'kasir_preparation_orders',
+    'order_item_refunds',
+    'kasir_charges',
+    'kasir_promotions',
+    'order_promotions',
+    'order_charges',
+    'kasir_order_recipe_consumptions',
+    'ingredients',
+    'product_recipes',
+    'stock_movements'
+  ];
+begin
+  foreach tenant_table in array tenant_tables loop
+    execute format(
+      'drop policy if exists outlet_rpc_scope on public.%I',
+      tenant_table
+    );
+    execute format(
+      'create policy outlet_rpc_scope on public.%I as permissive for all to cti_rpc_owner '
+      'using (outlet_id = public.current_outlet_id()) '
+      'with check (outlet_id = public.current_outlet_id())',
+      tenant_table
+    );
+    execute format(
+      'grant all privileges on public.%I to cti_rpc_owner',
+      tenant_table
+    );
+  end loop;
+end;
+$$;
+
+grant select, insert, update on public.inventory_sessions to authenticated;
+grant select, insert, update on public.work_schedules to authenticated;
+
+grant select on public.push_notification_outbox to cti_rpc_owner;
+drop policy if exists outlet_rpc_scope on public.push_notification_outbox;
+create policy outlet_rpc_scope on public.push_notification_outbox
+as permissive for select to cti_rpc_owner
+using (true);
+
+grant select, insert, update, delete
+  on public.push_notification_devices to cti_rpc_owner;
+drop policy if exists outlet_rpc_scope on public.push_notification_devices;
+create policy outlet_rpc_scope on public.push_notification_devices
+as permissive for all to cti_rpc_owner
+using (user_id = auth.uid())
+with check (user_id = auth.uid());
+
+alter table public.outlets enable row level security;
+alter table public.outlets force row level security;
+grant select on public.outlets to authenticated;
+grant all on public.outlets to service_role;
+drop policy if exists outlet_directory_read on public.outlets;
+create policy outlet_directory_read on public.outlets
+for select to authenticated
+using (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin'
+  or id = public.current_outlet_id()
+);
+
+drop policy if exists "attendance users can read own photos and admin all" on storage.objects;
+create policy "attendance users can read own photos and admin all"
+on storage.objects for select to authenticated
+using (
+  bucket_id = 'attendance-photos'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'kasir'
+  and (
+    (storage.foldername(name))[1] = auth.uid()::text
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+      and exists (
+        select 1
+        from public.attendance_records
+        where clock_in_photo_path = name or clock_out_photo_path = name
+      )
+    )
+  )
+);
+
+drop policy if exists "attendance admins can delete photos" on storage.objects;
+create policy "attendance admins can delete photos"
+on storage.objects for delete to authenticated
+using (
+  bucket_id = 'attendance-photos'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  and exists (
+    select 1
+    from public.attendance_records
+    where clock_in_photo_path = name or clock_out_photo_path = name
+  )
+);
+
+update auth.users
+set raw_app_meta_data = (
+  coalesce(raw_app_meta_data, '{}'::jsonb) - 'outlet_id' - 'current_outlet_id'
+) || case
+  when lower(coalesce(raw_app_meta_data ->> 'role', '')) = 'superadmin' then '{}'::jsonb
+  else jsonb_build_object('outlet_id', '8ad01250-848e-4e56-901a-14f0d7b6e001')
+end
+where coalesce(raw_app_meta_data ->> 'outlet_id', '') = '';
+
+grant cti_rpc_owner to postgres;
+
+do $$
+declare
+  function_signature text;
+begin
+  for function_signature in
+    select procedure.oid::regprocedure::text
+    from pg_proc as procedure
+    join pg_namespace as namespace on namespace.oid = procedure.pronamespace
+    where namespace.nspname = 'public'
+      and procedure.prosecdef
+      and procedure.proowner <> (
+        select role.oid from pg_roles as role where role.rolname = 'cti_rpc_owner'
+      )
+      and procedure.proname not in (
+        'claim_push_notification_outbox',
+        'enqueue_push_notification',
+        'enqueue_kasir_preparation_order',
+        'enqueue_shift_swap_push_notifications',
+        'enqueue_leave_push_notifications',
+        'wake_push_notification_worker',
+        'purge_completed_kasir_preparation_orders'
+      )
+  loop
+    execute format('alter function %s owner to cti_rpc_owner', function_signature);
+  end loop;
+end;
+$$;
+
+revoke cti_rpc_owner from postgres;
+
+commit;

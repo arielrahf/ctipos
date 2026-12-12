@@ -102,12 +102,66 @@ test("customer thermal receipt includes payment totals and wraps long item names
 
   assert.match(receipt, /NOTA PEMBAYARAN/);
   assert.match(receipt, /NOTA PEMBAYARAN\nNomor Pesanan: #7/);
-  assert.match(receipt, /Tanggal: 22\/11\/26\nWaktu: 11\.30\.00/);
-  assert.match(receipt, /Waktu: 11\.30\.00\n-+/);
+  assert.match(receipt, /Tanggal\s+22\/11\/26\nWaktu\s+11\.30\.00/);
+  assert.match(receipt, /Waktu\s+11\.30\.00\n-+/);
   assert.match(receipt, /Kopi Susu Gula Aren Extra\nShot/);
-  assert.match(receipt, /Uang diterima: Rp30\.000/);
-  assert.match(receipt, /Kembalian: Rp6\.000/);
+  assert.match(receipt, /Uang diterima\s+Rp30\.000/);
+  assert.match(receipt, /Kembalian\s+Rp6\.000/);
   assert.ok(receipt.split("\n").every(line => line.length <= 32));
+});
+
+test("customer item and total lines align descriptions left and amounts right", () => {
+  const receipt = formatCustomerReceipt({
+    subtotal: 10000,
+    total: 10000,
+    items: [{ name: "Americano", quantity: 1, price: 10000, subtotal: 10000 }]
+  });
+  const lines = receipt.split("\n");
+
+  assert.match(lines.find(line => line.startsWith("1 x Americano")), /^1 x Americano\s+Rp10\.000$/);
+  assert.match(lines.find(line => line.startsWith("Subtotal")), /^Subtotal\s+Rp10\.000$/);
+  assert.match(lines.find(line => line.startsWith("TOTAL")), /^TOTAL\s+Rp10\.000$/);
+});
+
+test("custom outlet branding is used across customer, refund, and shift receipts", () => {
+  const branding = {
+    name: "Outlet Cawang",
+    tagline: "Kopi untuk semua",
+    address: "Jl. Raya Cawang 12",
+    phone: "+62 812-3456-7890",
+    wifi: "cawang-wifi",
+    instagram: "cawangcoffee",
+    footer: "Sampai jumpa"
+  };
+  const order = {
+    displayOrderNumber: 11,
+    customerName: "Dina",
+    orderType: "Dine In",
+    subtotal: 18000,
+    total: 18000,
+    items: [{ name: "Americano", quantity: 1, subtotal: 18000 }]
+  };
+  const textReceipt = formatCustomerReceipt(order, 58, branding);
+  const printedReceipt = printableText(
+    formatCustomerReceiptEscPos(order, null, 58, null, false, branding)
+  );
+  const refundReceipt = printableText(formatRefundReceiptEscPos(order, null, 58, branding));
+  const shiftReceipt = printableText(formatShiftReceiptEscPos({}, 58, branding));
+
+  for (const receipt of [textReceipt, printedReceipt, refundReceipt, shiftReceipt]) {
+    assert.match(receipt, /Outlet Cawang/);
+    assert.match(receipt, /Jl\. Raya Cawang 12/);
+    assert.match(receipt, /\+62 812-3456-7890/);
+    assert.doesNotMatch(receipt, /KoPinisi Coffee|Bonjotan/);
+  }
+  assert.match(textReceipt, /Sampai jumpa/);
+  assert.match(textReceipt, /cawang-wifi/);
+  assert.match(printedReceipt, /cawangcoffee/);
+  for (const receipt of [refundReceipt, shiftReceipt]) {
+    assert.match(receipt, /Sampai jumpa/);
+    assert.match(receipt, /cawang-wifi/);
+    assert.match(receipt, /cawangcoffee/);
+  }
 });
 
 test("customer receipts show promotion discounts and free item quantities", () => {
@@ -127,7 +181,7 @@ test("customer receipts show promotion discounts and free item quantities", () =
   });
 
   assert.match(receipt, /1 item gratis/);
-  assert.match(receipt, /Diskon\/Promo \(BUY2GET1\):\n-Rp5\.000/);
+  assert.match(receipt, /Diskon\/Promo \(BUY2GET1\)\s+-Rp5\.000/);
 });
 
 test("customer receipts show reservation deposit applied and remaining payment", () => {
@@ -147,10 +201,10 @@ test("customer receipts show reservation deposit applied and remaining payment",
   const textReceipt = formatCustomerReceipt(order);
   const thermalReceipt = printableText(formatCustomerReceiptEscPos(order));
 
-  assert.match(textReceipt, /Pelanggan: UII - Ariel/);
-  assert.match(textReceipt, /DP reservasi dipakai: Rp100\.000/);
-  assert.match(textReceipt, /Perlu dibayar: Rp400\.000/);
-  assert.ok(textReceipt.indexOf("**SUCCESS**") > textReceipt.indexOf("Perlu dibayar: Rp400.000"));
+  assert.match(textReceipt, /Pelanggan\s+UII - Ariel/);
+  assert.match(textReceipt, /DP reservasi dipakai\s+Rp100\.000/);
+  assert.match(textReceipt, /Perlu dibayar\s+Rp400\.000/);
+  assert.ok(textReceipt.indexOf("**SUCCESS**") > textReceipt.indexOf("Perlu dibayar"));
   assert.match(thermalReceipt, /Pelanggan\s+UII - Ariel/);
   assert.match(thermalReceipt, /DP reservasi dipakai\s+Rp 100\.000/);
   assert.match(thermalReceipt, /Perlu dibayar\s+Rp 400\.000/);
@@ -190,7 +244,7 @@ test("customer copy can omit feedback QR while keeping the main receipt footer",
   assert.match(simpleText, /DP reservasi dipakai\s+Rp 5\.000/);
   assert.match(simpleText, /Perlu dibayar\s+Rp 20\.000/);
   assert.doesNotMatch(simpleText, /Saran & Kritik|Pendapat anda sangat berarti/);
-  assert.match(simpleText, /Wifi Password: bugis510/);
+  assert.match(simpleText, /Kata sandi Wi-Fi: bugis510/);
   assert.match(simpleText, /Instagram: kopinisijogja/);
   assert.ok(simpleText.indexOf("**SUCCESS**") > simpleText.indexOf("Instagram: kopinisijogja"));
   assert.ok(simpleText.trimEnd().endsWith("**SUCCESS**"));
@@ -236,7 +290,7 @@ test("reservation receipts combine reservation and customer names", () => {
     }]
   };
 
-  assert.match(formatCustomerReceipt(order), /Pelanggan: UII - Ariel/);
+  assert.match(formatCustomerReceipt(order), /Pelanggan\s+UII - Ariel/);
   assert.match(printableText(formatCustomerReceiptEscPos(order)), /Pelanggan\s+UII - Ariel/);
   assert.match(formatCrewTicket(order), /Pelanggan\s+UII - Ariel/);
   assert.match(printableText(formatCrewTicketEscPos(order)), /Pelanggan\s+UII - Ariel/);
@@ -262,7 +316,7 @@ test("customer receipt includes centered address and charge percentages", () => 
 
   assert.match(textReceipt, /Jl\. Bonjotan 2, Sardonoharjo/);
   assert.match(textReceipt, /Ngaglik, Kab\. Sleman/);
-  assert.match(textReceipt, /PPN \(10%\): Rp1\.000/);
+  assert.match(textReceipt, /PPN \(10%\)\s+Rp1\.000/);
   assert.match(thermalReceipt, /Jl\. Bonjotan 2, Sardonoharjo/);
   assert.match(thermalReceipt, /Ngaglik, Kab\. Sleman/);
   assert.match(thermalReceipt, /PPN \(10%\)/);
@@ -302,6 +356,20 @@ test("customer ESC/POS receipt includes a raster logo, feedback QR, and styled p
   assert.match(text, /Pendapat anda sangat berarti\s+bagi kami \^_\^/);
   assert.match(text, /\*\*SUCCESS\*\*/);
   assert.doesNotMatch(text, /Terima kasih/);
+});
+
+test("customer ESC/POS receipt can omit its logo independently", () => {
+  const receipt = formatCustomerReceiptEscPos(
+    { displayOrderNumber: 8, subtotal: 1000, total: 1000, items: [] },
+    { widthBytes: 48, height: 8, data: new Uint8Array(48 * 8).fill(0x80) },
+    58,
+    null,
+    false,
+    { name: "Outlet Tes", receiptLayouts: { customer: { logoEnabled: false } } }
+  );
+
+  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 0);
+  assert.match(printableText(receipt), /Outlet Tes/);
 });
 
 test("refund receipt prints only refunded items and omits customer payment details", () => {
@@ -347,7 +415,9 @@ test("refund receipt prints only refunded items and omits customer payment detai
   assert.match(text, /Alasan\s+Pesanan salah/);
   assert.equal(text.match(/Pesanan salah/g)?.length, 1);
   assert.match(text, /Total Refund\s+Rp 30\.000/);
-  assert.doesNotMatch(text, /Metode|Uang diterima|Kembalian|Wifi Password|Instagram/);
+  assert.doesNotMatch(text, /Metode|Uang diterima|Kembalian/);
+  assert.match(text, /Kata sandi Wi-Fi: bugis510/);
+  assert.match(text, /Instagram: kopinisijogja/);
   assert.ok(containsBytes(receipt, [0x1d, 0x76, 0x30, 0]));
   assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 5);
   assert.ok(containsBytes(receipt, [
@@ -489,7 +559,7 @@ test("customer QRIS receipt omits cash received and change fields in preview and
     data: new Uint8Array(48 * 40).fill(0x80)
   }));
 
-  assert.match(preview, /Metode: QRIS/);
+  assert.match(preview, /Metode\s+QRIS/);
   assert.match(printed, /Metode\s+QRIS/);
   assert.doesNotMatch(preview, /Uang diterima|Kembalian/);
   assert.doesNotMatch(printed, /Uang diterima|Kembalian/);
@@ -516,6 +586,23 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
   assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
+});
+
+test("crew ESC/POS ticket prints only the outlet logo slot and name from branding", () => {
+  const text = printableText(formatCrewTicketEscPos(
+    { items: [] },
+    58,
+    {
+      name: "Outlet Cawang",
+      address: "Jl. Raya Cawang 12",
+      wifi: "cawang-wifi",
+      instagram: "cawangcoffee",
+      footer: "Sampai jumpa"
+    }
+  ));
+
+  assert.match(text, /Outlet Cawang/);
+  assert.doesNotMatch(text, /Jl\. Raya Cawang|cawang-wifi|cawangcoffee|Sampai jumpa/);
 });
 
 test("crew tickets group drinks before food regardless of cart order", () => {
@@ -584,7 +671,7 @@ test("shift receipt separates pre-tax sales, tax, payment details, and final tot
       "DETAIL TRANSAKSI",
       "ITEM TERJUAL PER PRODUK",
       "RINCIAN DISKON/PROMO",
-      "RINCIAN PAJAK",
+      "RINCIAN PAJAK & ADDITIONAL FEE",
       "DETAIL PEMBAYARAN",
       "TOTAL TRANSAKSI"
     ]) {
@@ -592,7 +679,7 @@ test("shift receipt separates pre-tax sales, tax, payment details, and final tot
     }
     assert.match(text, /Tax Service \(5%\)\s+Rp 1\.500/);
     assert.match(text, /PPN \(10%\)\s+Rp 3\.150/);
-    assert.match(text, /Total Pajak\s+Rp 4\.650/);
+    assert.match(text, /Total Pajak & Additional Fee\s+Rp 4\.650/);
     assert.match(text, /Total Transaksi Bersih\s+Rp 30\.000/);
     assert.ok(text.indexOf("DETAIL PEMBAYARAN") < text.indexOf("TOTAL TRANSAKSI"));
     assert.ok(text.indexOf("TOTAL TRANSAKSI") < text.indexOf("Total Setelah Pajak"));
@@ -604,6 +691,19 @@ test("shift receipt separates pre-tax sales, tax, payment details, and final tot
     assert.match(text, /Americano.*x 2/);
     assert.ok(text.split("\n").every(line => line.length <= columns));
   }
+});
+
+test("shift ESC/POS receipt can omit its logo while keeping outlet identity", () => {
+  const receipt = formatShiftReceiptEscPos(
+    {},
+    58,
+    { name: "Outlet Tes", receiptLayouts: { shift: { logoEnabled: false } } },
+    { widthBytes: 48, height: 8, data: new Uint8Array(48 * 8).fill(0x80) }
+  );
+
+  assert.equal(countByteSequence(receipt, [0x1d, 0x76, 0x30, 0]), 0);
+  assert.match(printableText(receipt), /Outlet Tes/);
+  assert.match(printableText(receipt), /REKAP END SHIFT/);
 });
 
 test("shift receipt prints the discount total below sold items and promotion details", () => {
@@ -680,6 +780,139 @@ test("shift receipt separates sold items, adds spacing, and omits the total for 
   );
   assert.doesNotMatch(itemSection, /Bersih/);
   assert.doesNotMatch(text, /Banana Coffee Frappe x 1\n@Rp 35\.000\nTotal/);
+});
+
+test("receipt templates reorder and hide sections independently without changing transaction values", () => {
+  const receiptLayouts = {
+    customer: {
+      sectionOrder: ["totals", "items", "message", "branding", "orderInfo", "footer", "feedback", "status"],
+      hiddenSections: ["branding", "orderInfo", "footer", "feedback", "status"],
+      customText: "Pesan customer"
+    },
+    crew: {
+      sectionOrder: ["message", "items", "orderInfo", "branding", "notice"],
+      hiddenSections: ["notice"],
+      customText: "Catatan barista"
+    },
+    shift: {
+      sectionOrder: ["total", "items", "branding", "shiftInfo", "cashManagement", "transactionSummary", "promotions", "charges", "payments", "footer", "message"],
+      hiddenSections: ["transactionSummary", "promotions", "charges", "payments", "footer"],
+      customText: "Catatan shift"
+    },
+    refund: {
+      sectionOrder: ["message", "total", "items", "orderInfo", "branding", "footer"],
+      hiddenSections: ["branding", "footer"],
+      customText: "Catatan refund"
+    }
+  };
+  const branding = { name: "Outlet Tes", receiptLayouts };
+  const customerOrder = {
+    id: "order-1",
+    displayOrderNumber: "001",
+    createdAt: "2026-11-22T04:30:00.000Z",
+    customerName: "Dina",
+    orderType: "Dine In",
+    paymentMethodTitle: "Tunai",
+    subtotal: 12000,
+    total: 12000,
+    items: [{ name: "Americano", quantity: 1, price: 12000, subtotal: 12000 }]
+  };
+  const customerReceipt = formatCustomerReceipt(customerOrder, 58, branding);
+  assert.ok(customerReceipt.indexOf("TOTAL") < customerReceipt.indexOf("Americano"));
+  assert.ok(customerReceipt.includes("Pesan customer"));
+  assert.ok(!customerReceipt.includes("Outlet Tes"));
+  assert.ok(!customerReceipt.includes("Saran & Kritik"));
+  const customerEscPos = printableText(formatCustomerReceiptEscPos(
+    customerOrder,
+    null,
+    58,
+    null,
+    false,
+    branding
+  ));
+  assert.ok(customerEscPos.indexOf("Total") < customerEscPos.indexOf("Americano"));
+  assert.ok(customerEscPos.includes("Pesan customer"));
+  assert.ok(!customerEscPos.includes("Outlet Tes"));
+
+  const crewReceipt = formatCrewTicket({
+    ...customerOrder,
+    items: [{ name: "Americano", quantity: 1, notes: "Less sugar" }]
+  }, 58, branding);
+  assert.ok(crewReceipt.indexOf("Catatan barista") < crewReceipt.indexOf("Americano"));
+  assert.ok(!crewReceipt.includes("INI BUKAN STRUK"));
+  assert.ok(crewReceipt.includes("Less sugar"));
+  const crewEscPos = printableText(formatCrewTicketEscPos({
+    ...customerOrder,
+    items: [{ name: "Americano", quantity: 1, notes: "Less sugar" }]
+  }, 58, branding));
+  assert.ok(crewEscPos.indexOf("Catatan barista") < crewEscPos.indexOf("Americano"));
+  assert.ok(!crewEscPos.includes("INI BUKAN STRUK"));
+
+  const shiftReceipt = printableText(formatShiftReceiptEscPos({
+    employeeName: "Dina",
+    startedAt: "2026-11-22T01:00:00.000Z",
+    endedAt: "2026-11-22T09:00:00.000Z",
+    endShiftReport: {
+      itemSales: [{ name: "Americano", quantity: 1, amount: 12000, unitPrice: 12000 }],
+      paymentTotals: [{ title: "Tunai", amount: 12000 }],
+      chargeTotals: []
+    }
+  }, 58, branding));
+  assert.ok(shiftReceipt.indexOf("TOTAL TRANSAKSI") < shiftReceipt.indexOf("Americano"));
+  assert.ok(shiftReceipt.includes("Catatan shift"));
+  assert.ok(!shiftReceipt.includes("DETAIL TRANSAKSI"));
+
+  const refundReceipt = printableText(formatRefundReceiptEscPos({
+    id: "order-2",
+    displayOrderNumber: "002",
+    customer_name: "Dina",
+    order_type: "Dine In",
+    created_at: "2026-11-22T04:30:00.000Z",
+    order_items: [{
+      id: "item-1",
+      product_name: "Americano",
+      quantity: 1,
+      price: 12000,
+      subtotal: 12000,
+      order_item_refunds: [{
+        id: "refund-1",
+        quantity: 1,
+        amount: 12000,
+        reason: "Pesanan tidak sesuai",
+        created_at: "2026-11-22T04:35:00.000Z"
+      }]
+    }]
+  }, null, 58, branding));
+  assert.ok(refundReceipt.indexOf("Catatan refund") < refundReceipt.indexOf("Total Refund"));
+  assert.ok(!refundReceipt.includes("Outlet Tes"));
+});
+
+test("customer and crew order identity fields can be hidden independently", () => {
+  const branding = {
+    name: "Outlet Tes",
+    receiptLayouts: {
+      customer: { hiddenSections: ["date", "customer"] },
+      crew: { hiddenSections: ["orderType"] }
+    }
+  };
+  const order = {
+    displayOrderNumber: "007",
+    createdAt: "2026-11-22T04:30:00.000Z",
+    customerName: "Dina",
+    orderType: "Dine In",
+    items: [{ name: "Americano", quantity: 1 }]
+  };
+
+  const customerReceipt = formatCustomerReceipt(order, 58, branding);
+  assert.ok(customerReceipt.includes("Nomor Pesanan: #007"));
+  assert.doesNotMatch(customerReceipt, /Tanggal\s+22\/11\/26/);
+  assert.ok(!customerReceipt.includes("Pelanggan"));
+  assert.match(customerReceipt, /Jenis\s+Dine In/);
+
+  const crewReceipt = formatCrewTicket(order, 58, branding);
+  assert.ok(crewReceipt.includes("Nomor Pesanan"));
+  assert.ok(crewReceipt.includes("Pelanggan"));
+  assert.ok(!crewReceipt.includes("Jenis pesanan"));
 });
 
 test("receipt layouts adapt to the selected paper width", () => {

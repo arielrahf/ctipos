@@ -1,5 +1,25 @@
+import {
+  LEGACY_OUTLET_BRANDING,
+  normalizeOutletBranding
+} from "./outletBranding.js";
+import { normalizeReceiptLayouts } from "./receiptLayouts.js";
+
+function getReceiptLayout(outletBranding, type) {
+  return normalizeReceiptLayouts(
+    outletBranding?.receiptLayouts,
+    typeof outletBranding?.logoUrl === "string" ? outletBranding.logoUrl : ""
+  )[type];
+}
+
+function forEachReceiptSection(layout, sections) {
+  for (const sectionId of layout.sectionOrder) {
+    if (layout.hiddenSections.includes(sectionId)) continue;
+    sections[sectionId]?.();
+  }
+}
+
 const PAPER_COLUMNS = 32;
-export const CUSTOMER_RECEIPT_ADDRESS = "Jl. Bonjotan 2, Sardonoharjo, Ngaglik, Kab. Sleman";
+export const CUSTOMER_RECEIPT_ADDRESS = LEGACY_OUTLET_BRANDING.address;
 const PAPER_FORMATS = {
   58: { columns: 32, widthDots: 384 },
   75: { columns: 42, widthDots: 512 },
@@ -280,8 +300,7 @@ function addWrapped(lines, value, width = PAPER_COLUMNS) {
 }
 
 function addAmount(lines, label, amount, width = PAPER_COLUMNS) {
-  const value = `${label}: ${formatCurrency(amount)}`;
-  lines.push(...wrapText(value, width));
+  lines.push(...pairLines(label, formatCurrency(amount), width));
 }
 
 function pairLines(label, value, width = PAPER_COLUMNS) {
@@ -297,8 +316,12 @@ function crewNote(note) {
   return formatOrderItemNote(note);
 }
 
-export function formatCustomerReceipt(order, paperWidthMm = 58) {
+export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding = {}) {
   const columns = getThermalPaperFormat(paperWidthMm).columns;
+  const branding = normalizeOutletBranding(
+    outletBranding,
+    outletBranding?.name || LEGACY_OUTLET_BRANDING.name
+  );
   const items = Array.isArray(order?.order_items)
     ? order.order_items
     : Array.isArray(order?.items) ? order.items : [];
@@ -312,74 +335,94 @@ export function formatCustomerReceipt(order, paperWidthMm = 58) {
   const discountAmount = Math.max(0, Number(field(order, "discountAmount", "discount_amount")) || 0);
   const promoCode = field(order, "promoCode", "promo_code") ||
     order?.order_promotions?.[0]?.code || "";
-  const lines = [
-    centerText("KoPinisi Coffee & Eatery", columns),
-    ...wrapText(CUSTOMER_RECEIPT_ADDRESS, columns).map(line => centerText(line, columns)),
-    centerText("+62 815-1842-000", columns),
-    centerText("NOTA PEMBAYARAN", columns),
-    ...wrapText(`Nomor Pesanan: #${orderNumber}`, columns),
-    ...wrapText(`Tanggal: ${formatReceiptDate(field(order, "createdAt", "created_at"))}`, columns),
-    ...wrapText(`Waktu: ${formatReceiptTime(field(order, "createdAt", "created_at"))}`, columns),
-    "-".repeat(columns)
-  ];
-
-  addWrapped(lines, `Pelanggan: ${formatReceiptCustomerName(order) || "—"}`, columns);
-  addWrapped(lines, `Jenis: ${field(order, "orderType", "order_type") || "—"}`, columns);
-  addWrapped(lines, `Metode: ${field(order, "paymentMethodTitle", "payment_method_title") || "—"}`, columns);
-  lines.push("-".repeat(columns));
-
-  for (const item of items) {
-    const quantity = Number(item.quantity) || 0;
-    addWrapped(lines, `${quantity} x ${itemName(item)}`, columns);
-    addWrapped(lines, `  ${formatCurrency(itemSubtotal(item))}`, columns);
-    const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
-    addWrapped(lines, `  @${formatCurrency(unitPrice)}`, columns);
-    const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
-    if (freeQuantity > 0) addWrapped(lines, `  ${freeQuantity} item gratis`, columns);
-    const note = formatOrderItemNote(item.notes);
-    if (note) addWrapped(lines, `  ${note}`, columns);
-    const refunded = refundedQuantity(item);
-    if (refunded) addWrapped(lines, `  Refund ${refunded} item`, columns);
-  }
-
-  lines.push("-".repeat(columns));
-  addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0), columns);
-  if (discountAmount > 0) {
-    addWrapped(
-      lines,
-      `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}: -${formatCurrency(discountAmount)}`,
-      columns
-    );
-  }
-  if (charges.length) {
-    for (const charge of charges) {
-      addAmount(lines, chargeLabel(charge), charge.amount, columns);
+  const layout = getReceiptLayout(outletBranding, "customer");
+  const lines = [];
+  forEachReceiptSection(layout, {
+    branding: () => {
+      lines.push(...wrapText(branding.name, columns).map(line => centerText(line, columns)));
+      if (branding.tagline) lines.push(...wrapText(branding.tagline, columns).map(line => centerText(line, columns)));
+      if (branding.address) lines.push(...wrapText(branding.address, columns).map(line => centerText(line, columns)));
+      if (branding.phone) lines.push(...wrapText(branding.phone, columns).map(line => centerText(line, columns)));
+    },
+    orderNumber: () => {
+      lines.push(centerText("NOTA PEMBAYARAN", columns));
+      lines.push(...wrapText(`Nomor Pesanan: #${orderNumber}`, columns));
+    },
+    date: () => {
+      lines.push(...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns));
+    },
+    time: () => {
+      lines.push(...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")), columns));
+      lines.push("-".repeat(columns));
+    },
+    customer: () => {
+      lines.push(...pairLines("Pelanggan", formatReceiptCustomerName(order) || "—", columns));
+    },
+    orderType: () => {
+      lines.push(...pairLines("Jenis", field(order, "orderType", "order_type") || "—", columns));
+      lines.push(...pairLines("Metode", field(order, "paymentMethodTitle", "payment_method_title") || "—", columns));
+      lines.push("-".repeat(columns));
+    },
+    items: () => {
+      for (const item of items) {
+        const quantity = Number(item.quantity) || 0;
+        lines.push(...pairLines(`${quantity} x ${itemName(item)}`, formatCurrency(itemSubtotal(item)), columns));
+        const unitPrice = item.price ?? (quantity ? itemSubtotal(item) / quantity : 0);
+        addWrapped(lines, `  @${formatCurrency(unitPrice)}`, columns);
+        const freeQuantity = Number(item.promoFreeQuantity ?? item.promo_free_quantity) || 0;
+        if (freeQuantity > 0) addWrapped(lines, `  ${freeQuantity} item gratis`, columns);
+        const note = formatOrderItemNote(item.notes);
+        if (note) addWrapped(lines, `  ${note}`, columns);
+        const refunded = refundedQuantity(item);
+        if (refunded) addWrapped(lines, `  Refund ${refunded} item`, columns);
+      }
+      lines.push("-".repeat(columns));
+    },
+    totals: () => {
+      addAmount(lines, "Subtotal", order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0), columns);
+      if (discountAmount > 0) {
+        lines.push(...pairLines(
+          `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}`,
+          `-${formatCurrency(discountAmount)}`,
+          columns
+        ));
+      }
+      if (charges.length) {
+        for (const charge of charges) addAmount(lines, chargeLabel(charge), charge.amount, columns);
+      } else {
+        if (Number(order.tax)) addAmount(lines, "Tax", order.tax, columns);
+        if (Number(order.additional_fee)) addAmount(lines, "Biaya tambahan", order.additional_fee, columns);
+      }
+      addAmount(lines, "TOTAL", order.total, columns);
+      if (depositApplied > 0) {
+        addAmount(lines, "DP reservasi dipakai", depositApplied, columns);
+        addAmount(lines, "Perlu dibayar", amountDue, columns);
+      }
+      if (totalRefunded) {
+        addAmount(lines, "Sudah direfund", totalRefunded, columns);
+        addAmount(lines, "Sisa setelah refund", Math.max(0, Number(order.total) - totalRefunded), columns);
+      }
+      if (isCashPayment(order)) {
+        addAmount(lines, "Uang diterima", field(order, "cashReceived", "cash_received"), columns);
+        addAmount(lines, "Kembalian", field(order, "changeDue", "change_due"), columns);
+      }
+      lines.push("-".repeat(columns));
+    },
+    footer: () => {
+      if (branding.footer) lines.push(centerText(branding.footer, columns));
+      if (branding.wifi) addWrapped(lines, `Kata sandi Wi-Fi: ${branding.wifi}`, columns);
+      if (branding.instagram) addWrapped(lines, `Instagram: ${branding.instagram}`, columns);
+    },
+    feedback: () => {
+      lines.push(centerText("Saran & Kritik", columns));
+      lines.push(...wrapText("Pendapat anda sangat berarti bagi kami ^_^", columns)
+        .map(line => centerText(line, columns)));
+    },
+    status: () => lines.push(centerText("**SUCCESS**", columns)),
+    message: () => {
+      if (layout.customText) addWrapped(lines, layout.customText, columns);
     }
-  } else {
-    if (Number(order.tax)) addAmount(lines, "Tax", order.tax, columns);
-    if (Number(order.additional_fee)) addAmount(lines, "Biaya tambahan", order.additional_fee, columns);
-  }
-  addAmount(lines, "TOTAL", order.total, columns);
-  if (depositApplied > 0) {
-    addAmount(lines, "DP reservasi dipakai", depositApplied, columns);
-    addAmount(lines, "Perlu dibayar", amountDue, columns);
-  }
-  if (totalRefunded) {
-    addAmount(lines, "Sudah direfund", totalRefunded, columns);
-    addAmount(lines, "Sisa setelah refund", Math.max(0, Number(order.total) - totalRefunded), columns);
-  }
-  if (isCashPayment(order)) {
-    addAmount(lines, "Uang diterima", field(order, "cashReceived", "cash_received"), columns);
-    addAmount(lines, "Kembalian", field(order, "changeDue", "change_due"), columns);
-  }
-  lines.push("-".repeat(columns));
-  lines.push(centerText("Terima kasih", columns));
-  addWrapped(lines, "Wifi Password: bugis510", columns);
-  addWrapped(lines, "Instagram: kopinisijogja", columns);
-  lines.push(centerText("Saran & Kritik", columns));
-  lines.push(...wrapText("Pendapat anda sangat berarti bagi kami ^_^", columns)
-    .map(line => centerText(line, columns)));
-  lines.push(centerText("**SUCCESS**", columns));
+  });
   return lines.join("\n");
 }
 
@@ -398,30 +441,49 @@ export function getCrewTicketItemGroups(items) {
   return groups.filter(group => group.items.length);
 }
 
-export function formatCrewTicket(order, paperWidthMm = 58) {
+export function formatCrewTicket(order, paperWidthMm = 58, outletBranding = {}) {
   const columns = getThermalPaperFormat(paperWidthMm).columns;
   const items = Array.isArray(order?.items) ? order.items : [];
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
-  const lines = [
-    ...pairLines("Nomor Pesanan", `#${orderNumber}`, columns),
-    ...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns),
-    ...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")), columns),
-    ...pairLines("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan", columns),
-    ...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—", columns),
-    "-".repeat(columns)
-  ];
-
-  for (const [index, group] of getCrewTicketItemGroups(items).entries()) {
-    if (index > 0) lines.push("");
-    lines.push(`${group.title}:`);
-    for (const item of group.items) {
-      lines.push(...crewItemLines(item, wrapText, columns));
-      if (item.notes) addWrapped(lines, crewNote(item.notes), columns);
+  const layout = getReceiptLayout(outletBranding, "crew");
+  const lines = [];
+  forEachReceiptSection(layout, {
+    branding: () => {},
+    orderNumber: () => {
+      lines.push(...pairLines("Nomor Pesanan", `#${orderNumber}`, columns));
+    },
+    date: () => {
+      lines.push(...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns));
+    },
+    time: () => {
+      lines.push(...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")), columns));
+    },
+    customer: () => {
+      lines.push(...pairLines("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan", columns));
+    },
+    orderType: () => {
+      lines.push(...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—", columns));
+      lines.push("-".repeat(columns));
+    },
+    items: () => {
+      for (const [index, group] of getCrewTicketItemGroups(items).entries()) {
+        if (index > 0) lines.push("");
+        lines.push(`${group.title}:`);
+        for (const item of group.items) {
+          lines.push(...crewItemLines(item, wrapText, columns));
+          if (item.notes) addWrapped(lines, crewNote(item.notes), columns);
+        }
+      }
+    },
+    notice: () => {
+      lines.push("", "");
+      lines.push(centerText("**INI BUKAN STRUK**", columns));
+    },
+    message: () => {
+      if (layout.customText) addWrapped(lines, layout.customText, columns);
     }
-  }
-  lines.push("", "");
-  lines.push(centerText("**INI BUKAN STRUK**", columns));
+  });
   return lines.join("\n");
 }
 
@@ -576,6 +638,7 @@ export async function rasterizeReceiptImage(
   printWidth = getThermalPaperFormat().widthDots
 ) {
   const image = new Image();
+  image.crossOrigin = "anonymous";
   image.src = url;
   await image.decode();
 
@@ -614,9 +677,14 @@ export function formatCustomerReceiptEscPos(
   logoRaster,
   paperWidthMm = 58,
   qrRaster = null,
-  includeFeedback = true
+  includeFeedback = true,
+  outletBranding = {}
 ) {
   const { columns } = getThermalPaperFormat(paperWidthMm);
+  const branding = normalizeOutletBranding(
+    outletBranding,
+    outletBranding?.name || LEGACY_OUTLET_BRANDING.name
+  );
   const items = Array.isArray(order?.order_items)
     ? order.order_items
     : Array.isArray(order?.items) ? order.items : [];
@@ -631,77 +699,107 @@ export function formatCustomerReceiptEscPos(
   const promoCode = field(order, "promoCode", "promo_code") ||
     order?.order_promotions?.[0]?.code || "";
   const builder = new EscPosReceiptBuilder(columns);
-
-  builder.raster(logoRaster);
-  builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
-  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
-  builder.line("+62 815-1842-000", { align: 1, font: 1 });
-  builder.line("NOTA PEMBAYARAN", { align: 1, font: 1 });
-  builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
-  builder.divider();
-  builder.line("", { font: 1 });
-  builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
-  builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
-  builder.pair("Pelanggan", formatReceiptCustomerName(order) || "—");
-  builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
-  builder.divider();
-  builder.line("", { font: 1 });
-
-  for (const item of items) appendThermalItem(builder, item, { withPrice: true, columns });
-
-  builder.divider();
-  builder.line("", { font: 1 });
-  builder.pair("Subtotal", formatPreviewCurrency(
-    order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0)
-  ));
-  if (discountAmount > 0) {
-    builder.pair(
-      `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}`,
-      `-${formatPreviewCurrency(discountAmount)}`
-    );
-  }
-  if (charges.length) {
-    for (const charge of charges) {
-      builder.pair(chargeLabel(charge), formatPreviewCurrency(charge.amount));
+  const layout = getReceiptLayout(outletBranding, "customer");
+  forEachReceiptSection(layout, {
+    branding: () => {
+      if (layout.logoEnabled) builder.raster(logoRaster);
+      builder.lines(wrapThermalText(branding.name, columns), { align: 1, bold: true });
+      if (branding.tagline) builder.lines(wrapThermalText(branding.tagline, columns), { align: 1, font: 1 });
+      if (branding.address) builder.lines(wrapThermalText(branding.address, columns), { align: 1, font: 1 });
+      if (branding.phone) builder.lines(wrapThermalText(branding.phone, columns), { align: 1, font: 1 });
+    },
+    orderNumber: () => {
+      builder.line("NOTA PEMBAYARAN", { align: 1, font: 1 });
+      builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
+      builder.divider();
+      builder.line("", { font: 1 });
+    },
+    date: () => {
+      builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
+    },
+    time: () => {
+      builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
+    },
+    customer: () => {
+      builder.pair("Pelanggan", formatReceiptCustomerName(order) || "—");
+    },
+    orderType: () => {
+      builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
+      builder.divider();
+      builder.line("", { font: 1 });
+    },
+    items: () => {
+      for (const item of items) appendThermalItem(builder, item, { withPrice: true, columns });
+      builder.divider();
+      builder.line("", { font: 1 });
+    },
+    totals: () => {
+      builder.pair("Subtotal", formatPreviewCurrency(
+        order.subtotal ?? items.reduce((sum, item) => sum + itemSubtotal(item), 0)
+      ));
+      if (discountAmount > 0) {
+        builder.pair(
+          `Diskon/Promo${promoCode ? ` (${promoCode})` : ""}`,
+          `-${formatPreviewCurrency(discountAmount)}`
+        );
+      }
+      if (charges.length) {
+        for (const charge of charges) builder.pair(chargeLabel(charge), formatPreviewCurrency(charge.amount));
+      } else {
+        if (Number(order.tax)) builder.pair("Tax", formatPreviewCurrency(order.tax));
+        if (Number(order.additional_fee)) builder.pair("Biaya tambahan", formatPreviewCurrency(order.additional_fee));
+      }
+      builder.line("_".repeat(columns));
+      builder.line("", { font: 1 });
+      builder.pair("Total", formatPreviewCurrency(order.total), { labelBold: true, valueBold: true });
+      if (depositApplied > 0) {
+        builder.pair("DP reservasi dipakai", formatPreviewCurrency(depositApplied));
+        builder.pair("Perlu dibayar", formatPreviewCurrency(amountDue));
+      }
+      if (totalRefunded) {
+        builder.pair("Sudah direfund", formatPreviewCurrency(totalRefunded));
+        builder.pair("Sisa setelah refund", formatPreviewCurrency(Math.max(0, Number(order.total) - totalRefunded)));
+      }
+      builder.pair("Metode", field(order, "paymentMethodTitle", "payment_method_title") || "—");
+      if (isCashPayment(order)) {
+        builder.pair("Uang diterima", formatPreviewCurrency(field(order, "cashReceived", "cash_received")));
+        builder.pair("Kembalian", formatPreviewCurrency(field(order, "changeDue", "change_due")));
+      }
+      builder.divider();
+      builder.line("", { font: 1 });
+    },
+    footer: () => {
+      if (Object.hasOwn(outletBranding, "footer") && branding.footer) {
+        builder.line(branding.footer, { align: 1, font: 1 });
+      }
+      if (branding.wifi) {
+        builder.lines(wrapThermalText(`Kata sandi Wi-Fi: ${branding.wifi}`, columns), { align: 1, font: 1 });
+      }
+      if (branding.instagram) builder.lines(wrapThermalText(`Instagram: ${branding.instagram}`, columns), { align: 1, font: 1 });
+    },
+    feedback: () => {
+      if (!includeFeedback) return;
+      builder.raster(qrRaster);
+      builder.line("Saran & Kritik", { align: 1, bold: true, font: 1 });
+      builder.lines(
+        wrapThermalText("Pendapat anda sangat berarti bagi kami ^_^", columns),
+        { align: 1, font: 1 }
+      );
+    },
+    status: () => builder.line("**SUCCESS**", { align: 1, bold: true }),
+    message: () => {
+      if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
-  } else {
-    if (Number(order.tax)) builder.pair("Tax", formatPreviewCurrency(order.tax));
-    if (Number(order.additional_fee)) builder.pair("Biaya tambahan", formatPreviewCurrency(order.additional_fee));
-  }
-  builder.line("_".repeat(columns));
-  builder.line("", { font: 1 });
-  builder.pair("Total", formatPreviewCurrency(order.total), { labelBold: true, valueBold: true });
-  if (depositApplied > 0) {
-    builder.pair("DP reservasi dipakai", formatPreviewCurrency(depositApplied));
-    builder.pair("Perlu dibayar", formatPreviewCurrency(amountDue));
-  }
-  if (totalRefunded) {
-    builder.pair("Sudah direfund", formatPreviewCurrency(totalRefunded));
-    builder.pair("Sisa setelah refund", formatPreviewCurrency(Math.max(0, Number(order.total) - totalRefunded)));
-  }
-  builder.pair("Metode", field(order, "paymentMethodTitle", "payment_method_title") || "—");
-  if (isCashPayment(order)) {
-    builder.pair("Uang diterima", formatPreviewCurrency(field(order, "cashReceived", "cash_received")));
-    builder.pair("Kembalian", formatPreviewCurrency(field(order, "changeDue", "change_due")));
-  }
-  builder.divider();
-  builder.line("", { font: 1 });
-  builder.line("Wifi Password: bugis510", { align: 1, font: 1 });
-  builder.line("Instagram: kopinisijogja", { align: 1, font: 1 });
-  if (includeFeedback) {
-    builder.raster(qrRaster);
-    builder.line("Saran & Kritik", { align: 1, bold: true, font: 1 });
-    builder.lines(
-      wrapThermalText("Pendapat anda sangat berarti bagi kami ^_^", columns),
-      { align: 1, font: 1 }
-    );
-  }
-  builder.line("**SUCCESS**", { align: 1, bold: true });
+  });
   return builder.finish();
 }
 
-export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) {
+export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58, outletBranding = {}) {
   const { columns } = getThermalPaperFormat(paperWidthMm);
+  const branding = normalizeOutletBranding(
+    outletBranding,
+    outletBranding?.name || LEGACY_OUTLET_BRANDING.name
+  );
   const items = getRefundReceiptItems(order);
   const totalRefund = items.reduce((total, item) => total + item.amount, 0);
   const depositCreditRestored = (Array.isArray(order?.order_items) ? order.order_items : [])
@@ -721,86 +819,151 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58) 
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const builder = new EscPosReceiptBuilder(columns);
-
-  builder.raster(logoRaster);
-  builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
-  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
-  builder.line("+62 815-1842-000", { align: 1, font: 1 });
-  builder.line("REFUND", { align: 1, bold: true, size: 0x11 });
-  builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
-  builder.divider();
-  builder.pair("Tanggal", formatReceiptDate(latestRefundAt));
-  builder.pair("Waktu", formatReceiptTime(latestRefundAt));
-  builder.pair("Pelanggan", formatReceiptCustomerName(order) || "—");
-  builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
   const reason = getRefundReceiptReason(order);
-  if (reason) builder.pair("Alasan", reason);
-  builder.divider();
-
-  for (const item of items) {
-    builder.pair(
-      `${item.productName} x ${item.quantity}`,
-      formatPreviewCurrency(item.baseAmount)
-    );
-    if (item.unitPrice !== null) {
-      builder.line(`@${formatPreviewCurrency(item.unitPrice)}`, { font: 1 });
+  const layout = getReceiptLayout(outletBranding, "refund");
+  forEachReceiptSection(layout, {
+    branding: () => {
+      if (layout.logoEnabled) builder.raster(logoRaster);
+      builder.lines(wrapThermalText(branding.name, columns), { align: 1, bold: true });
+      if (branding.tagline) builder.lines(wrapThermalText(branding.tagline, columns), { align: 1, font: 1 });
+      if (branding.address) builder.lines(wrapThermalText(branding.address, columns), { align: 1, font: 1 });
+      if (branding.phone) builder.lines(wrapThermalText(branding.phone, columns), { align: 1, font: 1 });
+    },
+    orderInfo: () => {
+      builder.line("REFUND", { align: 1, bold: true, size: 0x11 });
+      builder.line(`Nomor Pesanan: #${orderNumber}`, { align: 1, bold: true, font: 1 });
+      builder.divider();
+      builder.pair("Tanggal", formatReceiptDate(latestRefundAt));
+      builder.pair("Waktu", formatReceiptTime(latestRefundAt));
+      builder.pair("Pelanggan", formatReceiptCustomerName(order) || "—");
+      builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
+      if (reason) builder.pair("Alasan", reason);
+      builder.divider();
+    },
+    items: () => {
+      for (const item of items) {
+        builder.pair(
+          `${item.productName} x ${item.quantity}`,
+          formatPreviewCurrency(item.baseAmount)
+        );
+        if (item.unitPrice !== null) {
+          builder.line(`@${formatPreviewCurrency(item.unitPrice)}`, { font: 1 });
+        }
+        for (const charge of item.refundCharges) {
+          builder.pair(
+            refundChargeLabel(charge),
+            formatPreviewCurrency(charge.amount),
+            { font: 1, valueBold: false }
+          );
+        }
+        builder.line("", { font: 1 });
+      }
+    },
+    total: () => {
+      builder.divider();
+      builder.pair("Total Refund", formatPreviewCurrency(totalRefund), {
+        labelBold: true,
+        valueBold: true
+      });
+    },
+    footer: () => {
+      if (depositCreditRestored > 0) {
+        builder.lines(wrapThermalText(
+          `DP kembali ke saldo reservasi: ${formatPreviewCurrency(depositCreditRestored)}`,
+          columns
+        ), { align: 1, font: 1 });
+      }
+      if (branding.footer) builder.lines(wrapThermalText(branding.footer, columns), { align: 1, font: 1 });
+      if (branding.wifi) {
+        builder.lines(wrapThermalText(`Kata sandi Wi-Fi: ${branding.wifi}`, columns), { align: 1, font: 1 });
+      }
+      if (branding.instagram) {
+        builder.lines(wrapThermalText(`Instagram: ${branding.instagram}`, columns), { align: 1, font: 1 });
+      }
+    },
+    message: () => {
+      if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
-    for (const charge of item.refundCharges) {
-      builder.pair(
-        refundChargeLabel(charge),
-        formatPreviewCurrency(charge.amount),
-        { font: 1, valueBold: false }
-      );
-    }
-    builder.line("", { font: 1 });
-  }
-
-  builder.divider();
-  builder.pair("Total Refund", formatPreviewCurrency(totalRefund), {
-    labelBold: true,
-    valueBold: true
   });
-  if (depositCreditRestored > 0) {
-    builder.lines(wrapThermalText(
-      `DP kembali ke saldo reservasi: ${formatPreviewCurrency(depositCreditRestored)}`,
-      columns
-    ), { align: 1, font: 1 });
-  }
   return builder.finish();
 }
 
-export function formatCrewTicketEscPos(order, paperWidthMm = 58) {
+export function formatCrewTicketEscPos(
+  order,
+  paperWidthMm = 58,
+  outletBranding = null,
+  logoRaster = null
+) {
   const { columns } = getThermalPaperFormat(paperWidthMm);
   const items = Array.isArray(order?.items) ? order.items : [];
   const orderNumber = field(order, "displayOrderNumber", "display_order_number") ??
     field(order, "orderId", "id") ?? "—";
   const builder = new EscPosReceiptBuilder(columns);
-
-  builder.pair("Nomor Pesanan", `#${orderNumber}`);
-  builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
-  builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
-  builder.pair("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan");
-  builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
-  builder.divider();
-
-  for (const [index, group] of getCrewTicketItemGroups(items).entries()) {
-    if (index > 0) builder.line();
-    builder.lines(wrapThermalText(`${group.title}:`, columns), { bold: true });
-    for (const item of group.items) {
-      builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });
-      if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes), columns));
-    }
+  const layout = getReceiptLayout(outletBranding, "crew");
+  let branding = null;
+  if (outletBranding && Object.keys(outletBranding).length) {
+    branding = normalizeOutletBranding(
+      outletBranding,
+      outletBranding?.name || LEGACY_OUTLET_BRANDING.name
+    );
   }
-
-  builder.line();
-  builder.line();
-  builder.line();
-  builder.line("**INI BUKAN STRUK**", { align: 1, bold: true });
+  forEachReceiptSection(layout, {
+    branding: () => {
+      if (!branding) return;
+      if (layout.logoEnabled && logoRaster) builder.raster(logoRaster);
+      builder.lines(wrapThermalText(branding.name, columns), { align: 1, bold: true });
+      builder.line();
+    },
+    orderNumber: () => {
+      builder.pair("Nomor Pesanan", `#${orderNumber}`);
+    },
+    date: () => {
+      builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
+    },
+    time: () => {
+      builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
+    },
+    customer: () => {
+      builder.pair("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan");
+    },
+    orderType: () => {
+      builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
+      builder.divider();
+    },
+    items: () => {
+      for (const [index, group] of getCrewTicketItemGroups(items).entries()) {
+        if (index > 0) builder.line();
+        builder.lines(wrapThermalText(`${group.title}:`, columns), { bold: true });
+        for (const item of group.items) {
+          builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });
+          if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes), columns));
+        }
+      }
+    },
+    notice: () => {
+      builder.line();
+      builder.line();
+      builder.line();
+      builder.line("**INI BUKAN STRUK**", { align: 1, bold: true });
+    },
+    message: () => {
+      if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
+    }
+  });
   return builder.finish();
 }
 
-export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
+export function formatShiftReceiptEscPos(
+  shift,
+  paperWidthMm = 58,
+  outletBranding = {},
+  logoRaster = null
+) {
   const { columns } = getThermalPaperFormat(paperWidthMm);
+  const branding = normalizeOutletBranding(
+    outletBranding,
+    outletBranding?.name || LEGACY_OUTLET_BRANDING.name
+  );
   const report = shift?.endShiftReport || {};
   const itemSales = Array.isArray(report.itemSales) ? report.itemSales : [];
   const paymentTotals = Array.isArray(report.paymentTotals) ? report.paymentTotals : [];
@@ -819,149 +982,173 @@ export function formatShiftReceiptEscPos(shift, paperWidthMm = 58) {
   );
   const totalBeforeTax = totalAfterTax - totalTax;
   const builder = new EscPosReceiptBuilder(columns);
+  const layout = getReceiptLayout(outletBranding, "shift");
   const addSectionHeading = title => {
     builder.divider();
     builder.line(title, { align: 1, bold: true });
     builder.divider();
   };
-
-  builder.line("KoPinisi Coffee & Eatery", { align: 1, bold: true });
-  builder.lines(wrapThermalText(CUSTOMER_RECEIPT_ADDRESS, columns), { align: 1, font: 1 });
-  builder.line("+62 815-1842-000", { align: 1, font: 1 });
-  builder.line("REKAP END SHIFT", { align: 1, bold: true });
-  builder.divider();
-  builder.pair("Nama", shift?.employeeName || "Kasir");
-  builder.pair("Mulai Shift", formatTimestamp(shift?.startedAt));
-  builder.pair("Selesai Shift", formatTimestamp(shift?.endedAt));
-
-  addSectionHeading("KAS MANAJEMEN");
-  builder.pair("Kas Awal", formatPreviewCurrency(shift?.openingCash));
-  const cashPayment = paymentTotals.find(payment =>
-    normalizedText(payment.title) === "tunai"
-  );
-  builder.pair("Total Transaksi Bersih", formatPreviewCurrency(totalBeforeTax), {
-    labelBold: true
-  });
-  builder.pair("Pembayaran Tunai", formatPreviewCurrency(cashPayment?.amount));
-  builder.pair("Kas Akhir Seharusnya", formatPreviewCurrency(report.expectedClosingCash));
-  builder.pair("Kas Akhir Aktual", formatPreviewCurrency(shift?.closingCash));
-  builder.pair("Selisih Kas", formatPreviewCurrency(report.cashVariance));
-
-  addSectionHeading("DETAIL TRANSAKSI");
-  builder.pair("Item Terjual", String(itemSales.reduce(
-    (total, item) => total + (Number(item.quantity) || 0),
-    0
-  )));
-  builder.pair("Diskon/Promo", formatPreviewCurrency(report.discountTotal));
-  builder.pair("Item Refund", String(itemSales.reduce(
-    (total, item) => total + (Number(item.refundedQuantity) || 0),
-    0
-  )));
-  builder.pair("Nominal Refund", formatPreviewCurrency(refundTotal));
-
-  addSectionHeading("ITEM TERJUAL PER PRODUK");
-  if (itemSales.length) {
-    for (const item of itemSales) {
-      const quantity = Number(item.quantity) || 0;
-      const amount = Number(item.amount);
-      const unitPrice = item.unitPrice === null || item.unitPrice === undefined
-        ? quantity > 0 && Number.isFinite(amount) ? amount / quantity : null
-        : Number(item.unitPrice);
-      builder.lines(wrapThermalText(`${item.name} x ${quantity}`, columns), { bold: true });
-      if (unitPrice !== null && Number.isFinite(unitPrice)) {
-        builder.lines(wrapThermalText(`@${formatPreviewCurrency(unitPrice)}`, columns));
-      }
-      if (quantity > 1 && Number.isFinite(amount)) {
-        builder.lines(wrapThermalText(`Total ${formatPreviewCurrency(amount)}`, columns));
-      }
-      if (item.refundedQuantity || item.refundedAmount) {
-        builder.lines(wrapThermalText(
-          `Refund ${Number(item.refundedQuantity) || 0} item`,
-          columns
-        ));
-        for (const charge of item.refundCharges || []) {
-          builder.lines(wrapThermalText(
-            `${charge.title}: ${formatPreviewCurrency(charge.amount)}`,
-            columns
-          ));
-        }
-        builder.lines(wrapThermalText(
-          `Total Refund: ${formatPreviewCurrency(item.refundedAmount)}`,
-          columns
-        ), { bold: true });
-      }
-      builder.line();
-    }
-  } else {
-    builder.line("Tidak ada item terjual.");
-  }
-
-  addSectionHeading("RINCIAN DISKON/PROMO");
   const promotionTotals = Array.isArray(report.promotionTotals)
     ? report.promotionTotals
     : [];
-  if (promotionTotals.length) {
-    for (const promotion of promotionTotals) {
-      builder.lines(
-        wrapThermalText(getShiftPromotionDisplayLabel(promotion), columns),
-        { bold: true }
-      );
-      builder.pair("Diskon", formatPreviewCurrency(promotion.amount));
-      if (promotion.orderCount) {
-        builder.pair("Transaksi", String(promotion.orderCount));
+  const cashPayment = paymentTotals.find(payment =>
+    normalizedText(payment.title) === "tunai"
+  );
+  forEachReceiptSection(layout, {
+    branding: () => {
+      if (layout.logoEnabled && logoRaster) builder.raster(logoRaster);
+      builder.lines(wrapThermalText(branding.name, columns), { align: 1, bold: true });
+      if (branding.tagline) builder.lines(wrapThermalText(branding.tagline, columns), { align: 1, font: 1 });
+      if (branding.address) builder.lines(wrapThermalText(branding.address, columns), { align: 1, font: 1 });
+      if (branding.phone) builder.lines(wrapThermalText(branding.phone, columns), { align: 1, font: 1 });
+    },
+    shiftInfo: () => {
+      builder.line("REKAP END SHIFT", { align: 1, bold: true });
+      builder.divider();
+      builder.pair("Nama", shift?.employeeName || "Kasir");
+      builder.pair("Mulai Shift", formatTimestamp(shift?.startedAt));
+      builder.pair("Selesai Shift", formatTimestamp(shift?.endedAt));
+    },
+    cashManagement: () => {
+      addSectionHeading("KAS MANAJEMEN");
+      builder.pair("Kas Awal", formatPreviewCurrency(shift?.openingCash));
+      builder.pair("Total Transaksi Bersih", formatPreviewCurrency(totalBeforeTax), {
+        labelBold: true
+      });
+      builder.pair("Pembayaran Tunai", formatPreviewCurrency(cashPayment?.amount));
+      builder.pair("Kas Akhir Seharusnya", formatPreviewCurrency(report.expectedClosingCash));
+      builder.pair("Kas Akhir Aktual", formatPreviewCurrency(shift?.closingCash));
+      builder.pair("Selisih Kas", formatPreviewCurrency(report.cashVariance));
+    },
+    transactionSummary: () => {
+      addSectionHeading("DETAIL TRANSAKSI");
+      builder.pair("Item Terjual", String(itemSales.reduce(
+        (total, item) => total + (Number(item.quantity) || 0),
+        0
+      )));
+      builder.pair("Diskon/Promo", formatPreviewCurrency(report.discountTotal));
+      builder.pair("Item Refund", String(itemSales.reduce(
+        (total, item) => total + (Number(item.refundedQuantity) || 0),
+        0
+      )));
+      builder.pair("Nominal Refund", formatPreviewCurrency(refundTotal));
+    },
+    items: () => {
+      addSectionHeading("ITEM TERJUAL PER PRODUK");
+      if (itemSales.length) {
+        for (const item of itemSales) {
+          const quantity = Number(item.quantity) || 0;
+          const amount = Number(item.amount);
+          const unitPrice = item.unitPrice === null || item.unitPrice === undefined
+            ? quantity > 0 && Number.isFinite(amount) ? amount / quantity : null
+            : Number(item.unitPrice);
+          builder.lines(wrapThermalText(`${item.name} x ${quantity}`, columns), { bold: true });
+          if (unitPrice !== null && Number.isFinite(unitPrice)) {
+            builder.lines(wrapThermalText(`@${formatPreviewCurrency(unitPrice)}`, columns));
+          }
+          if (quantity > 1 && Number.isFinite(amount)) {
+            builder.lines(wrapThermalText(`Total ${formatPreviewCurrency(amount)}`, columns));
+          }
+          if (item.refundedQuantity || item.refundedAmount) {
+            builder.lines(wrapThermalText(
+              `Refund ${Number(item.refundedQuantity) || 0} item`,
+              columns
+            ));
+            for (const charge of item.refundCharges || []) {
+              builder.lines(wrapThermalText(
+                `${charge.title}: ${formatPreviewCurrency(charge.amount)}`,
+                columns
+              ));
+            }
+            builder.lines(wrapThermalText(
+              `Total Refund: ${formatPreviewCurrency(item.refundedAmount)}`,
+              columns
+            ), { bold: true });
+          }
+          builder.line();
+        }
+      } else {
+        builder.line("Tidak ada item terjual.");
       }
-      builder.line();
-    }
-  } else {
-    builder.line("Tidak ada Diskon/Promo tercatat.");
-  }
-  builder.pair("Total Diskon/Promo", formatPreviewCurrency(report.discountTotal), {
-    labelBold: true,
-    valueBold: true
-  });
-
-  addSectionHeading("RINCIAN PAJAK");
-  if (chargeTotals.length) {
-    for (const charge of chargeTotals) {
-      const percentage = getShiftChargeDisplayPercentage(charge);
-      const label = percentage !== null
-        ? `${charge.title} (${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%)`
-        : charge.title;
-      builder.pair(label, formatPreviewCurrency(charge.amount));
-      if (charge.refundAmount) {
-        builder.line(`Refund pajak ${formatPreviewCurrency(charge.refundAmount)}`);
+    },
+    promotions: () => {
+      addSectionHeading("RINCIAN DISKON/PROMO");
+      if (promotionTotals.length) {
+        for (const promotion of promotionTotals) {
+          builder.lines(
+            wrapThermalText(getShiftPromotionDisplayLabel(promotion), columns),
+            { bold: true }
+          );
+          builder.pair("Diskon", formatPreviewCurrency(promotion.amount));
+          if (promotion.orderCount) builder.pair("Transaksi", String(promotion.orderCount));
+          builder.line();
+        }
+      } else {
+        builder.line("Tidak ada Diskon/Promo tercatat.");
       }
+      builder.pair("Total Diskon/Promo", formatPreviewCurrency(report.discountTotal), {
+        labelBold: true,
+        valueBold: true
+      });
+    },
+    charges: () => {
+      addSectionHeading("RINCIAN PAJAK & ADDITIONAL FEE");
+      if (chargeTotals.length) {
+        for (const charge of chargeTotals) {
+          const percentage = getShiftChargeDisplayPercentage(charge);
+          const label = percentage !== null
+            ? `${charge.title} (${percentage.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%)`
+            : charge.title;
+          builder.pair(label, formatPreviewCurrency(charge.amount));
+          if (charge.refundAmount) {
+            builder.line(`Refund pajak/fee ${formatPreviewCurrency(charge.refundAmount)}`);
+          }
+        }
+      } else {
+        builder.line("Tidak ada pajak atau additional fee tercatat.");
+      }
+      builder.pair("Total Pajak & Additional Fee", formatPreviewCurrency(totalTax), { labelBold: true });
+    },
+    payments: () => {
+      addSectionHeading("DETAIL PEMBAYARAN");
+      if (activePayments.length) {
+        for (const payment of activePayments) {
+          const refundAmount = Number(payment.refundAmount) || 0;
+          const totalAmount = Number(payment.amount) || 0;
+          const salesAmount = payment.grossAmount === undefined
+            ? totalAmount + refundAmount
+            : Number(payment.grossAmount) || 0;
+          builder.line(payment.title, { bold: true });
+          builder.pair("Penjualan", formatPreviewCurrency(salesAmount));
+          builder.pair("Refund", formatPreviewCurrency(refundAmount));
+          builder.pair("Total", formatPreviewCurrency(totalAmount), { labelBold: true });
+          builder.line();
+        }
+      } else {
+        builder.line("Tidak ada transaksi pembayaran.");
+      }
+    },
+    total: () => {
+      addSectionHeading("TOTAL TRANSAKSI");
+      builder.pair("Total Setelah Pajak", formatPreviewCurrency(totalAfterTax), {
+        labelBold: true,
+        valueBold: true
+      });
+      builder.divider();
+    },
+    footer: () => {
+      if (branding.footer) builder.line(branding.footer, { align: 1, font: 1 });
+      if (branding.wifi) {
+        builder.lines(wrapThermalText(`Kata sandi Wi-Fi: ${branding.wifi}`, columns), { align: 1, font: 1 });
+      }
+      if (branding.instagram) {
+        builder.lines(wrapThermalText(`Instagram: ${branding.instagram}`, columns), { align: 1, font: 1 });
+      }
+    },
+    message: () => {
+      if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
-  } else {
-    builder.line("Tidak ada pajak tercatat.");
-  }
-  builder.pair("Total Pajak", formatPreviewCurrency(totalTax), { labelBold: true });
-
-  addSectionHeading("DETAIL PEMBAYARAN");
-  if (activePayments.length) {
-    for (const payment of activePayments) {
-      const refundAmount = Number(payment.refundAmount) || 0;
-      const totalAmount = Number(payment.amount) || 0;
-      const salesAmount = payment.grossAmount === undefined
-        ? totalAmount + refundAmount
-        : Number(payment.grossAmount) || 0;
-      builder.line(payment.title, { bold: true });
-      builder.pair("Penjualan", formatPreviewCurrency(salesAmount));
-      builder.pair("Refund", formatPreviewCurrency(refundAmount));
-      builder.pair("Total", formatPreviewCurrency(totalAmount), { labelBold: true });
-      builder.line();
-    }
-  } else {
-    builder.line("Tidak ada transaksi pembayaran.");
-  }
-
-  addSectionHeading("TOTAL TRANSAKSI");
-  builder.pair("Total Setelah Pajak", formatPreviewCurrency(totalAfterTax), {
-    labelBold: true,
-    valueBold: true
   });
-  builder.divider();
-  builder.line("Terima kasih", { align: 1, font: 1 });
   return builder.finish();
 }
 

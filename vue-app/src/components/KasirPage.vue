@@ -12,7 +12,7 @@ import {
   buildShiftReport,
   calculateShiftCashVariance,
   createClosedShiftReportSnapshot,
-  isShiftTaxCharge,
+  isShiftSummaryCharge,
   mergeShiftReportOrders,
   summarizeShiftSales,
   sumShiftRevenue,
@@ -63,7 +63,6 @@ import {
   normalizePrinterCopyDelays
 } from "../domain/printerCopyDelay.js";
 import {
-  CUSTOMER_RECEIPT_ADDRESS,
   formatCrewTicketEscPos,
   formatCustomerReceiptEscPos,
   formatRefundReceiptEscPos,
@@ -86,6 +85,10 @@ import {
   supportsBluetoothPrinting
 } from "../bluetoothPrinter.js";
 import { watchForToast } from "../domain/toast.js";
+import {
+  LEGACY_OUTLET_BRANDING,
+  normalizeOutletBranding
+} from "../domain/outletBranding.js";
 import logoUrl from "../../../Kopinis Hub trans.webp";
 import receiptLogoUrl from "../../../logo nota.webp";
 import qrScanImage from "../../../qrscan.jpeg";
@@ -108,9 +111,34 @@ const props = defineProps({
   employeeName: { type: String, default: "Kasir" },
   employeeId: { type: String, default: "" },
   language: { type: String, default: "id" },
-  languageSaving: { type: Boolean, default: false }
+  languageSaving: { type: Boolean, default: false },
+  outletBranding: { type: Object, default: () => ({}) },
+  websiteLogoUrl: { type: String, default: "" }
 });
 const emit = defineEmits(["logout", "language-change"]);
+
+const resolvedOutletBranding = computed(() =>
+  normalizeOutletBranding(props.outletBranding, LEGACY_OUTLET_BRANDING.name)
+);
+const crewReceiptLayout = computed(() => resolvedOutletBranding.value.receiptLayouts.crew);
+function crewReceiptSectionVisible(sectionId) {
+  return !crewReceiptLayout.value.hiddenSections.includes(sectionId);
+}
+function crewReceiptSectionStyle(sectionId) {
+  return { order: crewReceiptLayout.value.sectionOrder.indexOf(sectionId) };
+}
+const outletAppLogoUrl = computed(() =>
+  props.websiteLogoUrl || logoUrl
+);
+function receiptLogoUrlFor(type) {
+  const layout = resolvedOutletBranding.value.receiptLayouts[type];
+  if (!layout.logoEnabled) return "";
+  return layout.logoUrl || receiptLogoUrl;
+}
+const outletReceiptLogoUrl = computed(() => receiptLogoUrlFor("customer"));
+const crewReceiptLogoUrl = computed(() => receiptLogoUrlFor("crew"));
+const shiftReceiptLogoUrl = computed(() => receiptLogoUrlFor("shift"));
+const refundReceiptLogoUrl = computed(() => receiptLogoUrlFor("refund"));
 
 const activeView = ref("menu");
 const menuStockDrafts = ref({});
@@ -1836,25 +1864,45 @@ async function printToBluetooth(type, order) {
       const { widthDots } = getThermalPaperFormat(config.paperWidth);
       const copyDelaySeconds = getPrinterCopyDelaySeconds(config, type);
       if (isCrew) {
+        const crewLogoRaster = crewReceiptLogoUrl.value
+          ? await rasterizeReceiptLogo(
+            crewReceiptLogoUrl.value,
+            Math.round(widthDots * 0.18),
+            widthDots
+          )
+          : null;
         await printBluetoothBytes(
           address,
-          formatCrewTicketEscPos(order, config.paperWidth),
+          formatCrewTicketEscPos(
+            order,
+            config.paperWidth,
+            resolvedOutletBranding.value,
+            crewLogoRaster
+          ),
           config.copies,
           copyDelaySeconds
         );
         continue;
       }
 
-      const logoRaster = await rasterizeReceiptLogo(
-        receiptLogoUrl,
-        Math.round(widthDots * 184 / 384),
-        widthDots
-      );
+      const logoRaster = outletReceiptLogoUrl.value
+        ? await rasterizeReceiptLogo(
+          outletReceiptLogoUrl.value,
+          Math.round(widthDots * 184 / 384),
+          widthDots
+        )
+        : null;
       const customerCopyFormats = normalizeCustomerReceiptCopyFormats(config.customerCopyFormats);
       const feedbackQrRaster = customerCopyFormats
         .slice(0, config.copies)
         .includes(CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK)
-        ? await rasterizeReceiptImage(qrScanImage, 220, widthDots)
+        ? await rasterizeReceiptImage(
+          resolvedOutletBranding.value.qrCodeUrl ||
+            resolvedOutletBranding.value.qrImageUrl ||
+            qrScanImage,
+          220,
+          widthDots
+        )
         : null;
       for (let copyIndex = 0; copyIndex < config.copies; copyIndex += 1) {
         if (copyIndex > 0 && copyDelaySeconds > 0) {
@@ -1867,7 +1915,8 @@ async function printToBluetooth(type, order) {
           logoRaster,
           config.paperWidth,
           feedbackQrRaster,
-          includeFeedback
+          includeFeedback,
+          resolvedOutletBranding.value
         );
         await printBluetoothBytes(address, receipt, 1, 0);
       }
@@ -1930,7 +1979,20 @@ async function printShiftReceipt(shift) {
     }
 
     for (const { address, config } of printers) {
-      const receipt = formatShiftReceiptEscPos(shiftToPrint, config.shiftPrintPaperWidth);
+      const { widthDots } = getThermalPaperFormat(config.shiftPrintPaperWidth);
+      const logoRaster = shiftReceiptLogoUrl.value
+        ? await rasterizeReceiptLogo(
+          shiftReceiptLogoUrl.value,
+          Math.round(widthDots * 184 / 384),
+          widthDots
+        )
+        : null;
+      const receipt = formatShiftReceiptEscPos(
+        shiftToPrint,
+        config.shiftPrintPaperWidth,
+        resolvedOutletBranding.value,
+        logoRaster
+      );
       await printBluetoothBytes(
         address,
         receipt,
@@ -1970,10 +2032,18 @@ async function printRefundOrder(order) {
   errorMessage.value = "";
   try {
     const { widthDots } = getThermalPaperFormat(config.refundPrintPaperWidth);
+    const refundLogoRaster = refundReceiptLogoUrl.value
+      ? await rasterizeReceiptLogo(
+        refundReceiptLogoUrl.value,
+        Math.round(widthDots * 184 / 384),
+        widthDots
+      )
+      : null;
     const receipt = formatRefundReceiptEscPos(
       order,
-      await rasterizeReceiptLogo(receiptLogoUrl, Math.round(widthDots * 184 / 384), widthDots),
-      config.refundPrintPaperWidth
+      refundLogoRaster,
+      config.refundPrintPaperWidth,
+      resolvedOutletBranding.value
     );
     await printBluetoothBytes(
       address,
@@ -3661,7 +3731,7 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
         product_name: item.product_name,
         payment_method_title: order.payment_method_title,
         chargeRefunds: (order.order_charges || [])
-          .filter(isShiftTaxCharge)
+          .filter(isShiftSummaryCharge)
           .map(charge => ({
             title: charge.charge_title,
             percentage: charge.percentage,
@@ -4019,7 +4089,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 <template>
   <main v-if="!cashierReady" class="kasir-startup-page">
     <header class="kasir-startup-header">
-      <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-startup-logo" />
+      <img :src="outletAppLogoUrl" :alt="resolvedOutletBranding.name" class="kasir-startup-logo" />
       <button class="kasir-logout" type="button" @click="emit('logout')">{{ translate("Keluar") }}</button>
     </header>
 
@@ -4091,7 +4161,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     }"
   >
     <aside class="kasir-sidebar">
-      <img :src="logoUrl" alt="KoPinisi Hub" class="kasir-sidebar-logo" />
+      <img :src="outletAppLogoUrl" :alt="resolvedOutletBranding.name" class="kasir-sidebar-logo" />
       <nav class="kasir-sidebar-nav" :aria-label="translate('Navigasi Kasir')">
         <button
           type="button"
@@ -4206,6 +4276,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
     <KasirPaymentPage
       v-if="activeView === 'payment'"
+      :outlet-branding="resolvedOutletBranding"
       :receipt="paymentPreview"
       :payment-methods="paymentMethods"
       :selected-payment-method-id="selectedPaymentMethodId"
@@ -5296,6 +5367,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     </section>
 
     <OrderDetailsDialog
+      :outlet-branding="resolvedOutletBranding"
       :order="selectedOrder"
       :print-copies="1"
       :native-printing="nativeBluetoothPrinting"
@@ -5390,13 +5462,25 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     class="kasir-printer-preview-paper"
                     :style="{ width: `${printerPreviewWidth}px` }"
                   >
-                    <header v-if="printerPreviewType === 'customer'" class="kasir-printer-preview-header">
-                      <img class="kasir-printer-preview-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
-                      <strong>KoPinisi Coffee &amp; Eatery</strong>
-                      <span class="kasir-printer-preview-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-                      <span>+62 815-1842-000</span>
-                      <span>{{ translate("NOTA PEMBAYARAN") }}</span>
-                      <b>{{ translate("Nomor Pesanan:") }} #{{ printerPreviewOrder.displayOrderNumber }}</b>
+                    <header
+                      v-if="printerPreviewType === 'customer' || printerPreviewType === 'crew'"
+                      class="kasir-printer-preview-header"
+                      :class="{ 'kasir-printer-preview-crew-brand': printerPreviewType === 'crew' }"
+                    >
+                      <img
+                        v-if="printerPreviewType === 'crew' ? crewReceiptLogoUrl : outletReceiptLogoUrl"
+                        class="kasir-printer-preview-logo"
+                        :src="printerPreviewType === 'crew' ? crewReceiptLogoUrl : outletReceiptLogoUrl"
+                        :alt="resolvedOutletBranding.name"
+                      />
+                      <strong>{{ resolvedOutletBranding.name }}</strong>
+                      <template v-if="printerPreviewType === 'customer'">
+                        <span v-if="resolvedOutletBranding.tagline">{{ resolvedOutletBranding.tagline }}</span>
+                        <span v-if="resolvedOutletBranding.address">{{ resolvedOutletBranding.address }}</span>
+                        <span v-if="resolvedOutletBranding.phone">{{ resolvedOutletBranding.phone }}</span>
+                        <span>{{ translate("NOTA PEMBAYARAN") }}</span>
+                        <b>{{ translate("Nomor Pesanan:") }} #{{ printerPreviewOrder.displayOrderNumber }}</b>
+                      </template>
                     </header>
                     <dl class="kasir-printer-preview-meta">
                       <div v-if="printerPreviewType === 'crew'">
@@ -5443,9 +5527,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                         <div><span>{{ translate("Kembalian") }}</span><strong>{{ formatRupiah(printerPreviewOrder.changeDue) }}</strong></div>
                       </div>
                       <footer class="kasir-printer-preview-footer kasir-customer-qr-preview-footer">
-                        <span>{{ translate("Kata sandi Wi-Fi:") }} bugis510</span>
-                        <span>Instagram: kopinisijogja</span>
-                        <img :src="qrScanImage" alt="QR code Saran & Kritik KoPinisi" />
+                        <span v-if="resolvedOutletBranding.footer">{{ resolvedOutletBranding.footer }}</span>
+                        <span v-if="resolvedOutletBranding.wifi">{{ translate("Kata sandi Wi-Fi:") }} {{ resolvedOutletBranding.wifi }}</span>
+                        <span v-if="resolvedOutletBranding.instagram">Instagram: {{ resolvedOutletBranding.instagram }}</span>
+                        <img
+                          :src="resolvedOutletBranding.qrCodeUrl || resolvedOutletBranding.qrImageUrl || qrScanImage"
+                          alt="QR code Saran & Kritik"
+                        />
                         <strong>{{ translate("Saran & Kritik") }}</strong>
                         <p>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</p>
                         <b>**{{ translate("BERHASIL") }}**</b>
@@ -5519,6 +5607,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     </div>
                   </div>
                   <ShiftReceiptPreview
+                    :outlet-branding="resolvedOutletBranding"
                     :receipt="shiftReceiptPreview"
                     :max-width="shiftReceiptPreviewMaxWidth"
                     :format-rupiah="formatRupiah"
@@ -5594,6 +5683,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   </div>
                 </div>
                 <RefundReceiptPreview
+                  :outlet-branding="resolvedOutletBranding"
                   :order="refundReceiptPreviewOrder"
                   :max-width="refundReceiptPreviewMaxWidth"
                   :format-rupiah="formatRupiah"
@@ -5775,32 +5865,74 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
     <div v-if="crewOrderForPrint" class="kasir-crew-print" aria-hidden="true">
       <article class="kasir-crew-print-copy">
-        <dl class="kasir-crew-print-meta">
-          <div>
-            <dt>{{ translate("Nomor Pesanan:") }}</dt>
-            <dd>#{{ crewOrderForPrint.displayOrderNumber ?? crewOrderForPrint.orderId ?? "—" }}</dd>
-          </div>
-          <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div>
-          <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div>
-          <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(crewOrderForPrint) || translate("Pelanggan") }}</dd></div>
-          <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewOrderForPrint.orderType || translate("Jenis belum dipilih") }}</dd></div>
-        </dl>
-        <hr />
-        <div
-          v-for="group in getCrewTicketItemGroups(crewOrderForPrint.items)"
-          :key="group.title"
-          class="kasir-crew-print-group"
+        <header
+          v-if="crewReceiptSectionVisible('branding')"
+          class="kasir-crew-print-brand"
+          :style="crewReceiptSectionStyle('branding')"
         >
-          <h2>{{ group.title }}:</h2>
-          <div v-for="(item, index) in group.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
-            <div class="kasir-crew-print-item-line">
-              <strong>{{ item.name }}</strong>
-              <strong>x {{ item.quantity }}</strong>
+          <img
+            v-if="crewReceiptLogoUrl"
+            :src="crewReceiptLogoUrl"
+            :alt="resolvedOutletBranding.name"
+          />
+          <strong>{{ resolvedOutletBranding.name }}</strong>
+        </header>
+        <dl
+          v-if="crewReceiptSectionVisible('orderNumber')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('orderNumber')"
+        ><div><dt>{{ translate("Nomor Pesanan:") }}</dt><dd>#{{ crewOrderForPrint.displayOrderNumber ?? crewOrderForPrint.orderId ?? "—" }}</dd></div></dl>
+        <dl
+          v-if="crewReceiptSectionVisible('date')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('date')"
+        ><div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div></dl>
+        <dl
+          v-if="crewReceiptSectionVisible('time')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('time')"
+        ><div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div></dl>
+        <dl
+          v-if="crewReceiptSectionVisible('customer')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('customer')"
+        ><div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(crewOrderForPrint) || translate("Pelanggan") }}</dd></div></dl>
+        <dl
+          v-if="crewReceiptSectionVisible('orderType')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('orderType')"
+        ><div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewOrderForPrint.orderType || translate("Jenis belum dipilih") }}</dd></div></dl>
+        <section
+          v-if="crewReceiptSectionVisible('items')"
+          class="kasir-crew-print-items"
+          :style="crewReceiptSectionStyle('items')"
+        >
+          <hr />
+          <div
+            v-for="group in getCrewTicketItemGroups(crewOrderForPrint.items)"
+            :key="group.title"
+            class="kasir-crew-print-group"
+          >
+            <h2>{{ group.title }}:</h2>
+            <div v-for="(item, index) in group.items" :key="`${index}-${item.name}`" class="kasir-crew-print-item">
+              <div class="kasir-crew-print-item-line">
+                <strong>{{ item.name }}</strong>
+                <strong>x {{ item.quantity }}</strong>
+              </div>
+              <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
             </div>
-            <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
           </div>
-        </div>
-        <p class="kasir-crew-print-footer">**{{ translate("INI BUKAN STRUK") }}**</p>
+        </section>
+        <p
+          v-if="crewReceiptSectionVisible('notice')"
+          class="kasir-crew-print-footer"
+          :style="crewReceiptSectionStyle('notice')"
+        >**{{ translate("INI BUKAN STRUK") }}**</p>
+        <p
+          v-if="crewReceiptSectionVisible('message') && crewReceiptLayout.customText"
+          class="kasir-crew-print-custom-text"
+          :style="crewReceiptSectionStyle('message')"
+        >{{ crewReceiptLayout.customText }}</p>
       </article>
     </div>
 
@@ -6525,6 +6657,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-printer-preview-header { display: grid; justify-items: center; gap: 4px; padding-bottom: 12px; border-bottom: 1px dashed #b8c5bd; text-align: center; }
 .kasir-printer-preview-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; }
 .kasir-printer-preview-header strong { font-size: 15px; letter-spacing: 0.08em; }
+.kasir-printer-preview-crew-brand { gap: 2px; padding-bottom: 6px; }
+.kasir-printer-preview-crew-brand .kasir-printer-preview-logo { width: 42px; max-height: 28px; }
+.kasir-printer-preview-crew-brand strong { font-size: 11px; letter-spacing: normal; }
 .kasir-printer-preview-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
 .kasir-printer-preview-header .kasir-printer-preview-address { max-width: 100%; font-size: 9px; letter-spacing: normal; line-height: 1.35; }
 .kasir-printer-preview-header b { font-size: 11px; }
@@ -6580,8 +6715,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-open-order-actions button { min-height: 32px; padding: 6px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; }
 .kasir-crew-print { display: none; }
 .kasir-crew-print-copy { width: 72mm; padding: 3mm; color: #111; background: #fff; font: 10pt/1.35 Arial, sans-serif; }
+.kasir-crew-print-brand { display: grid; justify-items: center; gap: 2px; margin-bottom: 5px; text-align: center; }
+.kasir-crew-print-brand img { width: 18mm; height: 12mm; object-fit: contain; }
+.kasir-crew-print-brand strong { font-size: 9pt; }
 .kasir-crew-print-copy h1 { margin: 0 0 6px; font-size: 14pt; text-align: center; }
 .kasir-crew-print-group h2 { margin: 8px 0 4px; font-size: 10pt; }
+.kasir-crew-print-group + .kasir-crew-print-group { margin-top: 12px; }
 .kasir-crew-print-meta { display: grid; gap: 3px; margin: 3px 0; font-size: 9pt; }
 .kasir-crew-print-meta > div { display: flex; justify-content: space-between; gap: 10px; }
 .kasir-crew-print-meta dd { margin: 0; text-align: right; }
@@ -6591,6 +6730,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-crew-print-item-line { display: flex; justify-content: space-between; gap: 10px; }
 .kasir-crew-print-item-line strong:first-child { overflow-wrap: anywhere; }
 .kasir-crew-print-footer { margin-top: 32px !important; font-weight: 700; text-align: center; }
+.kasir-crew-print-items { display: block; }
+.kasir-crew-print-custom-text { margin-top: 8px !important; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); }
 .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
 .kasir-variant-list { display: grid; max-height: min(55vh, 420px); gap: 8px; overflow-y: auto; }
@@ -6904,7 +7045,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     background: #fff;
   }
 
-  .kasir-crew-print-copy { page-break-after: always; }
+  .kasir-crew-print-copy { display: flex; flex-direction: column; page-break-after: always; }
   .kasir-crew-print-copy:last-child { page-break-after: auto; }
 }
 </style>

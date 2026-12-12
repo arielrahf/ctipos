@@ -9,6 +9,39 @@ const corsHeaders = {
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+const outletBrandingBucket = "cti-outlet-branding";
+const outletBrandingMaxLogoBytes = 1024 * 1024;
+const allowedOutletLogoTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
+const receiptLayoutSections: Record<string, string[]> = {
+  customer: [
+    "branding", "orderNumber", "date", "time", "customer", "orderType",
+    "items", "totals", "footer", "feedback", "status", "message",
+  ],
+  crew: [
+    "branding", "orderNumber", "date", "time", "customer", "orderType",
+    "items", "notice", "message",
+  ],
+  shift: [
+    "branding", "shiftInfo", "cashManagement", "transactionSummary", "items",
+    "promotions", "charges", "payments", "total", "footer", "message",
+  ],
+  refund: ["branding", "orderInfo", "items", "total", "footer", "message"],
+};
+const defaultReceiptSectionOrders: Record<string, string[]> = {
+  customer: [
+    "branding", "orderNumber", "date", "time", "customer", "orderType",
+    "items", "totals", "footer", "feedback", "status", "message",
+  ],
+  crew: [
+    "branding", "orderNumber", "date", "time", "customer", "orderType",
+    "items", "notice", "message",
+  ],
+  shift: [
+    "branding", "shiftInfo", "cashManagement", "transactionSummary", "items",
+    "promotions", "charges", "payments", "total", "footer", "message",
+  ],
+  refund: ["branding", "orderInfo", "items", "total", "footer", "message"],
+};
 
 const jsonResponse = (body: Record<string, unknown>, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -20,9 +53,91 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function validateReceiptLayouts(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  const layouts: Record<string, unknown> = {};
+  const legacyOrderInfoSections = ["orderNumber", "date", "time", "customer", "orderType"];
+
+  for (const [type, sections] of Object.entries(receiptLayoutSections)) {
+    const rawLayout = value[type] === undefined ? {} : value[type];
+    if (!isRecord(rawLayout)) return null;
+
+    const rawSectionOrder = rawLayout.sectionOrder === undefined
+      ? [...defaultReceiptSectionOrders[type]]
+      : rawLayout.sectionOrder;
+    const sectionOrder = Array.isArray(rawSectionOrder) && ["customer", "crew"].includes(type)
+      ? rawSectionOrder.flatMap(section => section === "orderInfo" ? legacyOrderInfoSections : [section])
+      : rawSectionOrder;
+    if (
+      !Array.isArray(sectionOrder) ||
+      sectionOrder.some(section => typeof section !== "string" || !sections.includes(section)) ||
+      new Set(sectionOrder).size !== sectionOrder.length
+    ) return null;
+    const completeOrder = [...sectionOrder];
+    for (const section of defaultReceiptSectionOrders[type]) {
+      if (!completeOrder.includes(section)) completeOrder.push(section);
+    }
+
+    const rawHiddenSections = rawLayout.hiddenSections === undefined
+      ? []
+      : rawLayout.hiddenSections;
+    const hiddenSections = Array.isArray(rawHiddenSections) && ["customer", "crew"].includes(type)
+      ? rawHiddenSections.flatMap(section => section === "orderInfo" ? legacyOrderInfoSections : [section])
+      : rawHiddenSections;
+    if (
+      !Array.isArray(hiddenSections) ||
+      hiddenSections.some(section => typeof section !== "string" || !sections.includes(section)) ||
+      new Set(hiddenSections).size !== hiddenSections.length
+    ) return null;
+
+    const customText = rawLayout.customText === undefined ? "" : rawLayout.customText;
+    const logoEnabled = rawLayout.logoEnabled === undefined ? true : rawLayout.logoEnabled;
+    if (
+      typeof customText !== "string" ||
+      customText.length > 240 ||
+      typeof logoEnabled !== "boolean"
+    ) return null;
+    layouts[type] = {
+      sectionOrder: completeOrder,
+      hiddenSections,
+      customText: customText.trim(),
+      logoEnabled,
+    };
+  }
+  return layouts;
+}
+
 function isUuid(value: unknown): value is string {
   return typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function decodeOutletLogo(dataUrl: unknown): { bytes: Uint8Array; contentType: string } | null {
+  if (typeof dataUrl !== "string" || dataUrl.length > outletBrandingMaxLogoBytes * 2) {
+    return null;
+  }
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
+  if (!match || !allowedOutletLogoTypes.has(match[1])) return null;
+
+  try {
+    const binary = atob(match[2]);
+    if (!binary.length || binary.length > outletBrandingMaxLogoBytes) return null;
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    const isPng = match[1] === "image/png" &&
+      bytes.length >= 8 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+    const isJpeg = match[1] === "image/jpeg" &&
+      bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    const isWebp = match[1] === "image/webp" &&
+      bytes.length >= 12 &&
+      String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
+      String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+    if (!isPng && !isJpeg && !isWebp) return null;
+    return { bytes, contentType: match[1] };
+  } catch {
+    return null;
+  }
 }
 
 const validRoles = ["admin", "superadmin", "waiter", "kitchen", "barista", "tester", "Kasir"];
@@ -86,6 +201,694 @@ Deno.serve(async (request: Request) => {
   const callerRole = String(caller.app_metadata?.role || "").toLowerCase();
   const callerIsSuperadmin = callerRole === "superadmin";
   const callerIsAdmin = callerRole === "admin" || callerIsSuperadmin;
+  const callerOutletId = callerIsSuperadmin
+    ? caller.app_metadata?.current_outlet_id
+    : caller.app_metadata?.outlet_id;
+
+  if (payload.action === "get_outlet_profile" || payload.action === "save_outlet_profile") {
+    const profileOutletId = callerIsSuperadmin && payload.outletId !== undefined
+      ? payload.outletId
+      : callerOutletId;
+    if (callerIsSuperadmin && payload.outletId !== undefined && !isUuid(payload.outletId)) {
+      return jsonResponse({ error: "Outlet yang dipilih tidak valid." }, 400);
+    }
+    if (!isUuid(profileOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola profilnya." }, 409);
+    }
+    if (payload.action === "save_outlet_profile" && !callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah profil outlet." }, 403);
+    }
+
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id, name, settings")
+      .eq("id", profileOutletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to load outlet profile:", outletError.message);
+      return jsonResponse({ error: "Gagal memuat profil outlet." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet aktif tidak ditemukan." }, 404);
+
+    const settings = isRecord(outlet.settings) ? outlet.settings : {};
+    const savedWebsiteBranding = isRecord(settings.websiteBranding)
+      ? settings.websiteBranding
+      : {};
+    if (payload.action === "get_outlet_profile") {
+      const logoPath = typeof savedWebsiteBranding.logoPath === "string"
+        ? savedWebsiteBranding.logoPath
+        : "";
+      const logoUrl = logoPath
+        ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
+        : "";
+      return jsonResponse({ outlet: { id: outlet.id, name: outlet.name, logoUrl } });
+    }
+
+    const name = typeof payload.name === "string" ? payload.name.trim() : "";
+    if (!name || name.length > 100) {
+      return jsonResponse({ error: "Nama outlet harus berisi 1 sampai 100 karakter." }, 400);
+    }
+
+    const previousLogoPath = typeof savedWebsiteBranding.logoPath === "string"
+      ? savedWebsiteBranding.logoPath
+      : "";
+    let logoPath = previousLogoPath;
+    let uploadedLogoPath = "";
+    if (payload.removeLogo === true) {
+      logoPath = "";
+    } else if (payload.logoDataUrl !== null && payload.logoDataUrl !== undefined) {
+      const image = decodeOutletLogo(payload.logoDataUrl);
+      if (!image) {
+        return jsonResponse({ error: "File logo harus PNG, JPG, atau WebP yang valid dan maksimal 1 MB." }, 400);
+      }
+
+      const { data: bucket, error: bucketError } = await adminClient.storage
+        .getBucket(outletBrandingBucket);
+      if (bucketError && bucketError.statusCode !== "404") {
+        console.error("Failed to check outlet website logo bucket:", bucketError.message);
+        return jsonResponse({ error: "Tidak dapat menyiapkan penyimpanan logo." }, 500);
+      }
+      if (bucketError || !bucket) {
+        const { error: createBucketError } = await adminClient.storage.createBucket(
+          outletBrandingBucket,
+          {
+            public: true,
+            fileSizeLimit: outletBrandingMaxLogoBytes,
+            allowedMimeTypes: [...allowedOutletLogoTypes],
+          },
+        );
+        if (createBucketError) {
+          console.error("Failed to create outlet website logo bucket:", createBucketError.message);
+          return jsonResponse({ error: "Gagal menyiapkan penyimpanan logo outlet." }, 500);
+        }
+      } else if (!bucket.public) {
+        console.error("Outlet logo bucket exists but is not public.");
+        return jsonResponse({ error: "Bucket logo outlet harus dikonfigurasi untuk akses publik." }, 500);
+      }
+
+      uploadedLogoPath = `${outlet.id}/website-${crypto.randomUUID()}`;
+      const { error: uploadError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .upload(uploadedLogoPath, image.bytes, {
+          contentType: image.contentType,
+          cacheControl: "3600",
+          upsert: false,
+        });
+      if (uploadError) {
+        console.error("Failed to upload outlet website logo:", uploadError.message);
+        return jsonResponse({ error: "Gagal mengunggah logo website outlet." }, 500);
+      }
+      logoPath = uploadedLogoPath;
+    }
+
+    const { error: updateError } = await adminClient
+      .from("outlets")
+      .update({
+        name,
+        settings: {
+          ...settings,
+          websiteBranding: logoPath ? { logoPath } : {},
+        },
+      })
+      .eq("id", outlet.id);
+    if (updateError) {
+      console.error("Failed to save outlet profile:", updateError.message);
+      if (uploadedLogoPath) {
+        const { error: cleanupError } = await adminClient.storage
+          .from(outletBrandingBucket)
+          .remove([uploadedLogoPath]);
+        if (cleanupError) {
+          console.error("Failed to clean up rejected outlet website logo:", cleanupError.message);
+        }
+      }
+      if (updateError.code === "23505") {
+        return jsonResponse({ error: "Nama outlet tersebut sudah digunakan." }, 409);
+      }
+      return jsonResponse({ error: "Gagal menyimpan profil outlet." }, 500);
+    }
+
+    if (previousLogoPath.startsWith(`${outlet.id}/`) && previousLogoPath !== logoPath) {
+      const { error: removeError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .remove([previousLogoPath]);
+      if (removeError) {
+        console.error("Failed to remove replaced outlet website logo:", removeError.message);
+      }
+    }
+
+    const logoUrl = logoPath
+      ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
+      : "";
+    return jsonResponse({ success: true, outlet: { id: outlet.id, name, logoUrl } });
+  }
+
+  if (payload.action === "get_outlet_branding" || payload.action === "save_outlet_branding") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengatur branding." }, 409);
+    }
+    if (payload.action === "save_outlet_branding" && !callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah branding outlet." }, 403);
+    }
+
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id, name, settings")
+      .eq("id", callerOutletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to load outlet branding:", outletError.message);
+      return jsonResponse({ error: "Gagal memuat branding outlet." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet aktif tidak ditemukan." }, 404);
+
+    const settings = isRecord(outlet.settings) ? outlet.settings : {};
+    const savedBranding = isRecord(settings.branding) ? settings.branding : {};
+    if (payload.action === "get_outlet_branding") {
+      const logoPath = typeof savedBranding.logoPath === "string" ? savedBranding.logoPath : "";
+      const qrPath = typeof savedBranding.qrPath === "string" ? savedBranding.qrPath : "";
+      const qrTargetUrl = typeof savedBranding.qrTargetUrl === "string"
+        ? savedBranding.qrTargetUrl
+        : "";
+      const savedQrMode = savedBranding.qrMode;
+      const qrMode = typeof savedQrMode === "string" &&
+        ["default", "image", "url"].includes(savedQrMode)
+        ? savedQrMode
+        : qrTargetUrl ? "url" : qrPath ? "image" : "default";
+      const logoUrl = logoPath
+        ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
+        : "";
+      const qrImageUrl = qrPath
+        ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(qrPath).data.publicUrl
+        : "";
+      const savedReceiptLayouts = isRecord(savedBranding.receiptLayouts)
+        ? savedBranding.receiptLayouts
+        : {};
+      const receiptLayouts = Object.fromEntries(
+        Object.keys(receiptLayoutSections).map(type => {
+          const savedLayout = isRecord(savedReceiptLayouts[type])
+            ? { ...savedReceiptLayouts[type] }
+            : {};
+          const receiptLogoPath = typeof savedLayout.logoPath === "string"
+            ? savedLayout.logoPath
+            : "";
+          delete savedLayout.logoPath;
+          if (receiptLogoPath) {
+            savedLayout.logoUrl = adminClient.storage
+              .from(outletBrandingBucket)
+              .getPublicUrl(receiptLogoPath).data.publicUrl;
+          }
+          return [type, savedLayout];
+        })
+      );
+      const branding = { ...savedBranding };
+      delete branding.logoPath;
+      delete branding.qrPath;
+      return jsonResponse({
+        outletName: outlet.name,
+        branding: { ...branding, logoUrl, receiptLayouts, qrMode, qrTargetUrl, qrImageUrl },
+      });
+    }
+
+    if (!isRecord(payload.branding)) {
+      return jsonResponse({ error: "Pengaturan branding tidak valid." }, 400);
+    }
+    const input = payload.branding;
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const brandingFields = ["tagline", "address", "phone", "wifi", "instagram", "footer"];
+    if (!name || name.length > 100 || brandingFields.some(key =>
+      typeof input[key] !== "string" || input[key].trim().length > (
+        key === "address" ? 200 : key === "footer" || key === "tagline" ? 160 : 100
+      )
+    )) {
+      return jsonResponse({ error: "Nama atau detail branding melebihi batas yang diizinkan." }, 400);
+    }
+    const readBrandingField = (key: string) => {
+      const value = input[key];
+      return typeof value === "string" ? value.trim() : "";
+    };
+    const receiptLayouts = validateReceiptLayouts(
+      input.receiptLayouts === undefined ? savedBranding.receiptLayouts ?? {} : input.receiptLayouts
+    );
+    if (!receiptLayouts) {
+      return jsonResponse({ error: "Pengaturan layout struk tidak valid." }, 400);
+    }
+    const receiptTypes = Object.keys(receiptLayoutSections);
+    const rawReceiptLogoDataUrls = input.receiptLogoDataUrls === undefined
+      ? {}
+      : input.receiptLogoDataUrls;
+    if (!isRecord(rawReceiptLogoDataUrls)) {
+      return jsonResponse({ error: "Data logo struk tidak valid." }, 400);
+    }
+    const receiptLogoDataUrls: Record<string, string> = {};
+    for (const [type, value] of Object.entries(rawReceiptLogoDataUrls)) {
+      if (!receiptTypes.includes(type) || typeof value !== "string" || !value.length) {
+        return jsonResponse({ error: "Data logo struk tidak valid." }, 400);
+      }
+      receiptLogoDataUrls[type] = value;
+    }
+    const rawRemoveReceiptLogos = input.removeReceiptLogos === undefined
+      ? []
+      : input.removeReceiptLogos;
+    if (!Array.isArray(rawRemoveReceiptLogos)) {
+      return jsonResponse({ error: "Pilihan logo struk tidak valid." }, 400);
+    }
+    const removeReceiptLogoTypes = new Set<string>();
+    for (const type of rawRemoveReceiptLogos) {
+      if (typeof type !== "string" || !receiptTypes.includes(type)) {
+        return jsonResponse({ error: "Pilihan logo struk tidak valid." }, 400);
+      }
+      removeReceiptLogoTypes.add(type);
+    }
+
+    const previousQrPath = typeof savedBranding.qrPath === "string"
+      ? savedBranding.qrPath
+      : "";
+    const previousQrTargetUrl = typeof savedBranding.qrTargetUrl === "string"
+      ? savedBranding.qrTargetUrl
+      : "";
+    const qrMode: unknown = input.qrMode === undefined
+      ? (savedBranding.qrMode || (previousQrTargetUrl ? "url" : previousQrPath ? "image" : "default"))
+      : input.qrMode;
+    if (typeof qrMode !== "string" || !["default", "image", "url"].includes(qrMode)) {
+      return jsonResponse({ error: "Sumber QR tidak valid." }, 400);
+    }
+    const qrTargetUrl = input.qrTargetUrl === undefined
+      ? previousQrTargetUrl
+      : typeof input.qrTargetUrl === "string" ? input.qrTargetUrl.trim() : "";
+    if (qrMode === "url") {
+      let parsedQrUrl: URL;
+      try {
+        parsedQrUrl = new URL(qrTargetUrl);
+      } catch {
+        return jsonResponse({ error: "URL QR harus berupa tautan HTTP atau HTTPS yang valid." }, 400);
+      }
+      if (
+        qrTargetUrl.length > 2048 ||
+        !["http:", "https:"].includes(parsedQrUrl.protocol) ||
+        !parsedQrUrl.hostname ||
+        parsedQrUrl.username ||
+        parsedQrUrl.password
+      ) {
+        return jsonResponse({ error: "URL QR harus berupa tautan HTTP atau HTTPS yang valid." }, 400);
+      }
+    }
+    let qrImage: { bytes: Uint8Array; contentType: string } | null = null;
+    if (input.qrDataUrl !== null && input.qrDataUrl !== undefined) {
+      if (qrMode !== "image") {
+        return jsonResponse({ error: "Gambar QR hanya dapat disimpan untuk sumber gambar." }, 400);
+      }
+      qrImage = decodeOutletLogo(input.qrDataUrl);
+      if (!qrImage) {
+        return jsonResponse({ error: "Gambar QR harus PNG, JPG, atau WebP yang valid dan maksimal 1 MB." }, 400);
+      }
+    }
+    if (qrMode === "image" && !qrImage && !previousQrPath) {
+      return jsonResponse({ error: "Upload gambar QR sebelum menyimpan pengaturan." }, 400);
+    }
+
+    const previousLogoPath = typeof savedBranding.logoPath === "string"
+      ? savedBranding.logoPath
+      : "";
+    const savedReceiptLayouts = isRecord(savedBranding.receiptLayouts)
+      ? savedBranding.receiptLayouts
+      : {};
+    const previousReceiptLogoPaths: Record<string, string> = {};
+    for (const type of receiptTypes) {
+      const savedLayout = isRecord(savedReceiptLayouts[type])
+        ? savedReceiptLayouts[type]
+        : {};
+      previousReceiptLogoPaths[type] = typeof savedLayout.logoPath === "string"
+        ? savedLayout.logoPath
+        : "";
+    }
+    let logoPath = previousLogoPath;
+    let uploadedLogoPath = "";
+    const uploadedReceiptLogoPaths: string[] = [];
+    let uploadedQrPath = "";
+    const cleanupUploadedFiles = async () => {
+      const paths = [uploadedLogoPath, ...uploadedReceiptLogoPaths, uploadedQrPath].filter(Boolean);
+      if (!paths.length) return;
+      const { error: cleanupError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .remove(paths);
+      if (cleanupError) {
+        console.error("Failed to clean up rejected outlet branding files:", cleanupError.message);
+      }
+    };
+    if (input.removeLogo === true) {
+      logoPath = "";
+    } else if (input.logoDataUrl !== null && input.logoDataUrl !== undefined) {
+      const image = decodeOutletLogo(input.logoDataUrl);
+      if (!image) {
+        return jsonResponse({ error: "File logo harus PNG, JPG, atau WebP yang valid dan maksimal 1 MB." }, 400);
+      }
+
+      const { data: bucket, error: bucketError } = await adminClient.storage
+        .getBucket(outletBrandingBucket);
+      if (bucketError && bucketError.statusCode !== "404") {
+        console.error("Failed to check outlet branding bucket:", bucketError.message);
+        return jsonResponse({ error: "Tidak dapat menyiapkan penyimpanan logo." }, 500);
+      }
+      if (bucketError || !bucket) {
+        const { error: createBucketError } = await adminClient.storage.createBucket(
+          outletBrandingBucket,
+          {
+            public: true,
+            fileSizeLimit: outletBrandingMaxLogoBytes,
+            allowedMimeTypes: [...allowedOutletLogoTypes],
+          },
+        );
+        if (createBucketError) {
+          console.error("Failed to create outlet branding bucket:", createBucketError.message);
+          return jsonResponse({ error: "Gagal menyiapkan penyimpanan logo outlet." }, 500);
+        }
+      } else if (!bucket.public) {
+        console.error("Outlet branding bucket exists but is not public.");
+        return jsonResponse({ error: "Bucket logo outlet harus dikonfigurasi untuk akses publik." }, 500);
+      }
+
+      uploadedLogoPath = `${outlet.id}/${crypto.randomUUID()}`;
+      const { error: uploadError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .upload(uploadedLogoPath, image.bytes, {
+          contentType: image.contentType,
+          cacheControl: "3600",
+          upsert: false,
+        });
+      if (uploadError) {
+        console.error("Failed to upload outlet logo:", uploadError.message);
+        return jsonResponse({ error: "Gagal mengunggah logo outlet." }, 500);
+      }
+      logoPath = uploadedLogoPath;
+    }
+
+    for (const type of receiptTypes) {
+      const currentLayout = receiptLayouts[type];
+      if (!isRecord(currentLayout)) {
+        await cleanupUploadedFiles();
+        return jsonResponse({ error: "Pengaturan layout struk tidak valid." }, 400);
+      }
+      let receiptLogoPath = previousReceiptLogoPaths[type];
+      if (removeReceiptLogoTypes.has(type)) receiptLogoPath = "";
+      const receiptLogoDataUrl = receiptLogoDataUrls[type];
+      if (receiptLogoDataUrl) {
+        const image = decodeOutletLogo(receiptLogoDataUrl);
+        if (!image) {
+          await cleanupUploadedFiles();
+          return jsonResponse({ error: "File logo harus PNG, JPG, atau WebP yang valid dan maksimal 1 MB." }, 400);
+        }
+
+        const { data: bucket, error: bucketError } = await adminClient.storage
+          .getBucket(outletBrandingBucket);
+        if (bucketError && bucketError.statusCode !== "404") {
+          console.error("Failed to check outlet branding bucket:", bucketError.message);
+          await cleanupUploadedFiles();
+          return jsonResponse({ error: "Tidak dapat menyiapkan penyimpanan logo." }, 500);
+        }
+        if (bucketError || !bucket) {
+          const { error: createBucketError } = await adminClient.storage.createBucket(
+            outletBrandingBucket,
+            {
+              public: true,
+              fileSizeLimit: outletBrandingMaxLogoBytes,
+              allowedMimeTypes: [...allowedOutletLogoTypes],
+            },
+          );
+          if (createBucketError) {
+            console.error("Failed to create outlet branding bucket:", createBucketError.message);
+            await cleanupUploadedFiles();
+            return jsonResponse({ error: "Gagal menyiapkan penyimpanan logo outlet." }, 500);
+          }
+        } else if (!bucket.public) {
+          console.error("Outlet branding bucket exists but is not public.");
+          await cleanupUploadedFiles();
+          return jsonResponse({ error: "Bucket logo outlet harus dikonfigurasi untuk akses publik." }, 500);
+        }
+
+        const newReceiptLogoPath = `${outlet.id}/${crypto.randomUUID()}`;
+        const { error: uploadError } = await adminClient.storage
+          .from(outletBrandingBucket)
+          .upload(newReceiptLogoPath, image.bytes, {
+            contentType: image.contentType,
+            cacheControl: "3600",
+            upsert: false,
+          });
+        if (uploadError) {
+          console.error("Failed to upload outlet receipt logo:", uploadError.message);
+          await cleanupUploadedFiles();
+          return jsonResponse({ error: "Gagal mengunggah logo struk outlet." }, 500);
+        }
+        uploadedReceiptLogoPaths.push(newReceiptLogoPath);
+        receiptLogoPath = newReceiptLogoPath;
+      }
+
+      const nextLayout = {
+        ...currentLayout,
+        logoEnabled: removeReceiptLogoTypes.has(type)
+          ? false
+          : receiptLogoDataUrl ? true : currentLayout.logoEnabled,
+      };
+      if (receiptLogoPath) {
+        nextLayout.logoPath = receiptLogoPath;
+      } else {
+        delete nextLayout.logoPath;
+      }
+      receiptLayouts[type] = nextLayout;
+    }
+
+    let qrPath = qrMode === "image" ? previousQrPath : "";
+    if (qrImage) {
+      const { data: bucket, error: bucketError } = await adminClient.storage
+        .getBucket(outletBrandingBucket);
+      if (bucketError && bucketError.statusCode !== "404") {
+        console.error("Failed to check outlet branding bucket for QR:", bucketError.message);
+        await cleanupUploadedFiles();
+        return jsonResponse({ error: "Tidak dapat menyiapkan penyimpanan QR." }, 500);
+      }
+      if (bucketError || !bucket) {
+        const { error: createBucketError } = await adminClient.storage.createBucket(
+          outletBrandingBucket,
+          {
+            public: true,
+            fileSizeLimit: outletBrandingMaxLogoBytes,
+            allowedMimeTypes: [...allowedOutletLogoTypes],
+          },
+        );
+        if (createBucketError) {
+          console.error("Failed to create outlet branding bucket for QR:", createBucketError.message);
+          await cleanupUploadedFiles();
+          return jsonResponse({ error: "Gagal menyiapkan penyimpanan QR outlet." }, 500);
+        }
+      } else if (!bucket.public) {
+        console.error("Outlet branding bucket exists but is not public.");
+        await cleanupUploadedFiles();
+        return jsonResponse({ error: "Bucket QR outlet harus dikonfigurasi untuk akses publik." }, 500);
+      }
+
+      const newQrPath = `${outlet.id}/${crypto.randomUUID()}`;
+      const { error: uploadError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .upload(newQrPath, qrImage.bytes, {
+          contentType: qrImage.contentType,
+          cacheControl: "3600",
+          upsert: false,
+        });
+      if (uploadError) {
+        console.error("Failed to upload outlet QR image:", uploadError.message);
+        await cleanupUploadedFiles();
+        return jsonResponse({ error: "Gagal mengunggah gambar QR outlet." }, 500);
+      }
+      uploadedQrPath = newQrPath;
+      qrPath = newQrPath;
+    }
+
+    const nextBranding = {
+      name,
+      tagline: readBrandingField("tagline"),
+      address: readBrandingField("address"),
+      phone: readBrandingField("phone"),
+      wifi: readBrandingField("wifi"),
+      instagram: readBrandingField("instagram"),
+      footer: readBrandingField("footer"),
+      receiptLayouts,
+      qrMode,
+      qrTargetUrl: qrMode === "url" ? qrTargetUrl : "",
+      ...(logoPath ? { logoPath } : {}),
+      ...(qrPath ? { qrPath } : {}),
+    };
+    const { error: updateError } = await adminClient
+      .from("outlets")
+      .update({ settings: { ...settings, branding: nextBranding } })
+      .eq("id", outlet.id);
+    if (updateError) {
+      console.error("Failed to save outlet branding:", updateError.message);
+      await cleanupUploadedFiles();
+      return jsonResponse({ error: "Gagal menyimpan branding outlet." }, 500);
+    }
+
+    const oldLogoPathIsOwned = previousLogoPath.startsWith(`${outlet.id}/`);
+    if (oldLogoPathIsOwned && previousLogoPath !== logoPath) {
+      const { error: removeError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .remove([previousLogoPath]);
+      if (removeError) {
+        console.error("Failed to remove replaced outlet logo:", removeError.message);
+      }
+    }
+    for (const type of receiptTypes) {
+      const previousReceiptLogoPath = previousReceiptLogoPaths[type];
+      const nextLayout = isRecord(receiptLayouts[type]) ? receiptLayouts[type] : {};
+      const nextReceiptLogoPath = typeof nextLayout.logoPath === "string"
+        ? nextLayout.logoPath
+        : "";
+      if (
+        previousReceiptLogoPath.startsWith(`${outlet.id}/`) &&
+        previousReceiptLogoPath !== nextReceiptLogoPath
+      ) {
+        const { error: removeError } = await adminClient.storage
+          .from(outletBrandingBucket)
+          .remove([previousReceiptLogoPath]);
+        if (removeError) {
+          console.error(`Failed to remove replaced ${type} receipt logo:`, removeError.message);
+        }
+      }
+    }
+    const oldQrPathIsOwned = previousQrPath.startsWith(`${outlet.id}/`);
+    if (oldQrPathIsOwned && previousQrPath !== qrPath) {
+      const { error: removeError } = await adminClient.storage
+        .from(outletBrandingBucket)
+        .remove([previousQrPath]);
+      if (removeError) {
+        console.error("Failed to remove replaced outlet QR image:", removeError.message);
+      }
+    }
+
+    const logoUrl = logoPath
+      ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
+      : "";
+    const qrImageUrl = qrPath
+      ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(qrPath).data.publicUrl
+      : "";
+    const branding = { ...nextBranding };
+    delete branding.logoPath;
+    delete branding.qrPath;
+    const responseReceiptLayouts = Object.fromEntries(
+      receiptTypes.map(type => {
+        const layout = isRecord(receiptLayouts[type]) ? { ...receiptLayouts[type] } : {};
+        const receiptLogoPath = typeof layout.logoPath === "string"
+          ? layout.logoPath
+          : "";
+        delete layout.logoPath;
+        if (receiptLogoPath) {
+          layout.logoUrl = adminClient.storage
+            .from(outletBrandingBucket)
+            .getPublicUrl(receiptLogoPath).data.publicUrl;
+        }
+        return [type, layout];
+      })
+    );
+    return jsonResponse({
+      success: true,
+      outletName: outlet.name,
+      branding: { ...branding, receiptLayouts: responseReceiptLayouts, logoUrl, qrImageUrl },
+    });
+  }
+
+  if (payload.action === "list_outlets") {
+    if (!callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat melihat daftar outlet." }, 403);
+    }
+
+    const { data, error } = await adminClient
+      .from("outlets")
+      .select("id, name, settings")
+      .order("name", { ascending: true });
+    if (error) {
+      console.error("Failed to list outlets:", error.message);
+      return jsonResponse({ error: "Gagal memuat daftar outlet." }, 500);
+    }
+    const outlets = (data ?? []).map(outlet => {
+      const settings = isRecord(outlet.settings) ? outlet.settings : {};
+      const branding = isRecord(settings.websiteBranding) ? settings.websiteBranding : {};
+      const logoPath = typeof branding.logoPath === "string" ? branding.logoPath : "";
+      return {
+        id: outlet.id,
+        name: outlet.name,
+        logoUrl: logoPath
+          ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
+          : "",
+      };
+    });
+    return jsonResponse({ outlets });
+  }
+
+  if (payload.action === "create_outlet") {
+    if (!callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat menambah outlet." }, 403);
+    }
+    const name = typeof payload.name === "string" ? payload.name.trim() : "";
+    if (name.length < 1 || name.length > 100) {
+      return jsonResponse({ error: "Nama outlet harus berisi 1 sampai 100 karakter." }, 400);
+    }
+
+    const { data, error } = await adminClient
+      .from("outlets")
+      .insert({ name, created_by: caller.id })
+      .select("id, name")
+      .single();
+    if (error || !data) {
+      if (error?.code === "23505") {
+        return jsonResponse({ error: "Nama outlet tersebut sudah digunakan." }, 409);
+      }
+      console.error("Failed to create outlet:", error?.message || "No outlet returned.");
+      return jsonResponse({ error: "Gagal membuat outlet baru." }, 500);
+    }
+    return jsonResponse({ success: true, outlet: data }, 201);
+  }
+
+  if (payload.action === "select_outlet") {
+    if (!callerIsSuperadmin || !isUuid(payload.outletId)) {
+      return jsonResponse({ error: "Outlet yang dipilih tidak valid atau akses ditolak." }, 403);
+    }
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id")
+      .eq("id", payload.outletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to verify outlet selection:", outletError.message);
+      return jsonResponse({ error: "Gagal memverifikasi outlet." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet tidak ditemukan." }, 404);
+
+    const { error } = await adminClient.auth.admin.updateUserById(caller.id, {
+      app_metadata: {
+        ...caller.app_metadata,
+        current_outlet_id: outlet.id,
+      },
+    });
+    if (error) {
+      console.error("Failed to set active outlet:", error.message);
+      return jsonResponse({ error: "Gagal mengaktifkan outlet." }, 500);
+    }
+    return jsonResponse({ success: true, outletId: outlet.id });
+  }
+
+  if (payload.action === "clear_current_outlet") {
+    if (!callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah outlet aktif." }, 403);
+    }
+    const appMetadata = { ...caller.app_metadata };
+    delete appMetadata.current_outlet_id;
+    const { error } = await adminClient.auth.admin.updateUserById(caller.id, {
+      app_metadata: appMetadata,
+    });
+    if (error) {
+      console.error("Failed to clear active outlet:", error.message);
+      return jsonResponse({ error: "Gagal mengosongkan outlet aktif." }, 500);
+    }
+    return jsonResponse({ success: true });
+  }
 
   async function countOtherActiveSuperadmins(excludedUserId: string): Promise<{
     count: number;
@@ -161,8 +964,22 @@ Deno.serve(async (request: Request) => {
       if (data.users.length < perPage) break;
     }
 
+    const { data: defaultOutlet, error: defaultOutletError } = await adminClient
+      .from("outlets")
+      .select("id")
+      .eq("name", "KoPinisi Coffee & Eatery")
+      .maybeSingle();
+    if (defaultOutletError || !defaultOutlet) {
+      console.error("Failed to locate the default outlet:", defaultOutletError?.message || "No outlet found.");
+      return jsonResponse({ error: "Outlet utama belum tersedia." }, 500);
+    }
+
     const { error } = await adminClient.auth.admin.updateUserById(caller.id, {
-      app_metadata: { ...caller.app_metadata, role: "admin" },
+      app_metadata: {
+        ...caller.app_metadata,
+        role: "admin",
+        outlet_id: defaultOutlet.id,
+      },
     });
     if (error) {
       console.error("Failed to bootstrap admin:", error.message);
@@ -177,6 +994,9 @@ Deno.serve(async (request: Request) => {
   }
 
   if (payload.action === "list_users") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola akun." }, 409);
+    }
     const users: Array<Record<string, unknown>> = [];
     const perPage = 1000;
 
@@ -187,11 +1007,12 @@ Deno.serve(async (request: Request) => {
         return jsonResponse({ error: "Gagal memuat daftar akun." }, 500);
       }
 
-      const visibleUsers = callerIsSuperadmin
-        ? data.users
-        : data.users.filter((user) =>
-          String(user.app_metadata?.role || "").toLowerCase() !== "superadmin"
-        );
+      const visibleUsers = data.users.filter((user) => {
+        const accountRole = String(user.app_metadata?.role || "").toLowerCase();
+        return accountRole === "superadmin"
+          ? callerIsSuperadmin
+          : user.app_metadata?.outlet_id === callerOutletId;
+      });
       users.push(...visibleUsers.map((user) => {
         const metadataName = user.user_metadata?.full_name ?? user.user_metadata?.name;
         const metadataPhone = user.user_metadata?.phone;
@@ -205,6 +1026,7 @@ Deno.serve(async (request: Request) => {
           role: validRoles.includes(user.app_metadata?.role)
             ? user.app_metadata.role
             : "waiter",
+          outlet_id: user.app_metadata?.outlet_id ?? null,
           status: isAccountActive(user) ? "active" : "inactive",
           created_at: user.created_at,
         };
@@ -217,6 +1039,9 @@ Deno.serve(async (request: Request) => {
   }
 
   if (payload.action === "create_user") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum membuat akun." }, 409);
+    }
     const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
     const password = typeof payload.password === "string" ? payload.password : "";
     const phone = typeof payload.phone === "string" ? payload.phone.trim() : "";
@@ -230,12 +1055,15 @@ Deno.serve(async (request: Request) => {
     if (role.toLowerCase() === "superadmin" && !callerIsSuperadmin) {
       return jsonResponse({ error: "Admin tidak dapat membuat akun Superadmin." }, 403);
     }
-
     const { data, error } = await adminClient.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
-      app_metadata: { role, account_status: "active" },
+      app_metadata: {
+        role,
+        account_status: "active",
+        ...(role.toLowerCase() === "superadmin" ? {} : { outlet_id: callerOutletId }),
+      },
       user_metadata: { full_name: displayName, phone },
     });
     if (error || !data.user) {
@@ -251,6 +1079,7 @@ Deno.serve(async (request: Request) => {
         phone,
         display_name: displayName,
         role,
+        outlet_id: role.toLowerCase() === "superadmin" ? null : callerOutletId,
         status: "active",
         created_at: data.user.created_at,
       },
@@ -258,6 +1087,9 @@ Deno.serve(async (request: Request) => {
   }
 
   if (payload.action === "update_user") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola akun." }, 409);
+    }
     const userId = payload.userId;
     const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
     const password = typeof payload.password === "string" ? payload.password : "";
@@ -280,6 +1112,12 @@ Deno.serve(async (request: Request) => {
     const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
     if (!callerIsSuperadmin && (targetRole === "superadmin" || role.toLowerCase() === "superadmin")) {
       return jsonResponse({ error: "Admin tidak dapat melihat atau mengubah akun Superadmin." }, 403);
+    }
+    if (
+      targetRole !== "superadmin" &&
+      targetData.user.app_metadata?.outlet_id !== callerOutletId
+    ) {
+      return jsonResponse({ error: "Akun hanya dapat dikelola dari outletnya sendiri." }, 403);
     }
     const targetWasPrivileged = targetRole === "admin" || targetRole === "superadmin";
     if (userId === caller.id && status === "inactive") {
@@ -315,6 +1153,15 @@ Deno.serve(async (request: Request) => {
 
     const existingMetadata = isRecord(targetData.user.user_metadata) ? targetData.user.user_metadata : {};
     const existingAppMetadata = isRecord(targetData.user.app_metadata) ? targetData.user.app_metadata : {};
+    const nextAppMetadata = { ...existingAppMetadata, role };
+    if (role.toLowerCase() === "superadmin") {
+      delete nextAppMetadata.outlet_id;
+      if (targetRole !== "superadmin") delete nextAppMetadata.current_outlet_id;
+    } else {
+      nextAppMetadata.outlet_id = targetRole === "superadmin"
+        ? callerOutletId
+        : targetData.user.app_metadata?.outlet_id;
+    }
     const { error } = await adminClient.auth.admin.updateUserById(userId, {
       email,
       email_confirm: true,
@@ -323,8 +1170,7 @@ Deno.serve(async (request: Request) => {
         ban_duration: status === "inactive" ? "876000h" : "none",
       }),
       app_metadata: {
-        ...existingAppMetadata,
-        role,
+        ...nextAppMetadata,
         ...(status === undefined ? {} : { account_status: status }),
       },
       user_metadata: { ...existingMetadata, full_name: displayName, phone },
@@ -338,6 +1184,9 @@ Deno.serve(async (request: Request) => {
   }
 
   if (payload.action === "set_user_status") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola akun." }, 409);
+    }
     const userId = payload.userId;
     const status = payload.status;
     if (!isUuid(userId) || (status !== "active" && status !== "inactive")) {
@@ -353,6 +1202,12 @@ Deno.serve(async (request: Request) => {
     }
 
     const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
+    if (
+      targetRole !== "superadmin" &&
+      targetData.user.app_metadata?.outlet_id !== callerOutletId
+    ) {
+      return jsonResponse({ error: "Akun hanya dapat dikelola dari outletnya sendiri." }, 403);
+    }
     if (!callerIsSuperadmin && targetRole === "superadmin") {
       return jsonResponse({ error: "Admin tidak dapat mengubah status akun Superadmin." }, 403);
     }
@@ -380,6 +1235,9 @@ Deno.serve(async (request: Request) => {
   }
 
   if (payload.action === "delete_user") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola akun." }, 409);
+    }
     const userId = payload.userId;
     if (!isUuid(userId)) {
       return jsonResponse({ error: "ID akun tidak valid." }, 400);
@@ -394,6 +1252,12 @@ Deno.serve(async (request: Request) => {
     }
 
     const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
+    if (
+      targetRole !== "superadmin" &&
+      targetData.user.app_metadata?.outlet_id !== callerOutletId
+    ) {
+      return jsonResponse({ error: "Akun hanya dapat dikelola dari outletnya sendiri." }, 403);
+    }
     if (!callerIsSuperadmin && targetRole === "superadmin") {
       return jsonResponse({ error: "Admin tidak dapat menghapus akun Superadmin." }, 403);
     }
@@ -417,6 +1281,9 @@ Deno.serve(async (request: Request) => {
   }
 
   if (payload.action === "set_role") {
+    if (!isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet sebelum mengelola akun." }, 409);
+    }
     const userId = payload.userId;
     const role = payload.role;
 
@@ -437,6 +1304,12 @@ Deno.serve(async (request: Request) => {
     }
 
     const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
+    if (
+      targetRole !== "superadmin" &&
+      targetData.user.app_metadata?.outlet_id !== callerOutletId
+    ) {
+      return jsonResponse({ error: "Akun hanya dapat dikelola dari outletnya sendiri." }, 403);
+    }
     const targetWasPrivileged = targetRole === "admin" || targetRole === "superadmin";
     if (targetRole === "superadmin" && !callerIsSuperadmin) {
       return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah role akun Superadmin." }, 403);
@@ -463,8 +1336,18 @@ Deno.serve(async (request: Request) => {
       }
     }
 
+    const nextAppMetadata = { ...targetData.user.app_metadata, role };
+    if (role.toLowerCase() === "superadmin") {
+      delete nextAppMetadata.outlet_id;
+      if (targetRole !== "superadmin") delete nextAppMetadata.current_outlet_id;
+    } else {
+      nextAppMetadata.outlet_id = targetRole === "superadmin"
+        ? callerOutletId
+        : targetData.user.app_metadata?.outlet_id;
+    }
+
     const { error } = await adminClient.auth.admin.updateUserById(userId, {
-      app_metadata: { ...targetData.user.app_metadata, role },
+      app_metadata: nextAppMetadata,
     });
     if (error) {
       console.error("Failed to update user role:", error.message);

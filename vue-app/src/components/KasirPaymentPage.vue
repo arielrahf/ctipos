@@ -5,12 +5,15 @@ import { formatRupiah } from "../domain/currency.js";
 import receiptLogoUrl from "../../../logo nota.webp";
 import qrScanImage from "../../../qrscan.jpeg";
 import {
-  CUSTOMER_RECEIPT_ADDRESS,
   formatReceiptCustomerName,
   formatReceiptDate,
   formatReceiptTime,
   formatOrderItemNote
 } from "../domain/thermalReceipt.js";
+import {
+  LEGACY_OUTLET_BRANDING,
+  normalizeOutletBranding
+} from "../domain/outletBranding.js";
 
 const props = defineProps({
   receipt: { type: Object, required: true },
@@ -25,7 +28,8 @@ const props = defineProps({
   canCheckout: { type: Boolean, default: true },
   completed: { type: Boolean, default: false },
   nativePrinting: { type: Boolean, default: false },
-  printing: { type: Boolean, default: false }
+  printing: { type: Boolean, default: false },
+  outletBranding: { type: Object, default: () => ({}) }
 });
 
 const emit = defineEmits(["select-method", "confirm", "back", "finish", "print", "retry", "cash-digit", "cash-backspace", "cash-clear"]);
@@ -51,6 +55,18 @@ const cashChangeDue = computed(() => props.completed
 const cashShortfall = computed(() =>
   Math.max(0, props.amountDue - cashReceivedAmount.value)
 );
+const resolvedOutletBranding = computed(() =>
+  normalizeOutletBranding(props.outletBranding, LEGACY_OUTLET_BRANDING.name)
+);
+const receiptLayout = computed(() => resolvedOutletBranding.value.receiptLayouts.customer);
+
+function receiptSectionVisible(sectionId) {
+  return !receiptLayout.value.hiddenSections.includes(sectionId);
+}
+
+function receiptSectionStyle(sectionId) {
+  return { order: receiptLayout.value.sectionOrder.indexOf(sectionId) };
+}
 
 </script>
 
@@ -58,25 +74,59 @@ const cashShortfall = computed(() =>
   <section class="kasir-payment-layout">
     <div class="kasir-payment-receipt-column">
       <article class="kasir-payment-receipt">
-        <header class="kasir-payment-receipt-header">
-          <img class="kasir-payment-receipt-logo" :src="receiptLogoUrl" alt="Logo KoPinisi Coffee & Eatery" />
-          <strong>KoPinisi Coffee &amp; Eatery</strong>
-          <span class="kasir-payment-receipt-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-          <span>+62 815-1842-000</span>
+        <header
+          v-if="receiptSectionVisible('branding')"
+          class="kasir-payment-receipt-header"
+          :style="receiptSectionStyle('branding')"
+        >
+          <img
+            v-if="receiptLayout.logoEnabled"
+            class="kasir-payment-receipt-logo"
+            :src="receiptLayout.logoUrl || receiptLogoUrl"
+            :alt="resolvedOutletBranding.name"
+          />
+          <strong>{{ resolvedOutletBranding.name }}</strong>
+          <span v-if="resolvedOutletBranding.tagline">{{ resolvedOutletBranding.tagline }}</span>
+          <span v-if="resolvedOutletBranding.address" class="kasir-payment-receipt-address">{{ resolvedOutletBranding.address }}</span>
+          <span v-if="resolvedOutletBranding.phone">{{ resolvedOutletBranding.phone }}</span>
+        </header>
+
+        <section
+          v-if="receiptSectionVisible('orderNumber')"
+          class="kasir-payment-order-number"
+          :style="receiptSectionStyle('orderNumber')"
+        >
           <span>{{ translate("NOTA PEMBAYARAN") }}</span>
           <b v-if="receipt.displayOrderNumber != null || receipt.orderId">
             {{ translate("Nomor Pesanan:") }} #{{ receipt.displayOrderNumber ?? receipt.orderId }}
           </b>
-        </header>
+        </section>
+        <div
+          v-if="receiptSectionVisible('date')"
+          class="kasir-payment-order-field"
+          :style="receiptSectionStyle('date')"
+        ><span>{{ translate("Tanggal") }}</span><strong>{{ formatReceiptDate(receipt.createdAt) }}</strong></div>
+        <div
+          v-if="receiptSectionVisible('time')"
+          class="kasir-payment-order-field"
+          :style="receiptSectionStyle('time')"
+        ><span>{{ translate("Waktu") }}</span><strong>{{ formatReceiptTime(receipt.createdAt) }}</strong></div>
+        <div
+          v-if="receiptSectionVisible('customer')"
+          class="kasir-payment-order-field"
+          :style="receiptSectionStyle('customer')"
+        ><span>{{ translate("Pelanggan") }}</span><strong>{{ formatReceiptCustomerName(receipt) || "—" }}</strong></div>
+        <div
+          v-if="receiptSectionVisible('orderType')"
+          class="kasir-payment-order-field kasir-payment-order-type"
+          :style="receiptSectionStyle('orderType')"
+        ><span>{{ translate("Jenis pesanan") }}</span><strong>{{ receipt.orderType || "—" }}</strong></div>
 
-        <dl class="kasir-payment-customer">
-          <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(receipt.createdAt) }}</dd></div>
-          <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(receipt.createdAt) }}</dd></div>
-          <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(receipt) || "—" }}</dd></div>
-          <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ receipt.orderType || "—" }}</dd></div>
-        </dl>
-
-        <div class="kasir-payment-receipt-items">
+        <div
+          v-if="receiptSectionVisible('items')"
+          class="kasir-payment-receipt-items"
+          :style="receiptSectionStyle('items')"
+        >
           <article v-for="item in receipt.items" :key="item.id" class="kasir-payment-receipt-item">
             <div class="kasir-payment-line">
               <span>{{ item.name }} × {{ item.quantity }}</span>
@@ -92,7 +142,11 @@ const cashShortfall = computed(() =>
           </article>
         </div>
 
-        <div class="kasir-payment-receipt-totals">
+        <div
+          v-if="receiptSectionVisible('totals')"
+          class="kasir-payment-receipt-totals"
+          :style="receiptSectionStyle('totals')"
+        >
           <div><span>{{ translate("Subtotal") }}</span><strong>{{ formatRupiah(receipt.subtotal) }}</strong></div>
           <div v-if="receipt.discountAmount > 0">
             <span>
@@ -130,20 +184,40 @@ const cashShortfall = computed(() =>
             <strong>{{ formatRupiah(cashChangeDue) }}</strong>
           </div>
         </div>
-        <footer class="kasir-payment-receipt-footer">
-          <span>Wifi Password: bugis510</span>
-          <span>Instagram: kopinisijogja</span>
+        <footer
+          v-if="receiptSectionVisible('footer') && (resolvedOutletBranding.footer || resolvedOutletBranding.wifi || resolvedOutletBranding.instagram)"
+          class="kasir-payment-receipt-footer"
+          :style="receiptSectionStyle('footer')"
+        >
+          <span v-if="resolvedOutletBranding.footer">{{ resolvedOutletBranding.footer }}</span>
+          <span v-if="resolvedOutletBranding.wifi">{{ translate("Kata sandi Wi-Fi:") }} {{ resolvedOutletBranding.wifi }}</span>
+          <span v-if="resolvedOutletBranding.instagram">Instagram: {{ resolvedOutletBranding.instagram }}</span>
+        </footer>
+        <section
+          v-if="receiptSectionVisible('feedback')"
+          class="kasir-payment-receipt-feedback"
+          :style="receiptSectionStyle('feedback')"
+        >
           <img
             class="kasir-payment-receipt-qr"
-            :src="qrScanImage"
-            :alt="translate('QR code Saran & Kritik KoPinisi')"
+            :src="resolvedOutletBranding.qrCodeUrl || resolvedOutletBranding.qrImageUrl || qrScanImage"
+            :alt="translate('QR code Saran & Kritik')"
           />
           <strong class="kasir-payment-receipt-feedback-title">{{ translate("Saran & Kritik") }}</strong>
           <p class="kasir-payment-receipt-feedback-copy">
             {{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}
           </p>
-          <strong>**SUCCESS**</strong>
-        </footer>
+        </section>
+        <strong
+          v-if="receiptSectionVisible('status')"
+          class="kasir-payment-receipt-status"
+          :style="receiptSectionStyle('status')"
+        >**SUCCESS**</strong>
+        <p
+          v-if="receiptSectionVisible('message') && receiptLayout.customText"
+          class="kasir-payment-receipt-custom-text"
+          :style="receiptSectionStyle('message')"
+        >{{ receiptLayout.customText }}</p>
       </article>
     </div>
 
@@ -294,6 +368,8 @@ const cashShortfall = computed(() =>
 }
 
 .kasir-payment-receipt {
+  display: flex;
+  flex-direction: column;
   width: min(100%, 310px);
   padding: 20px 17px;
   background: white;
@@ -316,24 +392,20 @@ const cashShortfall = computed(() =>
 .kasir-payment-receipt-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
 .kasir-payment-receipt-header .kasir-payment-receipt-address { max-width: 100%; font-size: 9px; letter-spacing: normal; line-height: 1.35; }
 .kasir-payment-receipt-header time { color: #64746d; font-size: 10px; }
-
-.kasir-payment-customer {
-  display: grid;
-  gap: 7px;
-  margin: 0;
-  padding: 11px 0;
-  border-bottom: 1px dashed #b8c5bd;
-}
-
-.kasir-payment-customer div,
+.kasir-payment-order-number { display: grid; justify-items: center; gap: 5px; padding: 10px 0; text-align: center; }
+.kasir-payment-order-number > span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; }
+.kasir-payment-order-number > b { font-size: 11px; }
+.kasir-payment-order-field,
 .kasir-payment-receipt-totals > div {
   display: flex;
   justify-content: space-between;
   gap: 10px;
 }
 
-.kasir-payment-customer dt { color: #64746d; }
-.kasir-payment-customer dd { margin: 0; font-weight: 650; text-align: right; }
+.kasir-payment-order-field { padding: 3px 0; font-size: 11px; }
+.kasir-payment-order-field > span { color: #64746d; }
+.kasir-payment-order-field > strong { text-align: right; }
+.kasir-payment-order-type { padding-bottom: 11px; border-bottom: 1px dashed #b8c5bd; }
 .kasir-payment-receipt-items { display: grid; gap: 10px; padding: 12px 0; }
 .kasir-payment-receipt-item { display: grid; gap: 3px; }
 .kasir-payment-line { display: flex; justify-content: space-between; gap: 10px; }
@@ -347,8 +419,11 @@ const cashShortfall = computed(() =>
 .kasir-payment-selected-method { color: #52635b; }
 .kasir-payment-receipt-footer { display: grid; justify-items: center; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #b8c5bd; color: #64746d; font-size: 10px; font-weight: 700; text-align: center; }
 .kasir-payment-receipt-footer strong { margin-top: 16px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; }
+.kasir-payment-receipt-feedback { display: grid; justify-items: center; gap: 4px; padding-top: 10px; border-top: 1px dashed #b8c5bd; text-align: center; }
+.kasir-payment-receipt-status { margin-top: 12px; font-size: 12px; letter-spacing: 0.08em; text-align: center; }
+.kasir-payment-receipt-custom-text { margin: 0; padding-top: 8px; border-top: 1px dashed #b8c5bd; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kasir-payment-receipt-qr { display: block; width: min(100%, 148px); aspect-ratio: 1; margin: 4px 0 0; object-fit: contain; }
-.kasir-payment-receipt-footer strong.kasir-payment-receipt-feedback-title { margin-top: 0; font-size: 11px; letter-spacing: normal; }
+.kasir-payment-receipt-feedback strong.kasir-payment-receipt-feedback-title { margin-top: 0; font-size: 11px; letter-spacing: normal; }
 .kasir-payment-receipt-feedback-copy { margin: 0; color: #64746d; line-height: 1.4; }
 .kasir-payment-warning { width: min(100%, 310px); margin: 0; color: #9f3430; font-size: 12px; }
 

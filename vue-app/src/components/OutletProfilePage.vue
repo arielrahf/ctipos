@@ -1,0 +1,190 @@
+<script setup>
+import { computed, ref, watch } from "vue";
+import defaultLogoUrl from "../../../Kopinis Hub trans.webp";
+
+const props = defineProps({
+  outlets: { type: Array, default: () => [] },
+  activeOutletId: { type: String, default: "" },
+  outletName: { type: String, default: "" },
+  logoUrl: { type: String, default: "" },
+  loading: { type: Boolean, default: false },
+  saving: { type: Boolean, default: false },
+  error: { type: String, default: "" }
+});
+const emit = defineEmits(["save"]);
+
+const selectedOutletId = ref(props.activeOutletId);
+const selectedOutlet = computed(() =>
+  props.outlets.find(outlet => outlet.id === selectedOutletId.value) || {
+    id: props.activeOutletId,
+    name: props.outletName,
+    logoUrl: props.logoUrl
+  }
+);
+const name = ref("");
+const selectedLogoData = ref("");
+const removeLogo = ref(false);
+const fileError = ref("");
+const logoPreview = computed(() =>
+  selectedLogoData.value || (removeLogo.value ? defaultLogoUrl : selectedOutlet.value.logoUrl || defaultLogoUrl)
+);
+
+watch(
+  selectedOutlet,
+  outlet => {
+    name.value = outlet.name || "";
+    selectedLogoData.value = "";
+    removeLogo.value = false;
+    fileError.value = "";
+  },
+  { immediate: true }
+);
+
+function chooseLogo(event) {
+  const file = event.target.files?.[0];
+  fileError.value = "";
+  if (!file) return;
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    fileError.value = "Gunakan file PNG, JPG, atau WebP.";
+    event.target.value = "";
+    return;
+  }
+  if (file.size > 1024 * 1024) {
+    fileError.value = "Ukuran logo maksimal 1 MB.";
+    event.target.value = "";
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result !== "string") {
+      fileError.value = "File logo gagal dibaca.";
+      return;
+    }
+    selectedLogoData.value = reader.result;
+    removeLogo.value = false;
+  };
+  reader.onerror = () => {
+    fileError.value = "File logo gagal dibaca.";
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearLogo() {
+  selectedLogoData.value = "";
+  removeLogo.value = true;
+  fileError.value = "";
+}
+
+function saveProfile() {
+  emit("save", {
+    outletId: selectedOutletId.value,
+    name: name.value.trim(),
+    logoDataUrl: selectedLogoData.value || null,
+    removeLogo: removeLogo.value
+  });
+}
+</script>
+
+<template>
+  <section class="page-section outlet-profile-page">
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">PENGELOLAAN OUTLET</p>
+        <h1>Kelola Outlet</h1>
+        <p class="muted">Pilih outlet untuk mengatur nama dan logo website-nya. Logo struk diatur terpisah.</p>
+      </div>
+      <strong class="outlet-profile-current">{{ selectedOutlet.name }}</strong>
+    </div>
+
+    <p v-if="props.loading" class="muted" role="status">Memuat profil outlet...</p>
+    <template v-else>
+      <p v-if="props.error" class="notice warning" role="alert">{{ props.error }}</p>
+      <div class="outlet-profile-list" aria-label="Daftar outlet">
+        <button
+          v-for="outlet in props.outlets"
+          :key="outlet.id"
+          class="outlet-profile-option"
+          :class="{ active: selectedOutletId === outlet.id }"
+          type="button"
+          @click="selectedOutletId = outlet.id"
+        >
+          <img :src="outlet.logoUrl || defaultLogoUrl" :alt="`Logo ${outlet.name}`" />
+          <span>
+            <strong>{{ outlet.name }}</strong>
+            <small>{{ outlet.id === props.activeOutletId ? "Outlet aktif" : "Klik untuk mengelola" }}</small>
+          </span>
+        </button>
+      </div>
+      <form class="outlet-profile-layout" @submit.prevent="saveProfile">
+        <section class="card outlet-profile-form">
+          <h2>Identitas Website · {{ selectedOutlet.name }}</h2>
+          <label>
+            Nama outlet
+            <input v-model="name" type="text" maxlength="100" required :disabled="props.saving" />
+          </label>
+          <label>
+            Logo website
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              :disabled="props.saving"
+              @change="chooseLogo"
+            />
+            <small>Logo untuk header aplikasi dan kartu pilih outlet. PNG, JPG, atau WebP, maksimal 1 MB.</small>
+          </label>
+          <div class="outlet-profile-logo-preview">
+            <img :src="logoPreview" :alt="name || 'Logo outlet'" />
+            <button type="button" class="secondary-button" :disabled="props.saving" @click="clearLogo">
+              Gunakan logo default
+            </button>
+          </div>
+          <p v-if="fileError" class="notice warning" role="alert">{{ fileError }}</p>
+          <div class="outlet-profile-actions">
+            <button class="primary-button" type="submit" :disabled="props.saving || !name.trim()">
+              {{ props.saving ? "Menyimpan..." : "Simpan profil outlet" }}
+            </button>
+          </div>
+        </section>
+
+        <section class="card outlet-profile-preview">
+          <h2>Preview Website</h2>
+          <div class="outlet-profile-header-preview">
+            <img :src="logoPreview" :alt="name || 'Logo outlet'" />
+            <strong>{{ name || props.outletName }}</strong>
+          </div>
+          <p class="muted">Logo struk dan informasi cetakan diatur terpisah pada menu Pengaturan Struk.</p>
+        </section>
+      </form>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.outlet-profile-page { display: grid; gap: 16px; }
+.outlet-profile-current { align-self: center; color: #075b4c; }
+.outlet-profile-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr); gap: 16px; align-items: start; }
+.outlet-profile-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.outlet-profile-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid #d7e3e1; border-radius: 10px; background: #fff; color: #23332d; text-align: left; cursor: pointer; }
+.outlet-profile-option.active { border-color: #16866f; background: #f0faf6; box-shadow: 0 0 0 1px #16866f; }
+.outlet-profile-option img { width: 48px; height: 40px; flex: 0 0 auto; object-fit: contain; }
+.outlet-profile-option span { display: grid; min-width: 0; gap: 3px; }
+.outlet-profile-option strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outlet-profile-option small { color: #6b7b82; font-size: 11px; }
+.outlet-profile-form, .outlet-profile-preview { display: grid; gap: 14px; }
+.outlet-profile-form h2, .outlet-profile-preview h2 { margin: 0; font-size: 16px; }
+.outlet-profile-form > label { display: grid; gap: 6px; color: #42545b; font-size: 13px; font-weight: 650; }
+.outlet-profile-form input:not([type="file"]) { width: 100%; min-height: 40px; padding: 9px 11px; border: 1px solid #d7e3e1; border-radius: 9px; color: #172a33; }
+.outlet-profile-form input[type="file"] { width: 100%; padding: 8px; border: 1px dashed #b6cbc5; border-radius: 9px; background: #f7fbf9; }
+.outlet-profile-form small { color: #6b7b82; font-size: 12px; font-weight: 400; }
+.outlet-profile-logo-preview { display: flex; align-items: center; gap: 12px; }
+.outlet-profile-logo-preview img { width: 92px; height: 72px; padding: 6px; border: 1px solid #e1e9e9; border-radius: 10px; object-fit: contain; }
+.outlet-profile-actions { display: flex; justify-content: flex-end; padding-top: 4px; }
+.outlet-profile-preview { position: sticky; top: 16px; }
+.outlet-profile-header-preview { display: flex; align-items: center; gap: 14px; min-height: 78px; padding: 14px; border: 1px solid #e1e9e9; border-radius: 12px; background: #f7fbf9; }
+.outlet-profile-header-preview img { width: 72px; height: 48px; object-fit: contain; }
+@media (max-width: 760px) {
+  .outlet-profile-layout { grid-template-columns: minmax(0, 1fr); }
+  .outlet-profile-preview { position: static; }
+}
+</style>

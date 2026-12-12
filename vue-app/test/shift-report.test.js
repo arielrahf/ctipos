@@ -158,7 +158,7 @@ test("shift item prices average multiple sales and fall back to unit price", () 
   }]);
 });
 
-test("shift tax totals use recorded charges and subtract refunded tax amounts", () => {
+test("shift totals include recorded taxes and additional fees after refunds", () => {
   const report = buildShiftReport([
     {
       payment_method_title: "Tunai",
@@ -179,6 +179,13 @@ test("shift tax totals use recorded charges and subtract refunded tax amounts", 
   }]);
 
   assert.deepEqual(report.chargeTotals, [
+    {
+      title: "Kemasan",
+      percentage: 2,
+      grossAmount: 600,
+      refundAmount: 0,
+      amount: 600
+    },
     {
       title: "PPN",
       percentage: 10.5,

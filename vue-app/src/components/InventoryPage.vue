@@ -134,7 +134,7 @@ async function saveColumnLayout(nextLayout) {
         area: props.selectedArea,
         columns: nextLayout,
         updated_by: props.user.id
-      }, { onConflict: "area" });
+      }, { onConflict: "outlet_id,area" });
     if (error) throw error;
     columnLayout.value = nextLayout;
     return true;
@@ -726,7 +726,7 @@ async function submitInventory() {
             updated_by: props.user.id,
             updated_by_name: props.user.user_metadata?.full_name ||
               props.user.user_metadata?.name || props.user.email
-          }, { onConflict: "operational_date,area" })
+          }, { onConflict: "outlet_id,operational_date,area" })
           .select("updated_at")
           .single();
         if (error) throw error;
@@ -755,7 +755,7 @@ async function submitInventory() {
               return sessionItem;
             }),
             is_submitted: true
-          }, { onConflict: "operational_date,area,shift" })
+          }, { onConflict: "outlet_id,operational_date,area,shift" })
           .select("submitted_at")
           .single();
         if (error) throw error;

@@ -2,8 +2,10 @@ function normalizedTitle(value) {
   return String(value || "").trim().toLocaleLowerCase("id-ID");
 }
 
-export function isShiftTaxCharge(charge) {
-  return normalizedTitle(charge?.charge_type) === "tax" ||
+export function isShiftSummaryCharge(charge) {
+  const type = normalizedTitle(charge?.charge_type);
+  return type === "tax" ||
+    type === "additional_fee" ||
     normalizedTitle(charge?.charge_title || charge?.title) === "tax service";
 }
 
@@ -32,8 +34,8 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
 
   const itemTotals = new Map();
   const chargeTotals = new Map();
-  const ensureTax = (title, percentage) => {
-    const label = String(title || "").trim() || "Pajak";
+  const ensureCharge = (title, percentage) => {
+    const label = String(title || "").trim() || "Biaya";
     const rate = Number(percentage);
     const key = `${normalizedTitle(label)}:${Number.isFinite(rate) ? rate : ""}`;
     if (!chargeTotals.has(key)) {
@@ -91,9 +93,9 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     }
 
     for (const charge of order.order_charges || []) {
-      if (!isShiftTaxCharge(charge)) continue;
-      const tax = ensureTax(charge.charge_title, charge.percentage);
-      tax.grossAmount += Number(charge.amount) || 0;
+      if (!isShiftSummaryCharge(charge)) continue;
+      const chargeTotal = ensureCharge(charge.charge_title, charge.percentage);
+      chargeTotal.grossAmount += Number(charge.amount) || 0;
     }
 
     for (const item of order.order_items || []) {
@@ -119,8 +121,8 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     refundTotal += amount;
 
     for (const charge of refund.chargeRefunds || []) {
-      const tax = ensureTax(charge.title, charge.percentage);
-      tax.refundAmount += Math.max(0, Number(charge.amount) || 0);
+      const chargeTotal = ensureCharge(charge.title, charge.percentage);
+      chargeTotal.refundAmount += Math.max(0, Number(charge.amount) || 0);
     }
 
     const name = String(refund.product_name || "").trim();
@@ -156,10 +158,10 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     ...payment,
     amount: payment.grossAmount - payment.refundAmount
   }));
-  const taxSummary = [...chargeTotals.values()]
-    .map(tax => ({
-      ...tax,
-      amount: tax.grossAmount - tax.refundAmount
+  const chargeSummary = [...chargeTotals.values()]
+    .map(charge => ({
+      ...charge,
+      amount: charge.grossAmount - charge.refundAmount
     }))
     .sort((left, right) => left.title.localeCompare(right.title, "id") ||
       (left.percentage || 0) - (right.percentage || 0));
@@ -181,7 +183,7 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
       .sort((left, right) =>
         (left.code || left.title).localeCompare(right.code || right.title, "id")
       ),
-    chargeTotals: taxSummary,
+    chargeTotals: chargeSummary,
     cashTotal,
     refundTotal
   };

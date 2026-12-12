@@ -1,8 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import receiptLogoUrl from "../../../logo nota.webp";
+import qrScanImage from "../../../qrscan.jpeg";
 import {
-  CUSTOMER_RECEIPT_ADDRESS,
   getRefundReceiptItems,
   getRefundReceiptReason,
   formatOrderItemNote,
@@ -10,13 +10,18 @@ import {
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
 import { translate } from "../domain/language.js";
+import {
+  LEGACY_OUTLET_BRANDING,
+  normalizeOutletBranding
+} from "../domain/outletBranding.js";
 
 const props = defineProps({
   order: { type: Object, default: null },
   printCopies: { type: Number, default: 1 },
   nativePrinting: { type: Boolean, default: false },
   refunding: { type: Boolean, default: false },
-  canRefund: { type: Boolean, default: true }
+  canRefund: { type: Boolean, default: true },
+  outletBranding: { type: Object, default: () => ({}) }
 });
 const emit = defineEmits(["close", "refund-items", "print-order", "print-refund"]);
 const refundQuantities = ref({});
@@ -26,6 +31,10 @@ const showRefundPrintSelection = ref(false);
 const isPrinting = ref(false);
 const isRefundPrinting = ref(false);
 const refundOrderForPrint = ref(null);
+const resolvedOutletBranding = computed(() =>
+  normalizeOutletBranding(props.outletBranding, LEGACY_OUTLET_BRANDING.name)
+);
+const receiptLayouts = computed(() => resolvedOutletBranding.value.receiptLayouts);
 
 const items = computed(() =>
   Array.isArray(props.order?.order_items) ? props.order.order_items : []
@@ -80,6 +89,17 @@ const copies = computed(() =>
     ? props.printCopies
     : 1
 );
+
+function printSectionVisible(type, sectionId) {
+  const isTargetPrint = type === "refund"
+    ? isRefundPrinting.value
+    : isPrinting.value && !isRefundPrinting.value;
+  return !isTargetPrint || !receiptLayouts.value[type].hiddenSections.includes(sectionId);
+}
+
+function printSectionStyle(type, sectionId) {
+  return { order: receiptLayouts.value[type].sectionOrder.indexOf(sectionId) };
+}
 
 function formatRupiah(value) {
   return new Intl.NumberFormat("id-ID", {
@@ -256,23 +276,43 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               </div>
             </header>
 
-            <div class="receipt-print-brand">
-              <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
-              <strong>KoPinisi Coffee &amp; Eatery</strong>
-              <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-              <span class="receipt-refund-print-title">{{ translate("REFUND") }}</span>
-              <span>{{ translate("Nomor Pesanan:") }} #{{ order.displayOrderNumber ?? order.id }}</span>
+            <div
+              v-if="printSectionVisible('refund', 'branding')"
+              class="receipt-print-brand"
+              :style="printSectionStyle('refund', 'branding')"
+            >
+              <img
+                v-if="receiptLayouts.refund.logoEnabled"
+                :src="receiptLayouts.refund.logoUrl || receiptLogoUrl"
+                :alt="resolvedOutletBranding.name"
+              />
+              <strong>{{ resolvedOutletBranding.name }}</strong>
+              <span v-if="resolvedOutletBranding.tagline">{{ resolvedOutletBranding.tagline }}</span>
+              <span v-if="resolvedOutletBranding.address" class="receipt-print-address">{{ resolvedOutletBranding.address }}</span>
+              <span v-if="resolvedOutletBranding.phone">{{ resolvedOutletBranding.phone }}</span>
             </div>
 
-            <dl class="receipt-meta">
-              <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(refundReceiptCreatedAt) }}</dd></div>
-              <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(refundReceiptCreatedAt) }}</dd></div>
-              <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ order.customer_name || "—" }}</dd></div>
-              <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ order.order_type || "—" }}</dd></div>
-              <div v-if="refundReceiptReason"><dt>{{ translate("Alasan") }}</dt><dd>{{ refundReceiptReason }}</dd></div>
-            </dl>
+            <section
+              v-if="printSectionVisible('refund', 'orderInfo')"
+              class="receipt-print-order-info"
+              :style="printSectionStyle('refund', 'orderInfo')"
+            >
+              <span class="receipt-refund-print-title">{{ translate("REFUND") }}</span>
+              <span>{{ translate("Nomor Pesanan:") }} #{{ order.displayOrderNumber ?? order.id }}</span>
+              <dl class="receipt-meta">
+                <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(refundReceiptCreatedAt) }}</dd></div>
+                <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(refundReceiptCreatedAt) }}</dd></div>
+                <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ order.customer_name || "—" }}</dd></div>
+                <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ order.order_type || "—" }}</dd></div>
+                <div v-if="refundReceiptReason"><dt>{{ translate("Alasan") }}</dt><dd>{{ refundReceiptReason }}</dd></div>
+              </dl>
+            </section>
 
-            <div class="receipt-items">
+            <div
+              v-if="printSectionVisible('refund', 'items')"
+              class="receipt-items"
+              :style="printSectionStyle('refund', 'items')"
+            >
               <article v-for="refund in refundReceiptItems" :key="refund.id" class="receipt-item">
                 <div class="receipt-item-line">
                   <strong>{{ refund.productName }} × {{ refund.quantity }}</strong>
@@ -281,12 +321,30 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               </article>
             </div>
 
-            <div class="receipt-totals">
+            <div
+              v-if="printSectionVisible('refund', 'total')"
+              class="receipt-totals"
+              :style="printSectionStyle('refund', 'total')"
+            >
               <div class="receipt-grand-total">
                 <span>{{ translate("Total Refund") }}</span>
                 <strong>{{ formatRupiah(refundReceiptTotal) }}</strong>
               </div>
             </div>
+            <div
+              v-if="printSectionVisible('refund', 'footer')"
+              class="receipt-branding-footer"
+              :style="printSectionStyle('refund', 'footer')"
+            >
+              <span v-if="resolvedOutletBranding.footer">{{ resolvedOutletBranding.footer }}</span>
+              <span v-if="resolvedOutletBranding.wifi">{{ translate("Kata sandi Wi-Fi:") }} {{ resolvedOutletBranding.wifi }}</span>
+              <span v-if="resolvedOutletBranding.instagram">Instagram: {{ resolvedOutletBranding.instagram }}</span>
+            </div>
+            <p
+              v-if="printSectionVisible('refund', 'message') && receiptLayouts.refund.customText"
+              class="receipt-custom-message"
+              :style="printSectionStyle('refund', 'message')"
+            >{{ receiptLayouts.refund.customText }}</p>
           </template>
           <template v-else>
             <header class="receipt-header">
@@ -309,24 +367,60 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               </div>
             </header>
 
-            <div class="receipt-print-brand">
-              <img :src="receiptLogoUrl" alt="KoPinisi Coffee & Eatery" />
-              <strong>KoPinisi Coffee &amp; Eatery</strong>
-              <span class="receipt-print-address">{{ CUSTOMER_RECEIPT_ADDRESS }}</span>
-              <span>{{ translate("NOTA PEMBAYARAN") }}</span>
-              <span>{{ translate("Nomor Pesanan:") }} #{{ order.displayOrderNumber ?? order.id }}</span>
+            <div
+              v-if="printSectionVisible('customer', 'branding')"
+              class="receipt-print-brand"
+              :style="printSectionStyle('customer', 'branding')"
+            >
+              <img
+                v-if="receiptLayouts.customer.logoEnabled"
+                :src="receiptLayouts.customer.logoUrl || receiptLogoUrl"
+                :alt="resolvedOutletBranding.name"
+              />
+              <strong>{{ resolvedOutletBranding.name }}</strong>
+              <span v-if="resolvedOutletBranding.tagline">{{ resolvedOutletBranding.tagline }}</span>
+              <span v-if="resolvedOutletBranding.address" class="receipt-print-address">{{ resolvedOutletBranding.address }}</span>
+              <span v-if="resolvedOutletBranding.phone">{{ resolvedOutletBranding.phone }}</span>
             </div>
 
-            <dl class="receipt-meta">
-              <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(order.created_at) }}</dd></div>
-              <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(order.created_at) }}</dd></div>
-              <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ order.customer_name || "—" }}</dd></div>
-              <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ order.order_type || "—" }}</dd></div>
-              <div v-if="orderRefundReason"><dt>{{ translate("Alasan refund") }}</dt><dd>{{ orderRefundReason }}</dd></div>
-              <div><dt>{{ translate("Metode pembayaran") }}</dt><dd>{{ order.payment_method_title || "—" }}</dd></div>
-            </dl>
+            <section
+              v-if="printSectionVisible('customer', 'orderNumber')"
+              class="receipt-print-order-number"
+              :style="printSectionStyle('customer', 'orderNumber')"
+            >
+              <span>{{ translate("NOTA PEMBAYARAN") }}</span>
+              <span>{{ translate("Nomor Pesanan:") }} #{{ order.displayOrderNumber ?? order.id }}</span>
+            </section>
+            <div
+              v-if="printSectionVisible('customer', 'date')"
+              class="receipt-print-order-field"
+              :style="printSectionStyle('customer', 'date')"
+            ><span>{{ translate("Tanggal") }}</span><strong>{{ formatReceiptDate(order.created_at) }}</strong></div>
+            <div
+              v-if="printSectionVisible('customer', 'time')"
+              class="receipt-print-order-field"
+              :style="printSectionStyle('customer', 'time')"
+            ><span>{{ translate("Waktu") }}</span><strong>{{ formatReceiptTime(order.created_at) }}</strong></div>
+            <div
+              v-if="printSectionVisible('customer', 'customer')"
+              class="receipt-print-order-field"
+              :style="printSectionStyle('customer', 'customer')"
+            ><span>{{ translate("Pelanggan") }}</span><strong>{{ order.customer_name || "—" }}</strong></div>
+            <section
+              v-if="printSectionVisible('customer', 'orderType')"
+              class="receipt-print-order-type"
+              :style="printSectionStyle('customer', 'orderType')"
+            >
+              <div><span>{{ translate("Jenis pesanan") }}</span><strong>{{ order.order_type || "—" }}</strong></div>
+              <div v-if="orderRefundReason"><span>{{ translate("Alasan refund") }}</span><strong>{{ orderRefundReason }}</strong></div>
+              <div><span>{{ translate("Metode pembayaran") }}</span><strong>{{ order.payment_method_title || "—" }}</strong></div>
+            </section>
 
-            <div class="receipt-items">
+            <div
+              v-if="printSectionVisible('customer', 'items')"
+              class="receipt-items"
+              :style="printSectionStyle('customer', 'items')"
+            >
               <article v-for="item in items" :key="item.id" class="receipt-item">
                 <div class="receipt-item-line">
                   <div>
@@ -367,7 +461,11 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               <p v-if="!items.length" class="receipt-empty">{{ translate("Rincian item tidak tersedia.") }}</p>
             </div>
 
-            <div class="receipt-totals">
+            <div
+              v-if="printSectionVisible('customer', 'totals')"
+              class="receipt-totals"
+              :style="printSectionStyle('customer', 'totals')"
+            >
               <div><span>{{ translate("Subtotal") }}</span><strong>{{ formatRupiah(subtotal) }}</strong></div>
               <div v-if="Number(order.discount_amount) > 0">
                 <span>
@@ -411,6 +509,37 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                 <strong>{{ formatRupiah(order.change_due) }}</strong>
               </div>
             </div>
+            <div
+              v-if="printSectionVisible('customer', 'footer')"
+              class="receipt-branding-footer"
+              :style="printSectionStyle('customer', 'footer')"
+            >
+              <span v-if="resolvedOutletBranding.footer">{{ resolvedOutletBranding.footer }}</span>
+              <span v-if="resolvedOutletBranding.wifi">{{ translate("Kata sandi Wi-Fi:") }} {{ resolvedOutletBranding.wifi }}</span>
+              <span v-if="resolvedOutletBranding.instagram">Instagram: {{ resolvedOutletBranding.instagram }}</span>
+            </div>
+            <div
+              v-if="isPrinting && printSectionVisible('customer', 'feedback')"
+              class="receipt-feedback-qr"
+              :style="printSectionStyle('customer', 'feedback')"
+            >
+              <img
+                :src="resolvedOutletBranding.qrCodeUrl || resolvedOutletBranding.qrImageUrl || qrScanImage"
+                alt="QR code Saran & Kritik"
+              />
+              <strong>{{ translate("Saran & Kritik") }}</strong>
+              <span>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</span>
+            </div>
+            <strong
+              v-if="isPrinting && printSectionVisible('customer', 'status')"
+              class="receipt-print-status"
+              :style="printSectionStyle('customer', 'status')"
+            >**SUCCESS**</strong>
+            <p
+              v-if="isPrinting && printSectionVisible('customer', 'message') && receiptLayouts.customer.customText"
+              class="receipt-custom-message"
+              :style="printSectionStyle('customer', 'message')"
+            >{{ receiptLayouts.customer.customText }}</p>
             <div v-if="canRefund" class="receipt-refund-actions">
               <p class="receipt-refund-note dependency-warning" role="note">
                 {{ translate("Refund membutuhkan pergerakan inventory pada tanggal transaksi. Jangan hapus History inventory sebelum semua refund selesai. Jika History sudah terhapus, hentikan dan minta admin memulihkan pergerakannya terlebih dahulu.") }}
@@ -452,7 +581,8 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 }
 
 .receipt-dialog {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   width: min(100%, 34rem);
   max-height: min(90vh, 48rem);
   gap: 1rem;
@@ -512,6 +642,20 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
 .receipt-print-brand span { color: #64746d; font-size: 0.7rem; letter-spacing: 0.1em; }
 .receipt-print-brand .receipt-print-address { max-width: 100%; font-size: 0.65rem; letter-spacing: normal; line-height: 1.35; }
 .receipt-print-brand .receipt-refund-print-title { color: #23332d; font-size: 1.35rem; font-weight: 900; letter-spacing: 0.12em; }
+.receipt-print-order-info { display: grid; justify-items: center; gap: 0.35rem; text-align: center; }
+.receipt-print-order-info > span:first-child { color: #64746d; font-size: 0.7rem; letter-spacing: 0.1em; }
+.receipt-print-order-info > .receipt-meta { width: 100%; text-align: left; }
+.receipt-print-order-number { display: grid; justify-items: center; gap: 0.3rem; text-align: center; }
+.receipt-print-order-number > span:first-child { color: #64746d; font-size: 0.7rem; letter-spacing: 0.1em; }
+.receipt-print-order-field,
+.receipt-print-order-type > div { display: flex; justify-content: space-between; gap: 0.75rem; }
+.receipt-print-order-field > span,
+.receipt-print-order-type span { color: #64746d; }
+.receipt-print-order-field > strong,
+.receipt-print-order-type strong { text-align: right; overflow-wrap: anywhere; }
+.receipt-print-order-type { display: grid; gap: 0.25rem; padding-bottom: 0.5rem; border-bottom: 1px dashed #7b8982; }
+.receipt-print-status { margin-top: 0.5rem; text-align: center; }
+.receipt-custom-message { margin: 0; padding-top: 0.5rem; border-top: 1px dashed #7b8982; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
 .receipt-refund-note { flex: 1 1 100%; margin: 0; color: #64746d; font-size: 0.75rem; }
 .receipt-refund-note.dependency-warning {
   padding: 0.65rem;
@@ -675,6 +819,23 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
   border-top: 1px solid #e0e7e2;
 }
 
+.receipt-branding-footer {
+  display: grid;
+  justify-items: center;
+  gap: 0.2rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed #7b8982;
+  text-align: center;
+}
+.receipt-feedback-qr {
+  display: grid;
+  justify-items: center;
+  gap: 0.25rem;
+  text-align: center;
+}
+.receipt-feedback-qr img { width: 32mm; height: 32mm; object-fit: contain; }
+.receipt-feedback-qr span { color: #64746d; font-size: 0.75rem; }
+
 .receipt-grand-total {
   padding-top: 0.7rem;
   border-top: 1px solid #e0e7e2;
@@ -749,8 +910,11 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
     box-shadow: none;
   }
 
+  .receipt-dialog.receipt-print-copy { display: flex; flex-direction: column; }
+
   .receipt-print-copy { page-break-after: always; }
   .receipt-print-copy:last-child { page-break-after: auto; }
+  .receipt-print-copy:not(.receipt-refund-printing) > .receipt-header { display: none; }
   .receipt-refund-printing > .receipt-header { display: none; }
   .receipt-header-actions,
   .receipt-refund-controls,

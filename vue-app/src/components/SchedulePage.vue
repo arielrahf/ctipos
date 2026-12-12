@@ -735,7 +735,7 @@ async function saveSchedule() {
         uploaded_by: props.user.id,
         uploaded_by_name: props.user.user_metadata?.full_name ||
           props.user.user_metadata?.name || props.user.email
-      }, { onConflict: "week_start" });
+      }, { onConflict: "outlet_id,week_start" });
     if (error) throw error;
     setStatus(
       `Jadwal Excel ${dateLabel(upload.week_start)}–${dateLabel(upload.week_end)} berhasil disubmit. Pasangkan akun atau ubah shift, lalu klik Simpan Semua Perubahan.`,
