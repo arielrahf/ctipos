@@ -2089,7 +2089,7 @@ onUnmounted(() => {
 .schedule-template-row { display: grid; align-content: start; gap: 14px; min-width: 0; padding: 16px; border: 1px solid #e1e9e9; border-radius: 14px; background: linear-gradient(160deg, #fff, #fbfdfc); box-shadow: 0 2px 8px rgb(22 46 39 / 4%); }
 .schedule-template-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .schedule-template-code { display: inline-grid; min-width: 36px; min-height: 32px; place-items: center; padding: 0 10px; border-radius: 9px; background: #e8f2ee; color: #31574e; font-weight: 750; letter-spacing: 0.04em; }
-.schedule-template-fields { display: grid; grid-template-columns: minmax(75px, 0.65fr) minmax(120px, 1.4fr) repeat(2, minmax(105px, 1fr)); gap: 10px; }
+.schedule-template-fields { display: grid; grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr); gap: 10px; }
 .schedule-template-row label { display: grid; align-content: start; gap: 6px; min-width: 0; color: #52635f; font-size: 0.8rem; font-weight: 600; }
 .schedule-template-row input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; }
 .schedule-template-details { border-top: 1px solid #e7eeeb; padding-top: 11px; }
@@ -2099,8 +2099,8 @@ onUnmounted(() => {
 .schedule-settings-hint { font-size: 0.82rem; }
 .schedule-advanced-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .schedule-advanced-heading strong, .schedule-inventory-mapping > strong { color: #334842; font-size: 0.86rem; }
-.schedule-variant-row { display: grid; grid-template-columns: minmax(130px, 1.5fr) repeat(2, minmax(105px, 1fr)) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
-.schedule-variant-row input, .schedule-variant-row select { min-height: 38px; }
+.schedule-variant-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; padding: 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
+.schedule-variant-row input, .schedule-variant-row select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; }
 .schedule-template-remove { padding: 7px 10px; border: 1px solid #eadbd7; border-radius: 8px; background: #fff; color: #9a5142; cursor: pointer; }
 .schedule-template-remove:disabled { opacity: 0.45; cursor: not-allowed; }
 .schedule-inventory-area { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 9px 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
