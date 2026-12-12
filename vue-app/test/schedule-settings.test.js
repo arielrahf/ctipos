@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
   getInventoryStagesForShift,
@@ -14,29 +13,39 @@ import {
   validateOutletScheduleSettings
 } from "../../supabase/functions/_shared/shiftSchedule.js";
 
-test("legacy shift defaults preserve role-specific MD hours and Sunday closure", () => {
-  const waiter = getShiftWindow("2026-11-26", "MD", "waiter");
-  const kitchen = getShiftWindow("2026-11-26", "MD", "kitchen");
-  const admin = getShiftWindow("2026-11-26", "MD", "admin");
+test("missing outlet settings do not inherit global shift times or closed days", () => {
+  const settings = normalizeOutletScheduleSettings(null);
 
-  assert.equal(new Date(waiter.startAt).toISOString(), "2026-11-26T07:00:00.000Z");
-  assert.equal(new Date(kitchen.startAt).toISOString(), "2026-11-26T06:00:00.000Z");
-  assert.equal(new Date(admin.startAt).toISOString(), "2026-11-26T06:00:00.000Z");
-  assert.deepEqual(normalizeOutletScheduleSettings(null).shiftTemplates.M.sessions, [
-    { start: "09:30", end: "17:30" }
-  ]);
-  assert.equal(isOutletClosedDate("2026-11-22"), true);
+  assert.deepEqual(settings.shiftTemplates, {});
+  assert.deepEqual(settings.closedDays, []);
+  assert.equal(getShiftWindow("2026-11-26", "MD", "waiter", settings), null);
+  assert.equal(getInventoryReminderWindow("2026-11-26", "waiter", "M", settings), null);
+  assert.equal(isOutletClosedDate("2026-11-22", settings), false);
 });
 
 test("legacy persisted settings retain their MD role hours and inventory rules", () => {
   const settings = normalizeOutletScheduleSettings({
     closedDays: [0],
     shiftTemplates: {
-      M: { label: "Morning", start: "09:30", end: "17:30" },
+      M: {
+        label: "Morning",
+        start: "09:30",
+        end: "17:30",
+        inventoryStagesByRole: {
+          waiter: ["Opening"],
+          barista: ["Opening"],
+          kitchen: ["Opening", "Closing"]
+        }
+      },
       MD: {
         label: "Middle",
         start: "13:00",
         end: "21:00",
+        inventoryStagesByRole: {
+          waiter: ["Middle"],
+          barista: ["Middle"],
+          kitchen: ["Opening", "Closing"]
+        },
         roleTimes: {
           waiter: { start: "14:00", end: "22:00" },
           barista: { start: "14:30", end: "22:30" }
@@ -54,15 +63,28 @@ test("legacy persisted settings retain their MD role hours and inventory rules",
 });
 
 test("outlet-specific shift times support overnight shifts and reminder windows", () => {
-  const settings = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+  const settings = normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
   settings.closedDays = [1];
-  settings.shiftTemplates.E.sessions[0].start = "18:15";
-  settings.shiftTemplates.E.sessions[0].end = "02:15";
-  settings.shiftTemplates.MD.variants[0] = {
-    group: "waiter",
-    start: "15:00",
-    end: "23:00",
-    sessions: [{ start: "15:00", end: "23:00" }]
+  settings.shiftTemplates.E = {
+    label: "Evening",
+    start: "18:15",
+    end: "02:15",
+    sessions: [{ start: "18:15", end: "02:15" }],
+    variants: [],
+    inventoryStagesByRole: { waiter: ["Closing"], barista: ["Closing"], kitchen: [] }
+  };
+  settings.shiftTemplates.MD = {
+    label: "Middle",
+    start: "13:00",
+    end: "21:00",
+    sessions: [{ start: "13:00", end: "21:00" }],
+    variants: [{
+      group: "waiter",
+      start: "15:00",
+      end: "23:00",
+      sessions: [{ start: "15:00", end: "23:00" }]
+    }],
+    inventoryStagesByRole: { waiter: ["Middle"], barista: [], kitchen: [] }
   };
 
   const evening = getShiftWindow("2026-11-26", "E", "barista", settings);
@@ -78,8 +100,15 @@ test("outlet-specific shift times support overnight shifts and reminder windows"
 });
 
 test("schedule settings validation rejects invalid times and allows no closed days", () => {
-  const settings = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
-  settings.closedDays = [];
+  const settings = normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
+  settings.shiftTemplates.M = {
+    label: "Morning",
+    start: "09:30",
+    end: "17:30",
+    sessions: [{ start: "09:30", end: "17:30" }],
+    variants: [],
+    inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
+  };
 
   const validated = validateOutletScheduleSettings(settings);
   assert.deepEqual(validated, settings);
@@ -133,11 +162,18 @@ test("split shifts retain a break in their time windows and inventory reminders"
 });
 
 test("split shift validation rejects overlapping and excessive sessions", () => {
-  const settings = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
-  settings.shiftTemplates.M.sessions = [
-    { start: "09:30", end: "13:30" },
-    { start: "12:00", end: "17:30" }
-  ];
+  const settings = normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
+  settings.shiftTemplates.M = {
+    label: "Morning",
+    start: "09:30",
+    end: "17:30",
+    sessions: [
+      { start: "09:30", end: "13:30" },
+      { start: "12:00", end: "17:30" }
+    ],
+    variants: [],
+    inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
+  };
   assert.equal(validateOutletScheduleSettings(settings), null);
 
   settings.shiftTemplates.M.sessions = [

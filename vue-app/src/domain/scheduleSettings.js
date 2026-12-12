@@ -1,5 +1,4 @@
 import {
-  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
   getInventoryStagesForShift,
@@ -11,7 +10,7 @@ import {
 
 export async function loadOutletScheduleSettings(client, outletId) {
   if (!client || !outletId) {
-    return normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+    return normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
   }
 
   const { data, error } = await client
@@ -25,7 +24,6 @@ export async function loadOutletScheduleSettings(client, outletId) {
 }
 
 export {
-  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
   getInventoryStagesForShift,

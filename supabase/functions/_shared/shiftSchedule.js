@@ -9,64 +9,11 @@ const SCHEDULE_NAME_ALIASES = new Map([
   ["hazriel", "ariel"]
 ]);
 
-export const DEFAULT_OUTLET_SCHEDULE_SETTINGS = {
-  version: 2,
-  closedDays: [0],
-  shiftTemplates: {
-    M: {
-      label: "Morning",
-      start: "09:30",
-      end: "17:30",
-      variants: [],
-      inventoryStagesByRole: {
-        waiter: ["Opening"],
-        barista: ["Opening"],
-        kitchen: ["Opening", "Closing"]
-      }
-    },
-    MD: {
-      label: "Middle",
-      start: "13:00",
-      end: "21:00",
-      variants: [
-        { group: "waiter", start: "14:00", end: "22:00" },
-        { group: "barista", start: "14:00", end: "22:00" }
-      ],
-      inventoryStagesByRole: {
-        waiter: ["Middle"],
-        barista: ["Middle"],
-        kitchen: ["Opening", "Closing"]
-      }
-    },
-    E: {
-      label: "Evening",
-      start: "16:00",
-      end: "00:00",
-      variants: [],
-      inventoryStagesByRole: {
-        waiter: ["Closing"],
-        barista: ["Closing"],
-        kitchen: ["Opening", "Closing"]
-      }
-    },
-    MS: {
-      label: "Morning Split",
-      start: "09:30",
-      end: "00:00",
-      variants: [],
-      inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
-    }
-  }
-};
 export const EMPTY_OUTLET_SCHEDULE_SETTINGS = {
   version: 2,
   closedDays: [],
   shiftTemplates: {}
 };
-
-export const SHIFT_HOURS_DESCRIPTION = describeShiftHours(
-  DEFAULT_OUTLET_SCHEDULE_SETTINGS
-);
 
 export function scheduleIdentity(value) {
   const normalized = String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
@@ -162,32 +109,28 @@ export function getInventoryReminderWindow(date, role, shiftCode, scheduleSettin
 }
 
 export function normalizeOutletScheduleSettings(value) {
-  const defaults = cloneSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+  const defaults = cloneSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
   if (!isRecord(value)) value = defaults;
 
   const closedDays = Array.isArray(value.closedDays) &&
       value.closedDays.every(day => Number.isInteger(day) && day >= 0 && day <= 6)
     ? [...new Set(value.closedDays)]
     : defaults.closedDays;
-  const isLegacy = value.version !== 2;
-  const rawTemplates = isRecord(value.shiftTemplates)
-    ? value.shiftTemplates
-    : isLegacy
-      ? defaults.shiftTemplates
-      : {};
+  const rawTemplates = isRecord(value.shiftTemplates) ? value.shiftTemplates : {};
   const shiftTemplates = {};
 
   for (const [rawCode, rawValue] of Object.entries(rawTemplates)) {
     const code = normalizeShiftCode(rawCode);
     if (!isValidShiftCode(code) || !isRecord(rawValue)) continue;
     const raw = rawValue;
-    const fallback = defaults.shiftTemplates[code];
-    const sessions = normalizeTimeSessions(raw.sessions) || [{
-      start: validTime(raw.start) ? raw.start : fallback?.start || "09:00",
-      end: validTime(raw.end) ? raw.end : fallback?.end || "17:00"
-    }];
+    const sessions = raw.sessions === undefined
+      ? validTime(raw.start) && validTime(raw.end)
+        ? [{ start: raw.start, end: raw.end }]
+        : null
+      : normalizeTimeSessions(raw.sessions);
+    if (!sessions) continue;
     const template = {
-      label: validLabel(raw.label) ? raw.label.trim() : fallback?.label || code,
+      label: validLabel(raw.label) ? raw.label.trim() : code,
       start: sessions[0].start,
       end: sessions[sessions.length - 1].end,
       sessions,
@@ -196,12 +139,9 @@ export function normalizeOutletScheduleSettings(value) {
     };
     for (const role of INVENTORY_AREAS) {
       const rawStages = raw.inventoryStagesByRole?.[role];
-      const defaultStages = fallback?.inventoryStagesByRole?.[role] || [];
       template.inventoryStagesByRole[role] = Array.isArray(rawStages)
         ? [...new Set(rawStages.filter(stage => INVENTORY_STAGES.includes(stage)))]
-        : isLegacy
-          ? [...defaultStages]
-          : [];
+        : [];
     }
     shiftTemplates[code] = template;
   }
@@ -380,11 +320,11 @@ function normalizeVariants(value, legacyRoleTimes) {
     return value.filter(isRecord)
       .filter(variant => validLabel(variant.group))
       .map(variant => {
-        const sessions = normalizeTimeSessions(variant.sessions) || (
-          validTime(variant.start) && validTime(variant.end)
+        const sessions = variant.sessions === undefined
+          ? validTime(variant.start) && validTime(variant.end)
             ? [{ start: variant.start, end: variant.end }]
             : null
-        );
+          : normalizeTimeSessions(variant.sessions);
         return sessions ? {
           group: variant.group.trim(),
           start: sessions[0].start,

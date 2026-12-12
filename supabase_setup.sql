@@ -375,6 +375,23 @@ returns text language sql immutable as $$
   end;
 $$;
 
+create or replace function public.schedule_account_division(p_user_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.normalize_schedule_division(
+    coalesce(nullif(trim(auth_user.raw_app_meta_data ->> 'role'), ''), 'waiter')
+  )
+  from auth.users as auth_user
+  where auth_user.id = p_user_id;
+$$;
+alter function public.schedule_account_division(uuid) owner to postgres;
+revoke all on function public.schedule_account_division(uuid) from public, anon, authenticated;
+grant execute on function public.schedule_account_division(uuid) to cti_rpc_owner;
+
 create or replace function public.create_schedule_shift_swap_request(
   p_week_start date,
   p_shift_date date,
@@ -426,17 +443,11 @@ begin
     raise exception 'Tanggal atau minggu jadwal tidak valid.';
   end if;
 
-  select case lower(coalesce(nullif(trim(raw_app_meta_data ->> 'role'), ''), 'waiter'))
-    when 'waiter' then 'server'
-    when 'barista' then 'barista'
-    when 'kitchen' then 'kitchen'
-    else null
-  end
-  into recipient_role
-  from auth.users
-  where id = p_recipient_id;
+  recipient_role := public.schedule_account_division(p_recipient_id);
   if recipient_role is distinct from expected_division then
-    raise exception 'Tukar shift hanya dapat diajukan kepada pegawai dalam divisi yang sama.';
+    raise exception 'Role akun penerima (%) tidak cocok dengan divisi jadwal (%).',
+      coalesce(recipient_role, '(kosong)'),
+      expected_division;
   end if;
 
   select schedule.schedule
@@ -9303,8 +9314,8 @@ begin
   from public.outlets as outlet
   where outlet.id = public.current_outlet_id();
 
-  if jsonb_typeof(closed_days) <> 'array' then
-    return weekday = 0;
+  if jsonb_typeof(closed_days) is distinct from 'array' then
+    return false;
   end if;
 
   return exists (
@@ -9359,17 +9370,6 @@ begin
     return result;
   end if;
 
-  if p_inventory_area = 'kitchen' and shift_code in ('M', 'MD', 'E') then
-    return array['Opening', 'Closing']::text[];
-  end if;
-  if p_inventory_area in ('waiter', 'barista') then
-    return case shift_code
-      when 'M' then array['Opening']::text[]
-      when 'MD' then array['Middle']::text[]
-      when 'E' then array['Closing']::text[]
-      else '{}'::text[]
-    end;
-  end if;
   return '{}'::text[];
 end;
 $$;
@@ -9468,6 +9468,7 @@ begin
       and procedure.proname not in (
         'is_outlet_closed_day',
         'inventory_stages_for_schedule_shift',
+        'schedule_account_division',
         'delete_outlet_cascade',
         'claim_push_notification_outbox',
         'enqueue_push_notification',

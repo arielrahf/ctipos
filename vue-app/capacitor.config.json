@@ -1,9 +1,9 @@
 {
-  "appId": "com.kopinisihub.app",
+  "appId": "com.ctipos.app",
   "appName": "CTI POS",
   "webDir": "dist",
   "server": {
-    "url": "https://kopinisihub.pages.dev"
+    "url": "https://ctipos.pages.dev"
   },
   "plugins": {
     "CapacitorHttp": {

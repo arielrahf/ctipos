@@ -46,6 +46,52 @@ import {
   resolveRecipeInventoryItem
 } from "../src/domain/recipes.js";
 
+const inventoryScheduleSettings = normalizeOutletScheduleSettings({
+  closedDays: [0],
+  shiftTemplates: {
+    M: {
+      label: "Morning",
+      start: "09:30",
+      end: "17:30",
+      inventoryStagesByRole: {
+        waiter: ["Opening"],
+        barista: ["Opening"],
+        kitchen: ["Opening", "Closing"]
+      }
+    },
+    MD: {
+      label: "Middle",
+      start: "13:00",
+      end: "21:00",
+      inventoryStagesByRole: {
+        waiter: ["Middle"],
+        barista: ["Middle"],
+        kitchen: ["Opening", "Closing"]
+      }
+    },
+    E: {
+      label: "Evening",
+      start: "16:00",
+      end: "00:00",
+      inventoryStagesByRole: {
+        waiter: ["Closing"],
+        barista: ["Closing"],
+        kitchen: ["Opening", "Closing"]
+      }
+    },
+    MS: {
+      label: "Morning Split",
+      start: "09:30",
+      end: "00:00",
+      sessions: [
+        { start: "09:30", end: "13:30" },
+        { start: "20:00", end: "00:00" }
+      ],
+      inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
+    }
+  }
+});
+
 test("current inventory keeps submitted opening stock when movement snapshots omit it", () => {
   const merged = mergeInventoryOpeningStock(
     [
@@ -71,7 +117,8 @@ test("staff access follows role, shift schedule, and Sunday rules without clock 
       role: "waiter",
       date: "2026-11-18",
       minute: 0,
-      scheduledShift: "M"
+      scheduledShift: "M",
+      scheduleSettings: inventoryScheduleSettings
     }).shifts,
     ["Opening"]
   );
@@ -80,7 +127,8 @@ test("staff access follows role, shift schedule, and Sunday rules without clock 
       role: "waiter",
       date: "2026-11-18",
       minute: 23 * 60 + 59,
-      scheduledShift: "M"
+      scheduledShift: "M",
+      scheduleSettings: inventoryScheduleSettings
     }).shifts,
     ["Opening"]
   );
@@ -90,7 +138,8 @@ test("staff access follows role, shift schedule, and Sunday rules without clock 
       role: "barista",
       date: "2026-11-22",
       minute: 10 * 60,
-      scheduledShift: "M"
+      scheduledShift: "M",
+      scheduleSettings: inventoryScheduleSettings
     }).shifts,
     []
   );
@@ -100,7 +149,7 @@ test("staff access follows role, shift schedule, and Sunday rules without clock 
       date: "2026-11-22",
       minute: 10 * 60,
       scheduledShift: "M",
-      scheduleSettings: { closedDays: [1] }
+      scheduleSettings: { ...inventoryScheduleSettings, closedDays: [1] }
     }).shifts,
     ["Opening"]
   );
@@ -111,7 +160,8 @@ test("staff inventory shift determines eligible entry regardless of time of day"
     role,
     date: "2026-11-18",
     minute,
-    scheduledShift: shift
+    scheduledShift: shift,
+    scheduleSettings: inventoryScheduleSettings
   }).shifts;
 
   assert.deepEqual(access("waiter", "MD", 0), ["Middle"]);
@@ -153,7 +203,8 @@ test("Kitchen Opening and Closing access follows its scheduled shift regardless 
     role: "kitchen",
     date: "2026-11-18",
     minute,
-    scheduledShift: shift
+    scheduledShift: shift,
+    scheduleSettings: inventoryScheduleSettings
   }).shifts;
 
   assert.deepEqual(access("M", 0), ["Opening", "Closing"]);
@@ -201,7 +252,8 @@ test("Evening closing grace applies at 00:00 for the prior operation date", () =
     date: "2026-11-17",
     minute: 0,
     previousDate: "2026-11-16",
-    previousShift: "E"
+    previousShift: "E",
+    scheduleSettings: inventoryScheduleSettings
   });
   assert.deepEqual(access.shifts, ["Closing"]);
   assert.deepEqual(
@@ -210,7 +262,8 @@ test("Evening closing grace applies at 00:00 for the prior operation date", () =
       date: "2026-11-17",
       minute: 1,
       previousDate: "2026-11-16",
-      previousShift: "E"
+      previousShift: "E",
+      scheduleSettings: inventoryScheduleSettings
     }).shifts,
     []
   );
@@ -220,7 +273,8 @@ test("Evening closing grace applies at 00:00 for the prior operation date", () =
       date: "2026-11-17",
       minute: 0,
       previousDate: "2026-11-16",
-      previousShift: "E"
+      previousShift: "E",
+      scheduleSettings: inventoryScheduleSettings
     }).shifts,
     ["Opening", "Closing"]
   );

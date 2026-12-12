@@ -541,7 +541,11 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               class="receipt-custom-message"
               :style="printSectionStyle('customer', 'message')"
             >{{ receiptLayouts.customer.customText }}</p>
-            <div v-if="canRefund" class="receipt-refund-actions">
+            <div
+              v-if="canRefund"
+              class="receipt-refund-actions"
+              :style="{ order: receiptLayouts.customer.sectionOrder.length }"
+            >
               <p class="receipt-refund-note dependency-warning" role="note">
                 {{ translate("Refund membutuhkan pergerakan inventory pada tanggal transaksi. Jangan hapus History inventory sebelum semua refund selesai. Jika History sudah terhapus, hentikan dan minta admin memulihkan pergerakannya terlebih dahulu.") }}
               </p>

@@ -27,7 +27,7 @@ import {
 } from "./domain/inventoryRecipeUsage.js";
 import { normalizeOutletBranding } from "./domain/outletBranding.js";
 import {
-  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
+  EMPTY_OUTLET_SCHEDULE_SETTINGS,
   isOutletClosedDate,
   loadOutletScheduleSettings,
   normalizeOutletScheduleSettings
@@ -155,7 +155,7 @@ const pageError = ref("");
 const activeOutletId = ref("");
 const activeOutletName = ref("");
 const outletScheduleSettings = ref(
-  normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS)
+  normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS)
 );
 const outletScheduleSettingsLoading = ref(false);
 const outletBranding = ref(normalizeOutletBranding());
@@ -1394,7 +1394,7 @@ async function loadWorkScheduleSettings(outletId = activeOutletId.value) {
   const requestVersion = ++outletScheduleSettingsRequestVersion;
   if (!outletId) {
     outletScheduleSettings.value = normalizeOutletScheduleSettings(
-      DEFAULT_OUTLET_SCHEDULE_SETTINGS
+      EMPTY_OUTLET_SCHEDULE_SETTINGS
     );
     outletScheduleSettingsLoading.value = false;
     return;
@@ -1434,7 +1434,7 @@ function resetOutletData() {
   outletScheduleSettingsRequestVersion += 1;
   outletScheduleSettingsLoading.value = false;
   outletScheduleSettings.value = normalizeOutletScheduleSettings(
-    DEFAULT_OUTLET_SCHEDULE_SETTINGS
+    EMPTY_OUTLET_SCHEDULE_SETTINGS
   );
   outletBrandingRequestVersion += 1;
   outletBrandingLoading.value = false;

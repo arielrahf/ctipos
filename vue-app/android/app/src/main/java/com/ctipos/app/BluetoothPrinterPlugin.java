@@ -1,4 +1,4 @@
-package com.kopinisihub.app;
+package com.ctipos.app;
 
 import android.Manifest;
 import android.bluetooth.BluetoothAdapter;

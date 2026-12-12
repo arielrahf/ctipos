@@ -8,7 +8,7 @@ import { buildManualWeeklySchedules } from "../domain/manualSchedule.js";
 import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdentity.js";
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
 import {
-  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
+  EMPTY_OUTLET_SCHEDULE_SETTINGS,
   isValidShiftCode,
   isOutletClosedDate,
   normalizeOutletScheduleSettings,
@@ -79,7 +79,7 @@ const focusedLeaveRequestId = ref("");
 const shiftActionMode = ref("");
 const scheduleSettingsDraft = ref(
   normalizeOutletScheduleSettings(
-    props.scheduleSettings || DEFAULT_OUTLET_SCHEDULE_SETTINGS
+    props.scheduleSettings || EMPTY_OUTLET_SCHEDULE_SETTINGS
   )
 );
 const scheduleSettingsDirty = ref(false);
@@ -343,6 +343,10 @@ function dateLabel(date) {
   }).format(new Date(`${date}T00:00:00Z`));
 }
 
+function formatShiftTime(value) {
+  return String(value || "").replace(":", ".");
+}
+
 function setStatus(message, type = "warning") {
   statusMessage.value = message;
   statusType.value = type;
@@ -381,7 +385,69 @@ function applySampleShiftPreset() {
   const emptyMappings = () => ({ waiter: [], barista: [], kitchen: [] });
   let sample;
   if (selectedShiftPreset.value === "kopinisi") {
-    sample = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+    sample = {
+      version: 2,
+      closedDays: [0],
+      shiftTemplates: {
+        M: {
+          label: "Morning",
+          start: "09:30",
+          end: "17:30",
+          sessions: [{ start: "09:30", end: "17:30" }],
+          variants: [],
+          inventoryStagesByRole: {
+            waiter: ["Opening"],
+            barista: ["Opening"],
+            kitchen: ["Opening", "Closing"]
+          }
+        },
+        MD: {
+          label: "Middle",
+          start: "13:00",
+          end: "21:00",
+          sessions: [{ start: "13:00", end: "21:00" }],
+          variants: [
+            {
+              group: "waiter",
+              start: "14:00",
+              end: "22:00",
+              sessions: [{ start: "14:00", end: "22:00" }]
+            },
+            {
+              group: "barista",
+              start: "14:00",
+              end: "22:00",
+              sessions: [{ start: "14:00", end: "22:00" }]
+            }
+          ],
+          inventoryStagesByRole: {
+            waiter: ["Middle"],
+            barista: ["Middle"],
+            kitchen: ["Opening", "Closing"]
+          }
+        },
+        E: {
+          label: "Evening",
+          start: "16:00",
+          end: "00:00",
+          sessions: [{ start: "16:00", end: "00:00" }],
+          variants: [],
+          inventoryStagesByRole: {
+            waiter: ["Closing"],
+            barista: ["Closing"],
+            kitchen: ["Opening", "Closing"]
+          }
+        },
+        MS: {
+          label: "Morning Split",
+          start: "09:30",
+          end: "00:00",
+          sessions: [{ start: "09:30", end: "00:00" }],
+          variants: [],
+          inventoryStagesByRole: emptyMappings()
+        }
+      }
+    };
   } else {
     const makeTemplate = (label, start, end) => ({
       label,
@@ -1477,7 +1543,6 @@ onUnmounted(() => {
             <select v-model="selectedShiftPreset" :disabled="scheduleSettingsLoading || scheduleSettingsSaving">
               <option value="two">{{ translate("2 shift (A/B)") }}</option>
               <option value="three">{{ translate("3 shift (A/B/C)") }}</option>
-              <option value="kopinisi">{{ translate("Contoh KoPinisi") }}</option>
             </select>
           </label>
           <button
@@ -2077,6 +2142,79 @@ onUnmounted(() => {
         </div>
       </div>
     </section>
+    <section class="card schedule-shift-overview" aria-labelledby="schedule-shift-overview-title">
+      <header class="schedule-shift-overview-heading">
+        <div>
+          <p class="schedule-shift-overview-kicker">{{ translate("PANDUAN SHIFT") }}</p>
+          <h2 id="schedule-shift-overview-title">{{ translate("Rincian Jam Shift") }}</h2>
+          <p class="muted">{{ translate("Rangkuman jam kerja setiap kode shift di outlet ini.") }}</p>
+        </div>
+        <span v-if="!scheduleSettingsLoading && shiftTemplateEntries.length" class="schedule-shift-count">
+          {{ shiftTemplateEntries.length }} {{ translate("Kode shift") }}
+        </span>
+      </header>
+      <p v-if="scheduleSettingsLoading" class="muted" role="status">
+        {{ translate("Memuat rincian shift...") }}
+      </p>
+      <p v-else-if="!shiftTemplateEntries.length" class="schedule-shift-empty">
+        {{ translate("Belum ada rincian shift untuk outlet ini.") }}
+      </p>
+      <div v-else class="schedule-shift-detail-grid">
+        <article
+          v-for="([code, template]) in shiftTemplateEntries"
+          :key="code"
+          class="schedule-shift-detail-card"
+        >
+          <header class="schedule-shift-detail-heading">
+            <span class="schedule-shift-detail-code">{{ code }}</span>
+            <div class="schedule-shift-detail-name">
+              <h3>{{ template.label }}</h3>
+              <span v-if="template.sessions.length > 1" class="schedule-shift-split-badge">
+                {{ template.sessions.length }} {{ translate("Sesi") }}
+              </span>
+            </div>
+          </header>
+          <div class="schedule-shift-hour-groups">
+            <div class="schedule-shift-hour-group">
+              <span class="schedule-shift-group-label">
+                {{ template.variants.length ? translate("Jadwal umum") : translate("Jam kerja") }}
+              </span>
+              <div class="schedule-shift-session-list">
+                <span
+                  v-for="(session, sessionIndex) in template.sessions"
+                  :key="sessionIndex"
+                  class="schedule-shift-time-chip"
+                >
+                  <small v-if="template.sessions.length > 1">
+                    {{ translate("Sesi") }} {{ sessionIndex + 1 }}
+                  </small>
+                  <strong>{{ formatShiftTime(session.start) }} – {{ formatShiftTime(session.end) }}</strong>
+                </span>
+              </div>
+            </div>
+            <div
+              v-for="variant in template.variants"
+              :key="variant.group"
+              class="schedule-shift-hour-group"
+            >
+              <span class="schedule-shift-group-label">{{ variant.group }}</span>
+              <div class="schedule-shift-session-list">
+                <span
+                  v-for="(session, sessionIndex) in variant.sessions"
+                  :key="sessionIndex"
+                  class="schedule-shift-time-chip"
+                >
+                  <small v-if="variant.sessions.length > 1">
+                    {{ translate("Sesi") }} {{ sessionIndex + 1 }}
+                  </small>
+                  <strong>{{ formatShiftTime(session.start) }} – {{ formatShiftTime(session.end) }}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
     <Transition name="swap-dialog">
       <div v-if="requestDialog" class="shift-swap-dialog-overlay">
         <form class="shift-swap-dialog" @submit.prevent="submitShiftSwapRequest">
@@ -2146,6 +2284,29 @@ onUnmounted(() => {
 <style scoped>
 .schedule-upload { display: grid; justify-items: start; gap: 10px; margin-bottom: 14px; }
 .schedule-upload p { margin: 0; }
+.schedule-shift-overview { display: grid; gap: 16px; margin: 16px 0; padding: clamp(16px, 2.4vw, 24px); background: radial-gradient(circle at 100% 0, rgb(209 238 223 / 55%), transparent 34%), linear-gradient(145deg, #f8fcfa, #fff); }
+.schedule-shift-overview-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.schedule-shift-overview-heading > div { display: grid; gap: 5px; }
+.schedule-shift-overview h2, .schedule-shift-overview p { margin: 0; }
+.schedule-shift-overview h2 { color: #234a3e; font-size: clamp(1.1rem, 2vw, 1.35rem); }
+.schedule-shift-overview-kicker { color: #258067; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.11em; }
+.schedule-shift-overview-heading .muted { font-size: 0.84rem; }
+.schedule-shift-count { padding: 7px 11px; border: 1px solid #d5e9df; border-radius: 999px; background: #eaf5ef; color: #315f50; font-size: 0.78rem; font-weight: 750; }
+.schedule-shift-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 12px; }
+.schedule-shift-detail-card { display: grid; align-content: start; gap: 13px; min-width: 0; padding: 14px; border: 1px solid #dfebe5; border-radius: 15px; background: rgb(255 255 255 / 92%); box-shadow: 0 5px 16px rgb(27 68 52 / 5%); }
+.schedule-shift-detail-heading { display: flex; align-items: center; gap: 11px; }
+.schedule-shift-detail-code { display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center; border-radius: 13px; background: linear-gradient(145deg, #367d68, #245848); color: #fff; font-size: 0.9rem; font-weight: 850; letter-spacing: 0.04em; box-shadow: 0 4px 10px rgb(36 88 72 / 20%); }
+.schedule-shift-detail-name { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.schedule-shift-detail-name h3 { margin: 0; color: #263d35; font-size: 1rem; }
+.schedule-shift-split-badge { padding: 3px 7px; border-radius: 999px; background: #fff4dc; color: #8a641c; font-size: 0.68rem; font-weight: 750; }
+.schedule-shift-hour-groups { display: grid; gap: 9px; }
+.schedule-shift-hour-group { display: grid; gap: 6px; padding-top: 9px; border-top: 1px solid #edf2ef; }
+.schedule-shift-group-label { color: #677871; font-size: 0.72rem; font-weight: 750; }
+.schedule-shift-session-list { display: flex; flex-wrap: wrap; gap: 7px; }
+.schedule-shift-time-chip { display: grid; gap: 2px; padding: 7px 9px; border: 1px solid #dfede5; border-radius: 10px; background: #f2f8f4; color: #2f5949; }
+.schedule-shift-time-chip small { color: #71847b; font-size: 0.63rem; font-weight: 650; }
+.schedule-shift-time-chip strong { font-size: 0.82rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.schedule-shift-empty { padding: 14px; border: 1px dashed #cbd9d4; border-radius: 10px; color: #65756f; text-align: center; }
 .schedule-settings { display: grid; gap: 16px; margin-bottom: 14px; padding: clamp(16px, 2.4vw, 24px); }
 .schedule-settings h2, .schedule-settings p { margin: 0; }
 .schedule-settings-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }

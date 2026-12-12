@@ -1,4 +1,4 @@
-package com.kopinisihub.app;
+package com.ctipos.app;
 
 import android.app.NotificationManager;
 import android.content.Context;
@@ -6,7 +6,7 @@ import android.service.notification.StatusBarNotification;
 import com.capacitorjs.plugins.pushnotifications.MessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
-public class KopinisiMessagingService extends MessagingService {
+public class CtiPosMessagingService extends MessagingService {
     @Override
     public void onMessageReceived(RemoteMessage remoteMessage) {
         String action = remoteMessage.getData().get("action");
