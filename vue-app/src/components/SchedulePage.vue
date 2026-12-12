@@ -9,7 +9,6 @@ import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdenti
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
 import {
   DEFAULT_OUTLET_SCHEDULE_SETTINGS,
-  describeShiftHours,
   isValidShiftCode,
   isOutletClosedDate,
   normalizeOutletScheduleSettings,
@@ -104,9 +103,6 @@ const shiftOptions = computed(() => [
   ),
   ...RESERVED_SHIFT_OPTIONS.slice(1)
 ]);
-const shiftHoursDescription = computed(() =>
-  describeShiftHours(scheduleSettingsDraft.value)
-);
 const manualScheduleAccounts = computed(() =>
   accounts.value.filter(account => Boolean(manualScheduleDivision(account)))
 );
@@ -373,6 +369,7 @@ function addShiftTemplate() {
     label: "Shift baru",
     start: "09:00",
     end: "17:00",
+    sessions: [{ start: "09:00", end: "17:00" }],
     variants: [],
     inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
   };
@@ -390,6 +387,7 @@ function applySampleShiftPreset() {
       label,
       start,
       end,
+      sessions: [{ start, end }],
       variants: [],
       inventoryStagesByRole: emptyMappings()
     });
@@ -463,16 +461,30 @@ function removeShiftTemplate(code) {
 }
 
 function addShiftVariant(code) {
-  scheduleSettingsDraft.value.shiftTemplates[code].variants.push({
+  const template = scheduleSettingsDraft.value.shiftTemplates[code];
+  template.variants.push({
     group: "",
-    start: scheduleSettingsDraft.value.shiftTemplates[code].start,
-    end: scheduleSettingsDraft.value.shiftTemplates[code].end
+    start: template.start,
+    end: template.end,
+    sessions: template.sessions.map(session => ({ ...session }))
   });
   markScheduleSettingsDirty();
 }
 
 function removeShiftVariant(code, index) {
   scheduleSettingsDraft.value.shiftTemplates[code].variants.splice(index, 1);
+  markScheduleSettingsDirty();
+}
+
+function addShiftSession(sessions) {
+  if (sessions.length >= 2) return;
+  sessions.push({ start: "20:00", end: "00:00" });
+  markScheduleSettingsDirty();
+}
+
+function removeShiftSession(sessions, index) {
+  if (sessions.length <= 1) return;
+  sessions.splice(index, 1);
   markScheduleSettingsDirty();
 }
 
@@ -1437,7 +1449,6 @@ onUnmounted(() => {
         <p class="eyebrow">{{ translate("PENJADWALAN TIM") }}</p>
         <h1>{{ translate("Jadwal Shift") }}</h1>
         <p class="muted">{{ translate("Lihat jadwal shift mingguan.") }}</p>
-        <p class="muted shift-hours-description">{{ shiftHoursDescription }}</p>
       </div>
       <button
         class="secondary-button"
@@ -1542,26 +1553,58 @@ onUnmounted(() => {
                 @input="markScheduleSettingsDirty"
               />
             </label>
-            <label>
-              {{ translate("Mulai") }}
-              <input
-                v-model="template.start"
-                type="time"
-                :aria-label="`${translate('Mulai')} ${code}`"
-                :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
-                @input="markScheduleSettingsDirty"
-              />
-            </label>
-            <label>
-              {{ translate("Selesai") }}
-              <input
-                v-model="template.end"
-                type="time"
-                :aria-label="`${translate('Selesai')} ${code}`"
-                :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
-                @input="markScheduleSettingsDirty"
-              />
-            </label>
+          </div>
+          <div class="schedule-session-editor">
+            <div class="schedule-advanced-heading">
+              <strong>{{ translate("Sesi kerja") }}</strong>
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="scheduleSettingsLoading || scheduleSettingsSaving || template.sessions.length >= 2"
+                @click="addShiftSession(template.sessions)"
+              >
+                {{ translate("Tambah sesi") }}
+              </button>
+            </div>
+            <div
+              v-for="(session, sessionIndex) in template.sessions"
+              :key="sessionIndex"
+              class="schedule-session-row"
+            >
+              <strong>{{ translate("Sesi") }} {{ sessionIndex + 1 }}</strong>
+              <label>
+                {{ translate("Mulai") }}
+                <input
+                  v-model="session.start"
+                  type="time"
+                  :aria-label="`${translate('Mulai')} ${code} ${translate('Sesi')} ${sessionIndex + 1}`"
+                  :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                  @input="markScheduleSettingsDirty"
+                />
+              </label>
+              <label>
+                {{ translate("Selesai") }}
+                <input
+                  v-model="session.end"
+                  type="time"
+                  :aria-label="`${translate('Selesai')} ${code} ${translate('Sesi')} ${sessionIndex + 1}`"
+                  :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                  @input="markScheduleSettingsDirty"
+                />
+              </label>
+              <button
+                class="schedule-template-remove"
+                type="button"
+                :disabled="scheduleSettingsLoading || scheduleSettingsSaving || template.sessions.length <= 1"
+                :aria-label="`${translate('Hapus sesi')} ${sessionIndex + 1}`"
+                @click="removeShiftSession(template.sessions, sessionIndex)"
+              >
+                {{ translate("Hapus") }}
+              </button>
+            </div>
+            <p class="muted schedule-settings-hint">
+              {{ translate("Shift dapat memiliki satu atau dua sesi kerja.") }}
+            </p>
           </div>
           <details class="schedule-template-details">
             <summary>{{ translate("Pengaturan lanjutan") }}</summary>
@@ -1599,24 +1642,6 @@ onUnmounted(() => {
                       </option>
                     </select>
                   </label>
-                  <label>
-                    {{ translate("Mulai") }}
-                    <input
-                      v-model="variant.start"
-                      type="time"
-                      :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
-                      @input="markScheduleSettingsDirty"
-                    />
-                  </label>
-                  <label>
-                    {{ translate("Selesai") }}
-                    <input
-                      v-model="variant.end"
-                      type="time"
-                      :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
-                      @input="markScheduleSettingsDirty"
-                    />
-                  </label>
                   <button
                     class="schedule-template-remove"
                     type="button"
@@ -1626,6 +1651,53 @@ onUnmounted(() => {
                   >
                     {{ translate("Hapus") }}
                   </button>
+                  <div class="schedule-session-editor schedule-variant-sessions">
+                    <div class="schedule-advanced-heading">
+                      <strong>{{ translate("Sesi kerja") }}</strong>
+                      <button
+                        class="secondary-button"
+                        type="button"
+                        :disabled="scheduleSettingsLoading || scheduleSettingsSaving || variant.sessions.length >= 2"
+                        @click="addShiftSession(variant.sessions)"
+                      >
+                        {{ translate("Tambah sesi") }}
+                      </button>
+                    </div>
+                    <div
+                      v-for="(session, sessionIndex) in variant.sessions"
+                      :key="sessionIndex"
+                      class="schedule-session-row"
+                    >
+                      <strong>{{ translate("Sesi") }} {{ sessionIndex + 1 }}</strong>
+                      <label>
+                        {{ translate("Mulai") }}
+                        <input
+                          v-model="session.start"
+                          type="time"
+                          :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                          @input="markScheduleSettingsDirty"
+                        />
+                      </label>
+                      <label>
+                        {{ translate("Selesai") }}
+                        <input
+                          v-model="session.end"
+                          type="time"
+                          :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                          @input="markScheduleSettingsDirty"
+                        />
+                      </label>
+                      <button
+                        class="schedule-template-remove"
+                        type="button"
+                        :disabled="scheduleSettingsLoading || scheduleSettingsSaving || variant.sessions.length <= 1"
+                        :aria-label="`${translate('Hapus sesi')} ${sessionIndex + 1}`"
+                        @click="removeShiftSession(variant.sessions, sessionIndex)"
+                      >
+                        {{ translate("Hapus") }}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
               <div class="schedule-inventory-mapping">
@@ -2095,12 +2167,15 @@ onUnmounted(() => {
 .schedule-template-details { border-top: 1px solid #e7eeeb; padding-top: 11px; }
 .schedule-template-details summary { color: #31574e; font-size: 0.88rem; font-weight: 650; cursor: pointer; }
 .schedule-template-advanced { display: grid; gap: 16px; padding-top: 14px; }
-.schedule-variants, .schedule-inventory-mapping { display: grid; gap: 10px; }
+.schedule-variants, .schedule-inventory-mapping, .schedule-session-editor { display: grid; gap: 10px; }
 .schedule-settings-hint { font-size: 0.82rem; }
 .schedule-advanced-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .schedule-advanced-heading strong, .schedule-inventory-mapping > strong { color: #334842; font-size: 0.86rem; }
-.schedule-variant-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; padding: 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
-.schedule-variant-row input, .schedule-variant-row select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; }
+.schedule-variant-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
+.schedule-variant-row input, .schedule-variant-row select, .schedule-session-row input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; }
+.schedule-variant-sessions { grid-column: 1 / -1; width: 100%; }
+.schedule-session-row { display: grid; grid-template-columns: auto repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
+.schedule-session-row > strong { align-self: center; color: #52635f; font-size: 0.82rem; }
 .schedule-template-remove { padding: 7px 10px; border: 1px solid #eadbd7; border-radius: 8px; background: #fff; color: #9a5142; cursor: pointer; }
 .schedule-template-remove:disabled { opacity: 0.45; cursor: not-allowed; }
 .schedule-inventory-area { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 9px 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
@@ -2197,13 +2272,18 @@ onUnmounted(() => {
 .shift-swap-dialog-overlay { position: fixed; z-index: 3100; inset: 0; display: grid; place-items: center; padding: 18px; background: rgb(12 20 24 / 65%); }
 @media (max-width: 760px) {
   .schedule-template-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .schedule-variant-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-variant-row { grid-template-columns: minmax(0, 1fr) auto; }
   .schedule-variant-row .schedule-template-remove { justify-self: start; }
+  .schedule-session-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-session-row > strong { grid-column: 1 / -1; }
+  .schedule-session-row .schedule-template-remove { justify-self: start; }
   .schedule-manual-dates { grid-template-columns: 1fr; }
 }
 @media (max-width: 430px) {
   .schedule-template-fields { grid-template-columns: 1fr; }
-  .schedule-variant-row { grid-template-columns: 1fr; }
+  .schedule-variant-row { grid-template-columns: 1fr auto; }
+  .schedule-session-row { grid-template-columns: 1fr; }
+  .schedule-session-row > strong { grid-column: auto; }
 }
 .shift-swap-dialog { display: grid; width: min(100%, 440px); gap: 14px; padding: 24px; border: 1px solid #e3e9e7; border-radius: 16px; background: #fff; box-shadow: 0 20px 60px rgb(0 0 0 / 30%); }
 .swap-dialog-enter-active,

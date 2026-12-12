@@ -81,13 +81,19 @@ export function getShiftWindow(date, shiftCode, role, scheduleSettings, division
   const range = getShiftMinuteRange(shiftCode, role, scheduleSettings, division);
   if (!range) return null;
 
-  const { startMinute, endMinute } = range;
   const dayStart = jakartaDateStart(date);
+  const sessions = range.sessions.map(session => ({
+    startAt: dayStart + session.startMinute * 60_000,
+    endAt: dayStart + session.endMinute * 60_000
+  }));
+  const firstSession = sessions[0];
+  const lastSession = sessions[sessions.length - 1];
   return {
-    startAt: dayStart + startMinute * 60_000,
-    endAt: dayStart + endMinute * 60_000,
-    startLabel: formatMinute(startMinute),
-    endLabel: formatMinute(endMinute % MINUTES_PER_DAY)
+    startAt: firstSession.startAt,
+    endAt: lastSession.endAt,
+    startLabel: formatMinute(range.startMinute % MINUTES_PER_DAY),
+    endLabel: formatMinute(range.endMinute % MINUTES_PER_DAY),
+    sessions
   };
 }
 
@@ -110,15 +116,30 @@ export function getShiftMinuteRange(shiftCode, role, scheduleSettings, division 
       groups.includes(normalizedRole) ||
       groups.includes(normalizedDivision);
   });
-  const startMinute = parseTime(variant?.start || template.start);
-  let endMinute = parseTime(variant?.end || template.end);
-  if (startMinute === null || endMinute === null) return null;
-  if (endMinute <= startMinute) endMinute += MINUTES_PER_DAY;
-  return { startMinute, endMinute };
+  const rawSessions = variant?.sessions || template.sessions || [{
+    start: variant?.start || template.start,
+    end: variant?.end || template.end
+  }];
+  const sessions = getSessionMinuteRanges(rawSessions);
+  if (!sessions) return null;
+  return {
+    startMinute: sessions[0].startMinute,
+    endMinute: sessions[sessions.length - 1].endMinute,
+    sessions
+  };
 }
 
 function formatMinute(minute) {
   return `${String(Math.floor(minute / 60)).padStart(2, "0")}.${String(minute % 60).padStart(2, "0")}`;
+}
+
+export function isShiftActiveAt(timestamp, shiftWindow) {
+  const now = Number(timestamp);
+  if (!Number.isFinite(now) || !shiftWindow) return false;
+  const sessions = Array.isArray(shiftWindow.sessions) && shiftWindow.sessions.length
+    ? shiftWindow.sessions
+    : [{ startAt: shiftWindow.startAt, endAt: shiftWindow.endAt }];
+  return sessions.some(session => now >= session.startAt && now < session.endAt);
 }
 
 export function getInventoryReminderWindow(date, role, shiftCode, scheduleSettings, division = "") {
@@ -142,7 +163,7 @@ export function getInventoryReminderWindow(date, role, shiftCode, scheduleSettin
 
 export function normalizeOutletScheduleSettings(value) {
   const defaults = cloneSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
-  if (!isRecord(value)) return defaults;
+  if (!isRecord(value)) value = defaults;
 
   const closedDays = Array.isArray(value.closedDays) &&
       value.closedDays.every(day => Number.isInteger(day) && day >= 0 && day <= 6)
@@ -161,10 +182,15 @@ export function normalizeOutletScheduleSettings(value) {
     if (!isValidShiftCode(code) || !isRecord(rawValue)) continue;
     const raw = rawValue;
     const fallback = defaults.shiftTemplates[code];
+    const sessions = normalizeTimeSessions(raw.sessions) || [{
+      start: validTime(raw.start) ? raw.start : fallback?.start || "09:00",
+      end: validTime(raw.end) ? raw.end : fallback?.end || "17:00"
+    }];
     const template = {
       label: validLabel(raw.label) ? raw.label.trim() : fallback?.label || code,
-      start: validTime(raw.start) ? raw.start : fallback?.start || "09:00",
-      end: validTime(raw.end) ? raw.end : fallback?.end || "17:00",
+      start: sessions[0].start,
+      end: sessions[sessions.length - 1].end,
+      sessions,
       variants: normalizeVariants(raw.variants, raw.roleTimes),
       inventoryStagesByRole: {}
     };
@@ -203,17 +229,21 @@ export function validateOutletScheduleSettings(value) {
       code !== rawCode ||
       !isRecord(template) ||
       !validLabel(template.label) ||
-      !validTime(template.start) ||
-      !validTime(template.end) ||
-      template.start === template.end ||
+      !validateTimeSessions(template.sessions === undefined
+        ? [{ start: template.start, end: template.end }]
+        : template.sessions) ||
       !Array.isArray(template.variants) ||
       template.variants.length > 10 ||
       !isRecord(template.inventoryStagesByRole)
     ) return null;
+    const sessions = validateTimeSessions(template.sessions === undefined
+      ? [{ start: template.start, end: template.end }]
+      : template.sessions);
     const normalized = {
       label: template.label.trim(),
-      start: template.start,
-      end: template.end,
+      start: sessions[0].start,
+      end: sessions[sessions.length - 1].end,
+      sessions,
       variants: [],
       inventoryStagesByRole: {}
     };
@@ -221,15 +251,23 @@ export function validateOutletScheduleSettings(value) {
     for (const variant of template.variants) {
       const group = typeof variant?.group === "string" ? variant.group.trim() : "";
       const normalizedGroup = normalizeGroup(group);
+      const variantSessions = isRecord(variant)
+        ? validateTimeSessions(variant.sessions === undefined
+          ? [{ start: variant.start, end: variant.end }]
+          : variant.sessions)
+        : null;
       if (
         !validLabel(group) ||
         variantGroups.has(normalizedGroup) ||
-        !validTime(variant.start) ||
-        !validTime(variant.end) ||
-        variant.start === variant.end
+        !variantSessions
       ) return null;
       variantGroups.add(normalizedGroup);
-      normalized.variants.push({ group, start: variant.start, end: variant.end });
+      normalized.variants.push({
+        group,
+        start: variantSessions[0].start,
+        end: variantSessions[variantSessions.length - 1].end,
+        sessions: variantSessions
+      });
     }
     for (const role of INVENTORY_AREAS) {
       const stages = template.inventoryStagesByRole[role];
@@ -258,12 +296,14 @@ export function isOutletClosedDate(date, scheduleSettings) {
 export function describeShiftHours(scheduleSettings) {
   const settings = normalizeOutletScheduleSettings(scheduleSettings);
   const parts = Object.entries(settings.shiftTemplates).map(([code, template]) => {
-    const start = formatTimeForDescription(template.start);
-    const end = formatTimeForDescription(template.end);
+    const describeSessions = sessions => sessions.map(session =>
+      `${formatTimeForDescription(session.start)}–${formatTimeForDescription(session.end)}`
+    ).join(" / ");
+    const hours = describeSessions(template.sessions);
     const variants = template.variants.map(variant =>
-      `${variant.group} ${formatTimeForDescription(variant.start)}–${formatTimeForDescription(variant.end)}`
+      `${variant.group} ${describeSessions(variant.sessions)}`
     );
-    return `${code} (${template.label}) ${start}–${end}${variants.length ? ` [${variants.join("; ")}]` : ""}`;
+    return `${code} (${template.label}) ${hours}${variants.length ? ` [${variants.join("; ")}]` : ""}`;
   });
   return parts.length ? `Jam WIB: ${parts.join(" · ")}` : "Belum ada template shift.";
 }
@@ -338,12 +378,21 @@ function normalizeGroup(value) {
 function normalizeVariants(value, legacyRoleTimes) {
   if (Array.isArray(value)) {
     return value.filter(isRecord)
-      .filter(variant => validLabel(variant.group) && validTime(variant.start) && validTime(variant.end))
-      .map(variant => ({
-        group: variant.group.trim(),
-        start: variant.start,
-        end: variant.end
-      }));
+      .filter(variant => validLabel(variant.group))
+      .map(variant => {
+        const sessions = normalizeTimeSessions(variant.sessions) || (
+          validTime(variant.start) && validTime(variant.end)
+            ? [{ start: variant.start, end: variant.end }]
+            : null
+        );
+        return sessions ? {
+          group: variant.group.trim(),
+          start: sessions[0].start,
+          end: sessions[sessions.length - 1].end,
+          sessions
+        } : null;
+      })
+      .filter(Boolean);
   }
   if (isRecord(legacyRoleTimes)) {
     return Object.entries(legacyRoleTimes)
@@ -353,10 +402,50 @@ function normalizeVariants(value, legacyRoleTimes) {
       .map(([group, times]) => ({
         group,
         start: times.start,
-        end: times.end
+        end: times.end,
+        sessions: [{ start: times.start, end: times.end }]
       }));
   }
   return [];
+}
+
+function normalizeTimeSessions(value) {
+  if (!Array.isArray(value)) return null;
+  return validateTimeSessions(value);
+}
+
+function validateTimeSessions(value) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 2) return null;
+  const sessions = value.map(session => {
+    if (!isRecord(session) || !validTime(session.start) ||
+      !validTime(session.end) || session.start === session.end) {
+      return null;
+    }
+    return { start: session.start, end: session.end };
+  });
+  if (sessions.some(session => !session) || !getSessionMinuteRanges(sessions)) return null;
+  return sessions;
+}
+
+function getSessionMinuteRanges(sessions) {
+  if (!Array.isArray(sessions) || !sessions.length || sessions.length > 2) return null;
+  const ranges = [];
+  for (const session of sessions) {
+    const wallStart = parseTime(session.start);
+    const wallEnd = parseTime(session.end);
+    if (wallStart === null || wallEnd === null || wallStart === wallEnd) return null;
+    let startMinute = wallStart;
+    if (ranges.length) {
+      const previous = ranges[ranges.length - 1];
+      startMinute += Math.floor(previous.startMinute / MINUTES_PER_DAY) * MINUTES_PER_DAY;
+      if (startMinute <= previous.startMinute) startMinute += MINUTES_PER_DAY;
+      if (startMinute < previous.endMinute) return null;
+    }
+    let endMinute = wallEnd + (startMinute - wallStart);
+    if (endMinute <= startMinute) endMinute += MINUTES_PER_DAY;
+    ranges.push({ startMinute, endMinute });
+  }
+  return ranges;
 }
 
 function validTime(value) {

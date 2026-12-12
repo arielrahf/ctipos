@@ -68,7 +68,7 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
     }
   }], "2026-11-11", "2026-11-12");
 
-  const buffer = await createBookkeepingWorkbookBuffer(report);
+  const buffer = await createBookkeepingWorkbookBuffer(report, "CTI POS Setiabudi");
   const zip = await JSZip.loadAsync(buffer);
   const chartXml = await zip.file("xl/charts/chart1.xml").async("string");
   const drawingXml = await zip.file("xl/drawings/drawing1.xml").async("string");
@@ -118,10 +118,14 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
   assert.equal(summary.getCell(`A${itemSummaryTitleRow + 2}`).value, "Kopi Susu");
   assert.equal(summary.getCell(`B${itemSummaryTitleRow + 2}`).value, 2);
   const transactionTitleRow = findRowWithLabel(summary, "Rincian Transaksi");
+  assert.equal(summary.getCell(`A${transactionTitleRow + 3}`).value, "CTI POS Setiabudi");
+  assert.equal(summary.getCell(`A${transactionTitleRow + 4}`).value, "CTI POS Setiabudi");
   assert.equal(summary.getCell(`O${transactionTitleRow + 3}`).value, "Kopi Susu");
   assert.equal(summary.getCell(`F${transactionTitleRow + 3}`).value, 0);
   assert.equal(summary.getCell(`F${transactionTitleRow + 4}`).value, 11000);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("Q4").value, "Payment Method");
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("A5").value, "CTI POS Setiabudi");
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("A6").value, "CTI POS Setiabudi");
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("O5").value, "Kopi Susu");
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("F5").value, 0);
   assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("J5").value, 22000);
@@ -230,7 +234,10 @@ test("monthly bookkeeping Excel stacks each selected month vertically in one wor
     }]
   }], [], "2026-02-01", "2026-02-28");
 
-  const buffer = await createMonthlyBookkeepingWorkbookBuffer([january, february]);
+  const buffer = await createMonthlyBookkeepingWorkbookBuffer(
+    [january, february],
+    "CTI POS Setiabudi"
+  );
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
   const zip = await JSZip.loadAsync(buffer);
@@ -247,6 +254,8 @@ test("monthly bookkeeping Excel stacks each selected month vertically in one wor
     "Rekap Pajak",
     "Data Grafik"
   ]);
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("A6").value, "CTI POS Setiabudi");
+  assert.equal(workbook.getWorksheet("Rincian Transaksi").getCell("A14").value, "CTI POS Setiabudi");
   assert.equal(workbook.getWorksheet("Data Grafik").state, "hidden");
   assert.match(januaryChartXml, /'Data Grafik'!\$A\$2:\$A\$32/);
   assert.match(januaryChartXml, /'Data Grafik'!\$B\$2:\$B\$32/);

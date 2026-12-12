@@ -4,6 +4,7 @@ import {
   getShiftLabel,
   getReminderBucket,
   getShiftWindow,
+  isShiftActiveAt,
   isInventoryComplete,
   isOutletClosedDate,
   normalizeOutletScheduleSettings,
@@ -145,7 +146,7 @@ async function enqueueReminderForShift(
   if (!shift) return;
   const shiftLabel = getShiftLabel(shiftCode, scheduleSettings);
 
-  if (!attendance && now >= shift.startAt && now < shift.endAt) {
+  if (!attendance && isShiftActiveAt(now, shift)) {
     const bucket = getReminderBucket(now, shift.startAt, REMINDER_INTERVAL_MS);
     await enqueueReminder(admin, {
       event_key: `attendance:clock-in:${user.id}:${date}:${bucket}`,
@@ -176,6 +177,7 @@ async function enqueueReminderForShift(
     division
   );
   if (!inventoryWindow) return;
+  if (!isShiftActiveAt(now, shift)) return;
   if (isInventoryComplete(role, shiftCode, date, sessions, movements, scheduleSettings)) return;
 
   const reminderStart = Math.max(

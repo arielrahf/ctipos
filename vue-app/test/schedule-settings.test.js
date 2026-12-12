@@ -7,6 +7,7 @@ import {
   getInventoryStagesForShift,
   getInventoryReminderWindow,
   getShiftWindow,
+  isShiftActiveAt,
   isOutletClosedDate,
   isInventoryComplete,
   normalizeOutletScheduleSettings,
@@ -21,6 +22,9 @@ test("legacy shift defaults preserve role-specific MD hours and Sunday closure",
   assert.equal(new Date(waiter.startAt).toISOString(), "2026-11-26T07:00:00.000Z");
   assert.equal(new Date(kitchen.startAt).toISOString(), "2026-11-26T06:00:00.000Z");
   assert.equal(new Date(admin.startAt).toISOString(), "2026-11-26T06:00:00.000Z");
+  assert.deepEqual(normalizeOutletScheduleSettings(null).shiftTemplates.M.sessions, [
+    { start: "09:30", end: "17:30" }
+  ]);
   assert.equal(isOutletClosedDate("2026-11-22"), true);
 });
 
@@ -52,12 +56,13 @@ test("legacy persisted settings retain their MD role hours and inventory rules",
 test("outlet-specific shift times support overnight shifts and reminder windows", () => {
   const settings = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
   settings.closedDays = [1];
-  settings.shiftTemplates.E.start = "18:15";
-  settings.shiftTemplates.E.end = "02:15";
+  settings.shiftTemplates.E.sessions[0].start = "18:15";
+  settings.shiftTemplates.E.sessions[0].end = "02:15";
   settings.shiftTemplates.MD.variants[0] = {
     group: "waiter",
     start: "15:00",
-    end: "23:00"
+    end: "23:00",
+    sessions: [{ start: "15:00", end: "23:00" }]
   };
 
   const evening = getShiftWindow("2026-11-26", "E", "barista", settings);
@@ -76,10 +81,71 @@ test("schedule settings validation rejects invalid times and allows no closed da
   const settings = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
   settings.closedDays = [];
 
-  assert.deepEqual(validateOutletScheduleSettings(settings), settings);
+  const validated = validateOutletScheduleSettings(settings);
+  assert.deepEqual(validated, settings);
   assert.match(describeShiftHours(settings), /M \(Morning\)/);
 
-  settings.shiftTemplates.M.end = settings.shiftTemplates.M.start;
+  settings.shiftTemplates.M.sessions[0].end = settings.shiftTemplates.M.sessions[0].start;
+  assert.equal(validateOutletScheduleSettings(settings), null);
+});
+
+test("split shifts retain a break in their time windows and inventory reminders", () => {
+  const settings = normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
+  settings.shiftTemplates.MS = {
+    label: "Morning Split",
+    start: "09:30",
+    end: "00:00",
+    sessions: [
+      { start: "09:30", end: "13:30" },
+      { start: "20:00", end: "00:00" }
+    ],
+    variants: [{
+      group: "kitchen",
+      start: "08:00",
+      end: "00:00",
+      sessions: [
+        { start: "08:00", end: "12:00" },
+        { start: "19:00", end: "00:00" }
+      ]
+    }],
+    inventoryStagesByRole: { waiter: ["Opening"], barista: [], kitchen: [] }
+  };
+
+  const shift = getShiftWindow("2026-11-26", "MS", "waiter", settings);
+  const kitchenShift = getShiftWindow("2026-11-26", "MS", "kitchen", settings);
+  const reminder = getInventoryReminderWindow("2026-11-26", "waiter", "MS", settings);
+
+  assert.equal(new Date(shift.startAt).toISOString(), "2026-11-26T02:30:00.000Z");
+  assert.equal(new Date(shift.endAt).toISOString(), "2026-11-26T17:00:00.000Z");
+  assert.deepEqual(shift.sessions.map(session => [
+    new Date(session.startAt).toISOString(),
+    new Date(session.endAt).toISOString()
+  ]), [
+    ["2026-11-26T02:30:00.000Z", "2026-11-26T06:30:00.000Z"],
+    ["2026-11-26T13:00:00.000Z", "2026-11-26T17:00:00.000Z"]
+  ]);
+  assert.equal(isShiftActiveAt(Date.parse("2026-11-26T10:00:00.000Z"), shift), false);
+  assert.equal(isShiftActiveAt(Date.parse("2026-11-26T14:00:00.000Z"), shift), true);
+  assert.equal(new Date(reminder.deadlineAt).toISOString(), "2026-11-26T17:00:00.000Z");
+  assert.equal(kitchenShift.startLabel, "08.00");
+  assert.equal(kitchenShift.sessions.length, 2);
+  assert.deepEqual(validateOutletScheduleSettings(settings), settings);
+});
+
+test("split shift validation rejects overlapping and excessive sessions", () => {
+  const settings = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+  settings.shiftTemplates.M.sessions = [
+    { start: "09:30", end: "13:30" },
+    { start: "12:00", end: "17:30" }
+  ];
+  assert.equal(validateOutletScheduleSettings(settings), null);
+
+  settings.shiftTemplates.M.sessions = [
+    { start: "09:30", end: "13:30" },
+    { start: "20:00", end: "00:00" }
+  ];
+  assert.ok(validateOutletScheduleSettings(settings));
+  settings.shiftTemplates.M.sessions.push({ start: "21:00", end: "23:00" });
   assert.equal(validateOutletScheduleSettings(settings), null);
 });
 
@@ -128,7 +194,11 @@ test("custom codes, group-specific times, and inventory mappings work together",
     { operational_date: "2026-11-26", area: "kitchen", shift: "Opening", is_submitted: true },
     { operational_date: "2026-11-26", area: "kitchen", shift: "Closing", is_submitted: true }
   ], [], settings), true);
-  assert.deepEqual(validateOutletScheduleSettings(settings), settings);
+  const validated = validateOutletScheduleSettings(settings);
+  assert.ok(validated);
+  assert.deepEqual(validated.shiftTemplates.D1.sessions, [
+    { start: "09:00", end: "17:00" }
+  ]);
 
   settings.shiftTemplates.D1.variants[1].group = "Kitchen/Admin";
   assert.equal(validateOutletScheduleSettings(settings), null);

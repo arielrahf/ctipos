@@ -20,6 +20,9 @@ import {
 import { showToast } from "../domain/toast.js";
 import DateRangePicker from "./DateRangePicker.vue";
 
+const props = defineProps({
+  outletName: { type: String, default: "" }
+});
 const today = getJakartaDate();
 const fromDate = ref(today);
 const toDate = ref(today);
@@ -416,7 +419,7 @@ async function exportMonthlyReport() {
         month
       )
     );
-    await downloadMonthlyBookkeepingWorkbook(reports);
+    await downloadMonthlyBookkeepingWorkbook(reports, props.outletName);
     statusMessage.value = `${reports.length} bulan berhasil diekspor dalam satu file Excel.`;
     monthlyExportOpen.value = false;
   } catch (error) {
@@ -432,7 +435,7 @@ async function exportReport() {
   errorMessage.value = "";
   statusMessage.value = "";
   try {
-    await downloadBookkeepingWorkbook(report.value);
+    await downloadBookkeepingWorkbook(report.value, props.outletName);
     statusMessage.value = "File Excel berhasil diekspor dengan rekap, rincian transaksi, dan line chart.";
   } catch (error) {
     console.error("Ekspor pembukuan Excel gagal:", error);

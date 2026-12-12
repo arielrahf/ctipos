@@ -3860,6 +3860,7 @@ onUnmounted(() => {
 
         <BookkeepingPage
           v-else-if="activePage === 'bookkeeping'"
+          :outlet-name="activeOutletName"
         />
 
         <OutletProfilePage

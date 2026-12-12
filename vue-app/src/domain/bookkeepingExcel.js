@@ -59,9 +59,9 @@ const transactionHeaders = [
 ];
 const transactionWidths = [26, 18, 12, 16, 14, 14, 16, 16, 14, 17, 26, 22, 16, 24, 30, 12, 22];
 
-function transactionValues(transaction) {
+function transactionValues(transaction, outletName) {
   return [
-    "—",
+    String(outletName || "").trim() || "—",
     formatDate(transaction.date),
     formatTime(transaction.time),
     transaction.grossSales,
@@ -81,9 +81,14 @@ function transactionValues(transaction) {
   ];
 }
 
-function addTransactionRows(sheet, report, { headerRow, firstDataRow, footer = true }) {
+function addTransactionRows(sheet, report, {
+  headerRow,
+  firstDataRow,
+  footer = true,
+  outletName = ""
+}) {
   report.transactionRows.forEach(transaction => {
-    sheet.addRow(transactionValues(transaction));
+    sheet.addRow(transactionValues(transaction, outletName));
   });
   if (!footer) return;
 
@@ -174,7 +179,7 @@ function hasReportRefunds(report) {
     Number(report.totals.refundAmount) > 0;
 }
 
-function addReportSheets(workbook, report) {
+function addReportSheets(workbook, report, outletName = "") {
   const hasRefunds = hasReportRefunds(report);
   const summary = workbook.addWorksheet("Ringkasan");
   summary.columns = [
@@ -332,7 +337,7 @@ function addReportSheets(workbook, report) {
   const transactionTitle = summary.addRow(["Rincian Transaksi"]);
   transactionTitle.getCell(1).font = { bold: true, size: 13 };
   const transactionNote = summary.addRow([
-    "Satu baris per item. Diskon, biaya, dan pajak dialokasikan sesuai data order; outlet belum tersedia."
+    "Satu baris per item. Diskon, biaya, dan pajak dialokasikan sesuai data order."
   ]);
   transactionNote.getCell(1).font = { italic: true, color: { argb: "FF596B63" } };
   const transactionHeader = summary.addRow(transactionHeaders);
@@ -341,7 +346,8 @@ function addReportSheets(workbook, report) {
   addTransactionRows(summary, report, {
     headerRow: transactionHeader.number,
     firstDataRow: transactionFirstDataRow,
-    footer: true
+    footer: true,
+    outletName
   });
 
   const transactions = workbook.addWorksheet("Rincian Transaksi");
@@ -351,7 +357,7 @@ function addReportSheets(workbook, report) {
   transactions.getCell("A1").font = { bold: true, size: 16, color: { argb: "FF176B58" } };
   transactions.mergeCells("A2:Q2");
   transactions.getCell("A2").value =
-    "Satu baris per item. Biaya dan pajak dialokasikan sesuai subtotal item; outlet belum tersedia dan diskon tidak tercatat di data POS.";
+    "Satu baris per item. Biaya dan pajak dialokasikan sesuai subtotal item; diskon tidak tercatat di data POS.";
   transactions.getCell("A2").font = { italic: true, color: { argb: "FF596B63" } };
   transactionHeaders.forEach((header, index) => {
     transactions.getCell(4, index + 1).value = header;
@@ -362,7 +368,8 @@ function addReportSheets(workbook, report) {
   addTransactionRows(transactions, report, {
     headerRow: 4,
     firstDataRow: transactionsFirstDataRow,
-    footer: true
+    footer: true,
+    outletName
   });
 
   const items = workbook.addWorksheet("Rekap Item");
@@ -553,7 +560,7 @@ function addReportSheets(workbook, report) {
   taxes.autoFilter.to.row = Math.max(1, taxTotals.number - 1);
 }
 
-function addMonthlyReportSheets(workbook, reports, ExcelJS) {
+function addMonthlyReportSheets(workbook, reports, ExcelJS, outletName = "") {
   const chartAnchorRows = [];
   reports.forEach(report => {
     const sourceStartDate = report.startDate;
@@ -564,7 +571,7 @@ function addMonthlyReportSheets(workbook, reports, ExcelJS) {
       timeZone: "UTC"
     }).format(new Date(Date.UTC(year, month - 1, 1))).toLocaleUpperCase("id-ID");
     const temporaryWorkbook = new ExcelJS.Workbook();
-    addReportSheets(temporaryWorkbook, report);
+    addReportSheets(temporaryWorkbook, report, outletName);
     temporaryWorkbook.worksheets.forEach(source => {
       let target = workbook.getWorksheet(source.name);
       if (!target) {
@@ -722,12 +729,12 @@ async function injectLineCharts(buffer, charts) {
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
-export async function createBookkeepingWorkbookBuffer(report) {
+export async function createBookkeepingWorkbookBuffer(report, outletName = "") {
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "CTI POS";
   workbook.created = new Date();
-  addReportSheets(workbook, report);
+  addReportSheets(workbook, report, outletName);
   const buffer = await workbook.xlsx.writeBuffer();
   return injectLineCharts(buffer, [{
     days: report.days,
@@ -738,7 +745,7 @@ export async function createBookkeepingWorkbookBuffer(report) {
   }]);
 }
 
-export async function createMonthlyBookkeepingWorkbookBuffer(reports) {
+export async function createMonthlyBookkeepingWorkbookBuffer(reports, outletName = "") {
   if (!Array.isArray(reports) || reports.length === 0) {
     throw new Error("Pilih setidaknya satu bulan untuk diekspor.");
   }
@@ -746,7 +753,7 @@ export async function createMonthlyBookkeepingWorkbookBuffer(reports) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "CTI POS";
   workbook.created = new Date();
-  const chartAnchorRows = addMonthlyReportSheets(workbook, reports, ExcelJS);
+  const chartAnchorRows = addMonthlyReportSheets(workbook, reports, ExcelJS, outletName);
   const chartData = workbook.addWorksheet("Data Grafik");
   chartData.state = "hidden";
   chartData.addRow(["Tanggal", "Penjualan Bersih"]);
@@ -788,16 +795,16 @@ function downloadWorkbookBuffer(buffer, filename) {
   URL.revokeObjectURL(url);
 }
 
-export async function downloadBookkeepingWorkbook(report) {
-  const buffer = await createBookkeepingWorkbookBuffer(report);
+export async function downloadBookkeepingWorkbook(report, outletName = "") {
+  const buffer = await createBookkeepingWorkbookBuffer(report, outletName);
   downloadWorkbookBuffer(
     buffer,
     `Pembukuan_Penjualan_${report.startDate}_${report.endDate}.xlsx`
   );
 }
 
-export async function downloadMonthlyBookkeepingWorkbook(reports) {
-  const buffer = await createMonthlyBookkeepingWorkbookBuffer(reports);
+export async function downloadMonthlyBookkeepingWorkbook(reports, outletName = "") {
+  const buffer = await createMonthlyBookkeepingWorkbookBuffer(reports, outletName);
   const firstMonth = reports[0].startDate.slice(0, 7);
   const lastMonth = reports[reports.length - 1].startDate.slice(0, 7);
   downloadWorkbookBuffer(
