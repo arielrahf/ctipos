@@ -10,6 +10,9 @@ const props = defineProps({
   user: { type: Object, required: true }
 });
 const emit = defineEmits(["logout"]);
+const canManageAccounts = computed(() =>
+  ["admin", "superadmin"].includes(String(props.user.app_metadata?.role || "").toLowerCase())
+);
 const canManageSuperadmin = computed(() =>
   String(props.user.app_metadata?.role || "").toLowerCase() === "superadmin"
 );
@@ -389,7 +392,7 @@ onMounted(loadUsers);
               </label>
               <label>
                 <span>{{ translate("Role") }}</span>
-                <select v-model="accountForm.role" :disabled="Boolean(savingUserId) || !canManageSuperadmin">
+                <select v-model="accountForm.role" :disabled="Boolean(savingUserId) || !canManageAccounts">
                   <option
                     v-for="role in ACCOUNT_ROLES.filter(item =>
                       item.value !== 'superadmin' || canManageSuperadmin || accountForm.role === 'superadmin'
