@@ -1,4 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  EMPTY_OUTLET_SCHEDULE_SETTINGS,
+  normalizeOutletScheduleSettings,
+  validateOutletScheduleSettings,
+} from "../_shared/shiftSchedule.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -929,6 +934,89 @@ Deno.serve(async (request: Request) => {
     });
   }
 
+  if (
+    payload.action === "get_work_schedule_settings" ||
+    payload.action === "save_work_schedule_settings"
+  ) {
+    if (!callerIsAdmin || !isUuid(callerOutletId)) {
+      return jsonResponse({ error: "Pilih outlet aktif dengan akun Admin atau Superadmin." }, 403);
+    }
+
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id, settings")
+      .eq("id", callerOutletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to load work schedule settings:", outletError.message);
+      return jsonResponse({ error: "Gagal memuat pengaturan jadwal outlet." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet aktif tidak ditemukan." }, 404);
+
+    const settings = isRecord(outlet.settings) ? outlet.settings : {};
+    if (payload.action === "get_work_schedule_settings") {
+      return jsonResponse({
+        scheduleSettings: normalizeOutletScheduleSettings(settings.workSchedule),
+      });
+    }
+
+    const scheduleSettings = validateOutletScheduleSettings(payload.scheduleSettings);
+    if (!scheduleSettings) {
+      return jsonResponse({ error: "Format pengaturan jadwal outlet tidak valid." }, 400);
+    }
+
+    const currentCodes = Object.keys(
+      normalizeOutletScheduleSettings(settings.workSchedule).shiftTemplates
+    );
+    const nextCodes = new Set(Object.keys(scheduleSettings.shiftTemplates));
+    const removedCodes = currentCodes.filter(code => !nextCodes.has(code));
+    if (removedCodes.length) {
+      const dateParts = new Intl.DateTimeFormat("en", {
+        timeZone: "Asia/Jakarta",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(new Date());
+      const part = (type: string) => dateParts.find(item => item.type === type)?.value || "";
+      const jakartaToday = `${part("year")}-${part("month")}-${part("day")}`;
+      const { data: activeSchedules, error: schedulesError } = await adminClient
+        .from("work_schedules")
+        .select("week_end, schedule")
+        .eq("outlet_id", outlet.id)
+        .gte("week_end", jakartaToday);
+      if (schedulesError) {
+        console.error("Failed to check active schedules before removing shift codes:", schedulesError.message);
+        return jsonResponse({ error: "Gagal memeriksa jadwal aktif sebelum menghapus kode shift." }, 500);
+      }
+      const removedCodeSet = new Set(removedCodes);
+      const codeInUse = (activeSchedules || []).some(row => {
+        const employees = Array.isArray(row.schedule?.employees)
+          ? row.schedule.employees
+          : [];
+        return employees.some((employee: any) =>
+          Object.values(employee.shifts || {}).some(value =>
+            removedCodeSet.has(String(value || "").trim().toUpperCase())
+          )
+        );
+      });
+      if (codeInUse) {
+        return jsonResponse({
+          error: "Kode shift masih dipakai jadwal aktif. Ganti shift pada semua jadwal hari ini/masa depan terlebih dahulu.",
+        }, 409);
+      }
+    }
+
+    const { error: updateError } = await adminClient
+      .from("outlets")
+      .update({ settings: { ...settings, workSchedule: scheduleSettings } })
+      .eq("id", outlet.id);
+    if (updateError) {
+      console.error("Failed to save work schedule settings:", updateError.message);
+      return jsonResponse({ error: "Gagal menyimpan pengaturan jadwal outlet." }, 500);
+    }
+    return jsonResponse({ success: true, scheduleSettings });
+  }
+
   if (payload.action === "list_outlets") {
     if (!callerIsSuperadmin) {
       return jsonResponse({ error: "Hanya Superadmin yang dapat melihat daftar outlet." }, 403);
@@ -1111,7 +1199,11 @@ Deno.serve(async (request: Request) => {
 
     const { data, error } = await adminClient
       .from("outlets")
-      .insert({ name, created_by: caller.id })
+      .insert({
+        name,
+        created_by: caller.id,
+        settings: { workSchedule: EMPTY_OUTLET_SCHEDULE_SETTINGS },
+      })
       .select("id, name, active_until, active_until_time")
       .single();
     if (error || !data) {

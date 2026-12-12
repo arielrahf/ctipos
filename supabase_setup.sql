@@ -46,8 +46,14 @@ create table if not exists public.schedule_shift_swap_requests (
   division text not null check (division in ('server', 'barista', 'kitchen')),
   requester_employee_name text not null,
   recipient_employee_name text not null,
-  requester_shift_code text not null check (requester_shift_code in ('M', 'E', 'MD', 'MS')),
-  recipient_shift_code text not null check (recipient_shift_code in ('M', 'E', 'MD', 'MS')),
+  requester_shift_code text not null check (
+    requester_shift_code ~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    and requester_shift_code not in ('OFF', 'IZIN')
+  ),
+  recipient_shift_code text not null check (
+    recipient_shift_code ~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    and recipient_shift_code not in ('OFF', 'IZIN')
+  ),
   status text not null default 'pending'
     check (status in ('pending', 'accepted', 'rejected')),
   created_at timestamptz not null default now(),
@@ -69,7 +75,10 @@ create table if not exists public.schedule_leave_requests (
   requester_id uuid not null references auth.users(id) on delete cascade,
   division text not null check (division in ('server', 'barista', 'kitchen')),
   employee_name text not null,
-  shift_code text not null check (shift_code in ('M', 'E', 'MD', 'MS')),
+  shift_code text not null check (
+    shift_code ~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    and shift_code not in ('OFF', 'IZIN')
+  ),
   reason text not null check (length(trim(reason)) between 1 and 2000),
   status text not null default 'pending'
     check (status in ('pending', 'approved', 'rejected')),
@@ -84,6 +93,27 @@ create index if not exists schedule_leave_request_status_created_idx
   on public.schedule_leave_requests(status, created_at desc);
 create index if not exists schedule_leave_request_user_date_idx
   on public.schedule_leave_requests(requester_id, leave_date, status);
+
+alter table public.schedule_shift_swap_requests
+  drop constraint if exists schedule_shift_swap_requests_requester_shift_code_check;
+alter table public.schedule_shift_swap_requests
+  drop constraint if exists schedule_shift_swap_requests_recipient_shift_code_check;
+alter table public.schedule_shift_swap_requests
+  add constraint schedule_shift_swap_requests_requester_shift_code_check check (
+    requester_shift_code ~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    and requester_shift_code not in ('OFF', 'IZIN')
+  ),
+  add constraint schedule_shift_swap_requests_recipient_shift_code_check check (
+    recipient_shift_code ~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    and recipient_shift_code not in ('OFF', 'IZIN')
+  );
+alter table public.schedule_leave_requests
+  drop constraint if exists schedule_leave_requests_shift_code_check;
+alter table public.schedule_leave_requests
+  add constraint schedule_leave_requests_shift_code_check check (
+    shift_code ~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    and shift_code not in ('OFF', 'IZIN')
+  );
 
 create table if not exists public.attendance_records (
   id uuid primary key default gen_random_uuid(),
@@ -458,8 +488,10 @@ begin
 
   requester_shift := upper(coalesce(requester_employee -> 'shifts' ->> p_shift_date::text, ''));
   recipient_shift := upper(coalesce(recipient_employee -> 'shifts' ->> p_shift_date::text, ''));
-  if requester_shift not in ('M', 'E', 'MD', 'MS')
-    or recipient_shift not in ('M', 'E', 'MD', 'MS') then
+  if requester_shift !~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    or requester_shift in ('OFF', 'IZIN')
+    or recipient_shift !~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    or recipient_shift in ('OFF', 'IZIN') then
     raise exception 'Tukar shift hanya dapat dilakukan untuk dua shift kerja.';
   end if;
 
@@ -741,7 +773,8 @@ begin
   end if;
 
   shift_code := upper(coalesce(employee -> 'shifts' ->> p_leave_date::text, ''));
-  if shift_code not in ('M', 'E', 'MD', 'MS') then
+  if shift_code !~ '^[A-Z0-9][A-Z0-9_-]{0,9}$'
+    or shift_code in ('OFF', 'IZIN') then
     raise exception 'Izin hanya dapat diajukan untuk hari dengan shift kerja.';
   end if;
 
@@ -9254,6 +9287,169 @@ alter function public.delete_outlet_cascade(uuid) owner to postgres;
 revoke all on function public.delete_outlet_cascade(uuid) from public, anon, authenticated;
 grant execute on function public.delete_outlet_cascade(uuid) to service_role;
 
+create or replace function public.is_outlet_closed_day(p_date date)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  closed_days jsonb;
+  weekday integer := extract(dow from p_date)::integer;
+begin
+  select outlet.settings #> '{workSchedule,closedDays}'
+  into closed_days
+  from public.outlets as outlet
+  where outlet.id = public.current_outlet_id();
+
+  if jsonb_typeof(closed_days) <> 'array' then
+    return weekday = 0;
+  end if;
+
+  return exists (
+    select 1
+    from jsonb_array_elements_text(closed_days) as closed_day(value)
+    where closed_day.value ~ '^[0-6]$'
+      and closed_day.value::integer = weekday
+  );
+end;
+$$;
+alter function public.is_outlet_closed_day(date) owner to postgres;
+revoke all on function public.is_outlet_closed_day(date) from public, anon;
+grant execute on function public.is_outlet_closed_day(date) to authenticated, cti_rpc_owner;
+
+create or replace function public.inventory_stages_for_schedule_shift(
+  p_inventory_area text,
+  p_shift_code text
+)
+returns text[]
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  work_schedule jsonb;
+  shift_templates jsonb;
+  template jsonb;
+  stages jsonb;
+  result text[];
+  shift_code text := upper(trim(coalesce(p_shift_code, '')));
+begin
+  select outlet.settings #> '{workSchedule}'
+  into work_schedule
+  from public.outlets as outlet
+  where outlet.id = public.current_outlet_id();
+
+  if work_schedule ->> 'version' = '2' then
+    shift_templates := work_schedule -> 'shiftTemplates';
+    template := shift_templates -> shift_code;
+    if jsonb_typeof(template) is distinct from 'object' then
+      return '{}'::text[];
+    end if;
+    stages := template #> array['inventoryStagesByRole', p_inventory_area];
+    if jsonb_typeof(stages) is distinct from 'array' then
+      return '{}'::text[];
+    end if;
+    select coalesce(array_agg(stage.value), '{}'::text[])
+    into result
+    from jsonb_array_elements_text(stages) as stage(value)
+    where stage.value in ('Opening', 'Middle', 'Closing');
+    return result;
+  end if;
+
+  if p_inventory_area = 'kitchen' and shift_code in ('M', 'MD', 'E') then
+    return array['Opening', 'Closing']::text[];
+  end if;
+  if p_inventory_area in ('waiter', 'barista') then
+    return case shift_code
+      when 'M' then array['Opening']::text[]
+      when 'MD' then array['Middle']::text[]
+      when 'E' then array['Closing']::text[]
+      else '{}'::text[]
+    end;
+  end if;
+  return '{}'::text[];
+end;
+$$;
+alter function public.inventory_stages_for_schedule_shift(text, text) owner to postgres;
+revoke all on function public.inventory_stages_for_schedule_shift(text, text) from public, anon;
+grant execute on function public.inventory_stages_for_schedule_shift(text, text) to authenticated, cti_rpc_owner;
+
+create or replace function public.enforce_inventory_shift_window(
+  p_inventory_area text,
+  p_operational_date date,
+  p_inventory_shift text
+)
+returns void language plpgsql as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter');
+  shift_code text;
+  allowed_stages text[];
+  jakarta_now timestamp without time zone := now() at time zone 'Asia/Jakarta';
+  jakarta_date date;
+  minute_of_day integer;
+  is_closing_grace boolean := false;
+begin
+  if p_inventory_area not in ('waiter', 'kitchen', 'barista') then
+    raise exception 'Area inventory tidak valid.';
+  end if;
+  jakarta_date := jakarta_now::date;
+  minute_of_day := extract(hour from jakarta_now)::integer * 60
+    + extract(minute from jakarta_now)::integer;
+  is_closing_grace := actor_role in ('waiter', 'barista', 'kitchen')
+    and p_inventory_shift = 'Closing'
+    and p_operational_date = jakarta_date - 1
+    and minute_of_day = 0
+    and not public.is_outlet_closed_day(jakarta_date)
+    and not public.is_outlet_closed_day(p_operational_date);
+  if p_operational_date <> jakarta_date and not is_closing_grace then
+    raise exception 'Tanggal operasional hanya boleh hari ini, kecuali Closing Evening sampai pukul 00.00 hari berikutnya (Asia/Jakarta).';
+  end if;
+  if p_inventory_shift not in ('Opening', 'Closing', 'Middle') then
+    raise exception 'Shift inventory tidak valid.';
+  end if;
+  if actor_role not in ('admin', 'superadmin', 'tester', 'waiter', 'kitchen', 'barista') then
+    raise exception 'Role akun tidak memiliki akses inventory.';
+  end if;
+  if actor_role not in ('admin', 'superadmin', 'tester') and p_inventory_area <> actor_role then
+    raise exception 'Area inventory tidak sesuai dengan role akun.';
+  end if;
+  if p_inventory_shift = 'Middle' and exists (
+    select 1
+    from public.inventory_sessions
+    where operational_date = p_operational_date
+      and area = p_inventory_area
+      and shift = 'Closing'
+  ) then
+    raise exception 'Middle tidak dapat diubah setelah Closing disubmit.';
+  end if;
+  if actor_role in ('admin', 'superadmin', 'tester') then
+    return;
+  end if;
+  if public.is_outlet_closed_day(p_operational_date)
+    or public.is_outlet_closed_day(jakarta_date) then
+    raise exception 'Outlet libur. Role ini hanya dapat melihat data.';
+  end if;
+
+  shift_code := public.inventory_schedule_code(actor_role, p_operational_date);
+  if shift_code is null then
+    raise exception 'Jadwal shift hari ini belum tersedia untuk akun ini.';
+  end if;
+  if shift_code = 'OFF' then
+    raise exception 'Shift OFF. Inventory tidak dapat diisi.';
+  end if;
+  allowed_stages := public.inventory_stages_for_schedule_shift(actor_role, shift_code);
+  if not (p_inventory_shift = any(allowed_stages)) then
+    raise exception 'Shift ini tidak dipetakan untuk tahap inventory tersebut.';
+  end if;
+  if is_closing_grace and not ('Closing' = any(allowed_stages)) then
+    raise exception 'Waktu tambahan pukul 00.00 hanya berlaku untuk shift yang dipetakan ke Closing.';
+  end if;
+end;
+$$;
+
 grant cti_rpc_owner to postgres;
 
 do $$
@@ -9270,6 +9466,8 @@ begin
         select role.oid from pg_roles as role where role.rolname = 'cti_rpc_owner'
       )
       and procedure.proname not in (
+        'is_outlet_closed_day',
+        'inventory_stages_for_schedule_shift',
         'delete_outlet_cascade',
         'claim_push_notification_outbox',
         'enqueue_push_notification',

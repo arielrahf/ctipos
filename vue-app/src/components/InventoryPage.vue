@@ -19,6 +19,10 @@ import {
   todayJakarta
 } from "../domain/inventory.js";
 import { findScheduleEmployee } from "../domain/scheduleIdentity.js";
+import {
+  getInventoryStagesForShift,
+  isOutletClosedDate
+} from "../domain/scheduleSettings.js";
 import { recipeOutIsLocked } from "../domain/recipes.js";
 import {
   createInventoryRecipeUsageSet,
@@ -31,6 +35,7 @@ import { watchForToast } from "../domain/toast.js";
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
+  scheduleSettings: { type: Object, required: true },
   selectedArea: { type: String, required: true },
   areas: { type: Array, required: true },
   areaLabels: { type: Object, required: true },
@@ -75,7 +80,8 @@ const shiftsAccess = computed(() => getInventoryShiftAccess({
   scheduledShift: scheduleByDate.value[selectedDate.value] || null,
   previousDate: previousISODate(selectedDate.value),
   previousShift: scheduleByDate.value[previousISODate(selectedDate.value)] || null,
-  closingSubmitted: closingSubmitted.value
+  closingSubmitted: closingSubmitted.value,
+  scheduleSettings: props.scheduleSettings
 }));
 const customColumns = computed(() => columnLayout.value.filter(column => column.custom));
 const canManageColumns = computed(() => props.role !== "tester");
@@ -98,7 +104,11 @@ const isOperationalDate = computed(() => {
   if (selectedDate.value === today) return true;
   return selectedDate.value === previousISODate(today) &&
     ["waiter", "barista", "kitchen"].includes(props.role) &&
-    scheduleByDate.value[selectedDate.value] === "E" &&
+    getInventoryStagesForShift(
+      props.role,
+      scheduleByDate.value[selectedDate.value],
+      props.scheduleSettings
+    ).includes("Closing") &&
     currentMinute.value === 0;
 });
 const canSubmit = computed(() =>
@@ -339,8 +349,14 @@ async function loadInventory() {
       !props.isTester &&
       ["waiter", "barista", "kitchen"].includes(props.role) &&
       selectedDate.value === currentDate &&
-      scheduleByDate.value[graceDate] === "E" &&
-      currentMinute.value === 0
+      getInventoryStagesForShift(
+        props.role,
+        scheduleByDate.value[graceDate],
+        props.scheduleSettings
+      ).includes("Closing") &&
+      currentMinute.value === 0 &&
+      !isOutletClosedDate(currentDate, props.scheduleSettings) &&
+      !isOutletClosedDate(graceDate, props.scheduleSettings)
     ) {
       selectedDate.value = graceDate;
       await loadSchedules(graceDate);

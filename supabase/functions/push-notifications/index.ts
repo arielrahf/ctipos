@@ -1,10 +1,12 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   getInventoryReminderWindow,
+  getShiftLabel,
   getReminderBucket,
   getShiftWindow,
   isInventoryComplete,
-  isSundayDate,
+  isOutletClosedDate,
+  normalizeOutletScheduleSettings,
   scheduleIdentity
 } from "../_shared/shiftSchedule.js";
 
@@ -59,21 +61,24 @@ function roleForDivision(division: unknown) {
   if (value === "server" || value === "waiter") return "waiter";
   if (value === "barista") return "barista";
   if (value === "kitchen") return "kitchen";
+  if (value === "admin") return "admin";
   return "";
 }
 
 function roleForUser(user: any) {
   const role = String(user.app_metadata?.role || "").trim().toLowerCase();
-  return ["waiter", "barista", "kitchen"].includes(role) ? role : "";
+  return ["waiter", "barista", "kitchen", "admin"].includes(role) ? role : "";
 }
 
 function userName(user: any) {
   return user.user_metadata?.full_name || user.user_metadata?.name || "";
 }
 
-function scheduleEmployeeMatches(employee: any, user: any) {
+function scheduleEmployeeMatches(employee: any, user: any, outletId: string) {
   const expectedRole = roleForUser(user);
   if (!expectedRole || roleForDivision(employee.division) !== expectedRole) return false;
+  const userOutletId = user.app_metadata?.outlet_id;
+  if (String(userOutletId || "") !== outletId) return false;
   const accountId = String(employee.account_id || "");
   if (accountId) return accountId === user.id;
   return scheduleIdentity(employee.name) === scheduleIdentity(userName(user));
@@ -99,17 +104,15 @@ async function listAuthUsers(admin: any) {
   }
 }
 
-async function getScheduleForDate(admin: any, date: string) {
+async function getSchedulesForDate(admin: any, date: string) {
   const { data, error } = await admin
     .from("work_schedules")
-    .select("week_start, week_end, schedule")
+    .select("outlet_id, week_start, week_end, schedule")
     .lte("week_start", date)
     .gte("week_end", date)
-    .order("week_start", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .order("week_start", { ascending: false });
   if (error) throw error;
-  return data;
+  return data || [];
 }
 
 async function enqueueReminder(admin: any, event: {
@@ -131,13 +134,16 @@ async function enqueueReminderForShift(
   role: string,
   date: string,
   shiftCode: string,
+  division: string,
   attendance: any,
   sessions: any[],
   movements: any[],
+  scheduleSettings: any,
   now: number
 ) {
-  const shift = getShiftWindow(date, shiftCode, role);
+  const shift = getShiftWindow(date, shiftCode, role, scheduleSettings, division);
   if (!shift) return;
+  const shiftLabel = getShiftLabel(shiftCode, scheduleSettings);
 
   if (!attendance && now >= shift.startAt && now < shift.endAt) {
     const bucket = getReminderBucket(now, shift.startAt, REMINDER_INTERVAL_MS);
@@ -145,7 +151,7 @@ async function enqueueReminderForShift(
       event_key: `attendance:clock-in:${user.id}:${date}:${bucket}`,
       recipient_user_id: user.id,
       title: "Pengingat Clock In",
-      body: `Shift ${shiftCode} kamu dimulai pukul ${shift.startLabel} WIB. Jangan lupa Clock In.`,
+      body: `Shift ${shiftLabel} (${shiftCode}) kamu dimulai pukul ${shift.startLabel} WIB. Jangan lupa Clock In.`,
       data: { page: "attendance", reminder_type: "clock_in", operational_date: date }
     });
   }
@@ -156,15 +162,21 @@ async function enqueueReminderForShift(
       event_key: `attendance:clock-out:${user.id}:${date}:${bucket}`,
       recipient_user_id: user.id,
       title: "Pengingat Clock Out",
-      body: `Shift ${shiftCode} kamu berakhir pukul ${shift.endLabel} WIB. Jangan lupa Clock Out.`,
+      body: `Shift ${shiftLabel} (${shiftCode}) kamu berakhir pukul ${shift.endLabel} WIB. Jangan lupa Clock Out.`,
       data: { page: "attendance", reminder_type: "clock_out", operational_date: date }
     });
   }
 
   if (!attendance?.clock_in_at) return;
-  const inventoryWindow = getInventoryReminderWindow(date, role, shiftCode);
+  const inventoryWindow = getInventoryReminderWindow(
+    date,
+    role,
+    shiftCode,
+    scheduleSettings,
+    division
+  );
   if (!inventoryWindow) return;
-  if (isInventoryComplete(role, shiftCode, date, sessions, movements)) return;
+  if (isInventoryComplete(role, shiftCode, date, sessions, movements, scheduleSettings)) return;
 
   const reminderStart = Math.max(
     new Date(attendance.clock_in_at).getTime() + REMINDER_INTERVAL_MS,
@@ -186,7 +198,7 @@ async function enqueueDueReminders(admin: any, now = Date.now()) {
   const dates = [addDays(today, -1), today];
   const startDate = dates[0];
   const users = await listAuthUsers(admin);
-  const [attendance, openAttendance, sessions, movements] = await Promise.all([
+  const [attendance, openAttendance, sessions, movements, outlets] = await Promise.all([
     fetchAllPages(() => admin
       .from("attendance_records")
       .select("user_id, attendance_date, clock_in_at, clock_out_at")
@@ -205,8 +217,14 @@ async function enqueueDueReminders(admin: any, now = Date.now()) {
       .from("inventory_daily_movements")
       .select("operational_date, area")
       .gte("operational_date", startDate)
-      .lte("operational_date", today))
+      .lte("operational_date", today)),
+    admin.from("outlets").select("id, settings")
   ]);
+  if (outlets.error) throw outlets.error;
+  const settingsByOutlet = new Map((outlets.data || []).map((outlet: any) => [
+    String(outlet.id),
+    normalizeOutletScheduleSettings(outlet.settings?.workSchedule)
+  ]));
   const attendanceByUserDate = new Map();
   for (const row of [...attendance, ...openAttendance]) {
     attendanceByUserDate.set(`${row.user_id}:${row.attendance_date}`, row);
@@ -218,32 +236,39 @@ async function enqueueDueReminders(admin: any, now = Date.now()) {
   const createdSchedules = new Set<string>();
 
   for (const date of scheduleDates) {
-    if (isSundayDate(date)) continue;
-    const schedule = await getScheduleForDate(admin, date);
-    if (!schedule) continue;
-    const employees = schedule.schedule?.employees;
-    if (!Array.isArray(employees)) continue;
+    const schedules = await getSchedulesForDate(admin, date);
+    for (const schedule of schedules) {
+      const outletId = String(schedule.outlet_id || "");
+      const scheduleSettings = settingsByOutlet.get(outletId);
+      if (!outletId || isOutletClosedDate(date, scheduleSettings)) continue;
+      const employees = schedule.schedule?.employees;
+      if (!Array.isArray(employees)) continue;
 
-    for (const employee of employees) {
-      const shiftCode = String(employee.shifts?.[date] || "").trim().toUpperCase();
-      if (!shiftCode || shiftCode === "OFF") continue;
-      const user = users.find((candidate: any) => scheduleEmployeeMatches(employee, candidate));
-      const role = user ? roleForUser(user) : "";
-      if (!user || !role) continue;
-      const uniqueKey = `${user.id}:${date}`;
-      if (createdSchedules.has(uniqueKey)) continue;
-      createdSchedules.add(uniqueKey);
-      await enqueueReminderForShift(
-        admin,
-        user,
-        role,
-        date,
-        shiftCode,
-        attendanceByUserDate.get(uniqueKey),
-        sessions,
-        movements,
-        now
-      );
+      for (const employee of employees) {
+        const shiftCode = String(employee.shifts?.[date] || "").trim().toUpperCase();
+        if (!shiftCode || shiftCode === "OFF") continue;
+        const user = users.find((candidate: any) =>
+          scheduleEmployeeMatches(employee, candidate, outletId)
+        );
+        const role = user ? roleForUser(user) : "";
+        if (!user || !role) continue;
+        const uniqueKey = `${user.id}:${date}`;
+        if (createdSchedules.has(uniqueKey)) continue;
+        createdSchedules.add(uniqueKey);
+        await enqueueReminderForShift(
+          admin,
+          user,
+          role,
+          date,
+          shiftCode,
+          String(employee.division || ""),
+          attendanceByUserDate.get(uniqueKey),
+          sessions,
+          movements,
+          scheduleSettings,
+          now
+        );
+      }
     }
   }
 }

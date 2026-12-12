@@ -1,11 +1,7 @@
-export const INVENTORY_SHIFTS = ["Opening", "Closing", "Middle"];
+import { isOutletClosedDate } from "../../../supabase/functions/_shared/shiftSchedule.js";
+import { getInventoryStagesForShift } from "./scheduleSettings.js";
 
-const SHIFTS_BY_CODE = {
-  M: ["Opening"],
-  E: ["Closing"],
-  MD: ["Middle"],
-  OFF: []
-};
+export const INVENTORY_SHIFTS = ["Opening", "Closing", "Middle"];
 
 export function todayJakarta(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en", {
@@ -56,7 +52,8 @@ export function getInventoryShiftAccess({
   scheduledShift,
   previousDate,
   previousShift,
-  closingSubmitted
+  closingSubmitted,
+  scheduleSettings
 }) {
   const allShifts = [...INVENTORY_SHIFTS];
   if (role === "tester") return { shifts: allShifts, message: "" };
@@ -71,10 +68,10 @@ export function getInventoryShiftAccess({
     };
   }
 
-  if (isSundayDate(date)) {
+  if (isOutletClosedDate(date, scheduleSettings)) {
     return {
       shifts: [],
-      message: "Hari Minggu OFF. Inventory hanya dapat dilihat, tidak dapat diisi."
+      message: "Outlet libur. Inventory hanya dapat dilihat, tidak dapat diisi."
     };
   }
 
@@ -83,33 +80,27 @@ export function getInventoryShiftAccess({
   }
 
   const graceDate = previousISODate(date);
-  const scheduledForGraceDate =
-    scheduledShift === "E" &&
+  const scheduledStages = getInventoryStagesForShift(role, scheduledShift, scheduleSettings);
+  const previousStages = getInventoryStagesForShift(role, previousShift, scheduleSettings);
+  const scheduledForGraceDate = scheduledStages.includes("Closing") &&
     date === previousISODate(todayJakarta());
   const closingGrace =
     (scheduledForGraceDate ||
-      (scheduledShift == null && previousDate === graceDate && previousShift === "E")) &&
+      (scheduledShift == null && previousDate === graceDate && previousStages.includes("Closing"))) &&
     minute === 0 &&
-    !isSundayDate(date) &&
-    !isSundayDate(graceDate);
-  const code = closingGrace ? "E" : scheduledShift;
+    !isOutletClosedDate(date, scheduleSettings) &&
+    !isOutletClosedDate(graceDate, scheduleSettings);
+  const code = closingGrace ? scheduledShift || previousShift : scheduledShift;
   if (!code) {
     return { shifts: [], message: "Jadwal shift hari ini belum tersedia." };
   }
   if (code === "OFF") {
     return { shifts: [], message: "Shift OFF. Inventory tidak dapat diisi." };
   }
-  if (code === "MS") {
-    return { shifts: [], message: "Aturan inventory untuk Morning Split (MS) belum ditentukan." };
+  const eligible = [...getInventoryStagesForShift(role, code, scheduleSettings)];
+  if (!eligible.length) {
+    return { shifts: [], message: "Shift ini belum dipetakan ke tahap inventory." };
   }
-  if (role === "kitchen") {
-    if (!["M", "MD", "E"].includes(code)) {
-      return { shifts: [], message: "Kode shift belum memiliki aturan inventory." };
-    }
-    return { shifts: ["Opening", "Closing"], message: "" };
-  }
-
-  const eligible = [...(SHIFTS_BY_CODE[code] || [])];
   if (closingSubmitted) {
     const middleIndex = eligible.indexOf("Middle");
     if (middleIndex >= 0) eligible.splice(middleIndex, 1);

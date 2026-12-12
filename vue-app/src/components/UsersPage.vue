@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
+import { ACCOUNT_ROLES } from "../domain/accountRoles.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -12,15 +13,6 @@ const emit = defineEmits(["logout"]);
 const canManageSuperadmin = computed(() =>
   String(props.user.app_metadata?.role || "").toLowerCase() === "superadmin"
 );
-const roles = [
-  { value: "waiter", label: "Waiter" },
-  { value: "kitchen", label: "Kitchen" },
-  { value: "barista", label: "Barista" },
-  { value: "tester", label: "Testing" },
-  { value: "Kasir", label: "Kasir" },
-  { value: "admin", label: "Admin" },
-  { value: "superadmin", label: "Superadmin" }
-];
 const users = ref([]);
 const pending = ref(false);
 const savingUserId = ref("");
@@ -124,7 +116,7 @@ async function saveAccount() {
     errorMessage.value = "Masukkan alamat email yang valid.";
     return;
   }
-  if (!roles.some(role => role.value === form.role)) {
+  if (!ACCOUNT_ROLES.some(role => role.value === form.role)) {
     errorMessage.value = "Role yang dipilih tidak dikenali.";
     return;
   }
@@ -399,7 +391,7 @@ onMounted(loadUsers);
                 <span>{{ translate("Role") }}</span>
                 <select v-model="accountForm.role" :disabled="Boolean(savingUserId) || !canManageSuperadmin">
                   <option
-                    v-for="role in roles.filter(item =>
+                    v-for="role in ACCOUNT_ROLES.filter(item =>
                       item.value !== 'superadmin' || canManageSuperadmin || accountForm.role === 'superadmin'
                     )"
                     :key="role.value"

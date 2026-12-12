@@ -2,11 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
+import { isOutletClosedDate } from "../domain/scheduleSettings.js";
 import { showToast, watchForToast } from "../domain/toast.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
+  scheduleSettings: { type: Object, required: true },
   selectedArea: { type: String, required: true },
   areas: { type: Array, required: true },
   areaLabels: { type: Object, required: true },
@@ -34,18 +36,13 @@ const area = computed(() => {
   return props.areas.includes(props.role) ? props.role : "waiter";
 });
 const areaLabel = computed(() => props.areaLabels[area.value] || "Waiter");
-const isSunday = computed(() => {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Jakarta",
-    weekday: "short"
-  }).format(new Date());
-  return parts === "Sun";
-});
-const sundayReadOnly = computed(() =>
-  isSunday.value && !["admin", "superadmin"].includes(props.role) && !props.isTester
+const closedDayReadOnly = computed(() =>
+  isOutletClosedDate(jakartaDate(), props.scheduleSettings) &&
+  !["admin", "superadmin"].includes(props.role) &&
+  !props.isTester
 );
-const description = computed(() => sundayReadOnly.value
-  ? translate("Hari Minggu OFF. Request Order hanya dapat dilihat.")
+const description = computed(() => closedDayReadOnly.value
+  ? translate("Outlet libur. Request Order hanya dapat dilihat.")
   : `${translate("Isi keterangan item yang perlu dipesan")} · ${areaLabel.value}`
 );
 
@@ -97,8 +94,8 @@ function jakartaDate() {
 }
 
 function submitRequest() {
-  if (sundayReadOnly.value) {
-    statusMessage.value = "Hari Minggu OFF. Request Order hanya dapat dilihat.";
+  if (closedDayReadOnly.value) {
+    statusMessage.value = "Outlet libur. Request Order hanya dapat dilihat.";
     statusKind.value = "warning";
     return;
   }
@@ -143,16 +140,16 @@ function onSharedDataUpdated(event) {
 }
 
 watch(area, () => {
-  statusMessage.value = sundayReadOnly.value
-    ? "Hari Minggu OFF. Request Order dalam mode read-only."
+  statusMessage.value = closedDayReadOnly.value
+    ? "Outlet libur. Request Order dalam mode read-only."
     : "Isi keterangan untuk barang yang perlu dipesan.";
-  statusKind.value = sundayReadOnly.value ? "warning" : "muted";
+  statusKind.value = closedDayReadOnly.value ? "warning" : "muted";
   void loadCatalog();
 });
 
-watch(sundayReadOnly, readOnly => {
+watch(closedDayReadOnly, readOnly => {
   statusMessage.value = readOnly
-    ? "Hari Minggu OFF. Request Order dalam mode read-only."
+    ? "Outlet libur. Request Order dalam mode read-only."
     : "Isi keterangan untuk barang yang perlu dipesan.";
   statusKind.value = readOnly ? "warning" : "muted";
 });
@@ -194,8 +191,8 @@ onUnmounted(() => {
       <div v-if="loadError" class="message error">
         <button type="button" class="secondary" :disabled="loading" @click="loadCatalog">{{ translate("Coba lagi") }}</button>
       </div>
-      <p v-else-if="sundayReadOnly" class="message warning" role="status">
-        {{ translate("Hari Minggu OFF. Request Order dalam mode read-only.") }}
+      <p v-else-if="closedDayReadOnly" class="message warning" role="status">
+        {{ translate("Outlet libur. Request Order dalam mode read-only.") }}
       </p>
       <p v-else-if="loading" class="message muted" role="status">{{ translate("Memuat katalog barang...") }}</p>
 
@@ -217,7 +214,7 @@ onUnmounted(() => {
                   maxlength="120"
                   :placeholder="translate('Contoh: 1 Karton')"
                   :aria-label="`${translate('Keterangan')} ${item.name}`"
-                  :disabled="sundayReadOnly || loading"
+                  :disabled="closedDayReadOnly || loading"
                 />
               </td>
             </tr>
@@ -241,7 +238,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="submit-button"
-          :disabled="sundayReadOnly || loading || catalog.length === 0"
+          :disabled="closedDayReadOnly || loading || catalog.length === 0"
           @click="submitRequest"
         >
           {{ translate("Submit Request") }}

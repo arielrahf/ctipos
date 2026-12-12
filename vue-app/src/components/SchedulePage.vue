@@ -2,33 +2,61 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
+import { ACCOUNT_ROLES } from "../domain/accountRoles.js";
 import { isScheduleEmployeeRow } from "../domain/scheduleExcel.js";
+import { buildManualWeeklySchedules } from "../domain/manualSchedule.js";
 import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdentity.js";
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
+import {
+  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
+  describeShiftHours,
+  isValidShiftCode,
+  isOutletClosedDate,
+  normalizeOutletScheduleSettings,
+  validateOutletScheduleSettings
+} from "../domain/scheduleSettings.js";
 import { watchForToast } from "../domain/toast.js";
-import { SHIFT_HOURS_DESCRIPTION } from "../../../supabase/functions/_shared/shiftSchedule.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
+  scheduleSettings: { type: Object, required: true },
+  scheduleSettingsLoading: { type: Boolean, required: true },
   isTester: { type: Boolean, required: true },
   swapRequestId: { type: String, default: "" },
   leaveRequestId: { type: String, default: "" }
 });
-const emit = defineEmits(["swap-request-focused", "leave-request-focused"]);
+const emit = defineEmits([
+  "swap-request-focused",
+  "leave-request-focused",
+  "schedule-settings-updated"
+]);
 
-const SHIFT_OPTIONS = [
+const RESERVED_SHIFT_OPTIONS = [
   ["", "—"],
-  ["M", "M - Morning"],
-  ["E", "E - Evening"],
-  ["MD", "MD - Middle"],
-  ["MS", "MS - Morning Split"],
   ["OFF", "OFF"],
   ["IZIN", "IZIN - Izin"]
+];
+const INVENTORY_AREAS = [
+  ["waiter", "Server"],
+  ["barista", "Barista"],
+  ["kitchen", "Kitchen"]
+];
+const INVENTORY_STAGES = ["Opening", "Middle", "Closing"];
+const WEEKDAYS = [
+  ["Senin", 1],
+  ["Selasa", 2],
+  ["Rabu", 3],
+  ["Kamis", 4],
+  ["Jumat", 5],
+  ["Sabtu", 6],
+  ["Minggu", 0]
 ];
 const schedule = ref(null);
 const pendingSchedule = ref(null);
 const accounts = ref([]);
+const availableWeeks = ref([]);
+const accountsLoaded = ref(false);
 const accountsError = ref("");
 const pending = ref(false);
 const saving = ref(false);
@@ -50,9 +78,45 @@ const leaveReason = ref("");
 const leaveActionPending = ref(false);
 const focusedLeaveRequestId = ref("");
 const shiftActionMode = ref("");
+const scheduleSettingsDraft = ref(
+  normalizeOutletScheduleSettings(
+    props.scheduleSettings || DEFAULT_OUTLET_SCHEDULE_SETTINGS
+  )
+);
+const scheduleSettingsDirty = ref(false);
+const scheduleSettingsSaving = ref(false);
+const selectedShiftPreset = ref("two");
+const manualScheduleOpen = ref(false);
+const manualScheduleSaving = ref(false);
+const manualScheduleStart = ref("");
+const manualScheduleEnd = ref("");
+const manualSelectedAccountIds = ref([]);
 watchForToast(errorMessage);
 
 const canManage = computed(() => ["admin", "superadmin"].includes(props.role));
+const shiftTemplateEntries = computed(() =>
+  Object.entries(scheduleSettingsDraft.value.shiftTemplates)
+);
+const shiftOptions = computed(() => [
+  RESERVED_SHIFT_OPTIONS[0],
+  ...shiftTemplateEntries.value.map(([code, template]) =>
+    [code, `${code} - ${template.label}`]
+  ),
+  ...RESERVED_SHIFT_OPTIONS.slice(1)
+]);
+const shiftHoursDescription = computed(() =>
+  describeShiftHours(scheduleSettingsDraft.value)
+);
+const manualScheduleAccounts = computed(() =>
+  accounts.value.filter(account => Boolean(manualScheduleDivision(account)))
+);
+const scheduleSettingsBlocked = computed(() =>
+  saving.value ||
+  scheduleSettingsSaving.value ||
+  pending.value ||
+  hasUnsavedChanges.value ||
+  isPendingPreview.value
+);
 const displayedSchedule = computed(() => pendingSchedule.value || schedule.value);
 const employees = computed(() => displayedSchedule.value?.schedule?.employees || []);
 const dates = computed(() => scheduleDates(displayedSchedule.value?.week_start));
@@ -63,7 +127,8 @@ const canUseShiftActions = computed(() =>
 const roleDivision = computed(() => ({
   waiter: "server",
   barista: "barista",
-  kitchen: "kitchen"
+  kitchen: "kitchen",
+  admin: "admin"
 }[props.role] || ""));
 const currentEmployee = computed(() => findScheduleEmployee(employees.value, {
   userId: props.user.id,
@@ -112,6 +177,10 @@ function normalizeDivision(value) {
   return division === "waiter" ? "server" : division;
 }
 
+function isClosedScheduleDate(date) {
+  return isOutletClosedDate(date, scheduleSettingsDraft.value);
+}
+
 function hasPendingSwapFor(userId, date) {
   const accountId = String(userId || "");
   return swapRequests.value.some(request =>
@@ -122,6 +191,7 @@ function hasPendingSwapFor(userId, date) {
 }
 
 function hasAvailableSwapCandidate(date) {
+  if (isClosedScheduleDate(date)) return false;
   return employees.value.some(employee =>
     String(employee.account_id || "") &&
     String(employee.account_id) !== String(props.user.id) &&
@@ -134,6 +204,7 @@ function hasAvailableSwapCandidate(date) {
 function canOpenSwapDialog(employee, date) {
   return !canManage.value &&
     !isPendingPreview.value &&
+    !isClosedScheduleDate(date) &&
     Boolean(currentEmployee.value) &&
     employee === currentEmployee.value &&
     isSwappableShiftCode(employee.shifts?.[date]) &&
@@ -158,6 +229,7 @@ function hasPendingLeaveForUser(userId, date) {
 function canOpenLeaveDialog(employee, date) {
   return !canManage.value &&
     !isPendingPreview.value &&
+    !isClosedScheduleDate(date) &&
     Boolean(currentEmployee.value) &&
     employee === currentEmployee.value &&
     isSwappableShiftCode(employee.shifts?.[date]) &&
@@ -260,6 +332,11 @@ function scheduleDates(weekStart) {
   });
 }
 
+function scheduleDateInPeriod(date, scheduleRow = displayedSchedule.value) {
+  const period = scheduleRow?.schedule?.manual_period;
+  return !period || (date >= period.start_date && date <= period.end_date);
+}
+
 function dateLabel(date) {
   return new Intl.DateTimeFormat(language.value === "en" ? "en-US" : "id-ID", {
     weekday: "long",
@@ -273,6 +350,161 @@ function dateLabel(date) {
 function setStatus(message, type = "warning") {
   statusMessage.value = message;
   statusType.value = type;
+}
+
+function markScheduleSettingsDirty() {
+  scheduleSettingsDirty.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+}
+
+function addShiftTemplate() {
+  const templates = scheduleSettingsDraft.value.shiftTemplates;
+  const candidates = [
+    ...Array.from({ length: 26 }, (_, index) => String.fromCharCode(65 + index)),
+    ...Array.from({ length: 30 }, (_, index) => `S${index + 1}`)
+  ];
+  const code = candidates.find(candidate => !templates[candidate]);
+  if (!isValidShiftCode(code)) {
+    errorMessage.value = "Tidak dapat membuat kode shift baru.";
+    return;
+  }
+  templates[code] = {
+    label: "Shift baru",
+    start: "09:00",
+    end: "17:00",
+    variants: [],
+    inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
+  };
+  markScheduleSettingsDirty();
+}
+
+function applySampleShiftPreset() {
+  if (Object.keys(scheduleSettingsDraft.value.shiftTemplates).length) return;
+  const emptyMappings = () => ({ waiter: [], barista: [], kitchen: [] });
+  let sample;
+  if (selectedShiftPreset.value === "kopinisi") {
+    sample = normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+  } else {
+    const makeTemplate = (label, start, end) => ({
+      label,
+      start,
+      end,
+      variants: [],
+      inventoryStagesByRole: emptyMappings()
+    });
+    const shiftTemplates = selectedShiftPreset.value === "three"
+      ? {
+          A: makeTemplate("Pagi", "08:00", "16:00"),
+          B: makeTemplate("Siang", "12:00", "20:00"),
+          C: makeTemplate("Malam", "16:00", "00:00")
+        }
+      : {
+          A: makeTemplate("Pagi", "08:00", "16:00"),
+          B: makeTemplate("Sore", "16:00", "00:00")
+        };
+    sample = { version: 2, closedDays: [], shiftTemplates };
+  }
+  scheduleSettingsDraft.value = {
+    ...sample,
+    closedDays: [...scheduleSettingsDraft.value.closedDays]
+  };
+  markScheduleSettingsDirty();
+}
+
+function renameShiftTemplate(oldCode, input) {
+  const rawCode = typeof input === "string" ? input : input?.value;
+  const resetInput = () => {
+    if (input && typeof input !== "string") input.value = oldCode;
+  };
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (code === oldCode) return;
+  if (
+    !isValidShiftCode(code) ||
+    scheduleSettingsDraft.value.shiftTemplates[code] ||
+    hasShiftCodeInDisplayedSchedule(oldCode)
+  ) {
+    errorMessage.value = hasShiftCodeInDisplayedSchedule(oldCode)
+      ? "Kode shift tidak dapat diubah selama masih dipakai jadwal yang sedang dibuka."
+      : "Kode harus 1–10 karakter (huruf/angka, - atau _) dan tidak boleh OFF/IZIN.";
+    resetInput();
+    return;
+  }
+  const templates = { ...scheduleSettingsDraft.value.shiftTemplates };
+  templates[code] = templates[oldCode];
+  delete templates[oldCode];
+  scheduleSettingsDraft.value = {
+    ...scheduleSettingsDraft.value,
+    shiftTemplates: templates
+  };
+  markScheduleSettingsDirty();
+}
+
+function hasShiftCodeInDisplayedSchedule(code) {
+  return employees.value.some(employee =>
+    Object.values(employee.shifts || {}).some(value =>
+      String(value || "").trim().toUpperCase() === code
+    )
+  );
+}
+
+function removeShiftTemplate(code) {
+  if (hasShiftCodeInDisplayedSchedule(code)) {
+    errorMessage.value = "Ganti kode ini pada jadwal yang sedang dibuka sebelum menghapus template.";
+    return;
+  }
+  const templates = { ...scheduleSettingsDraft.value.shiftTemplates };
+  delete templates[code];
+  scheduleSettingsDraft.value = {
+    ...scheduleSettingsDraft.value,
+    shiftTemplates: templates
+  };
+  markScheduleSettingsDirty();
+}
+
+function addShiftVariant(code) {
+  scheduleSettingsDraft.value.shiftTemplates[code].variants.push({
+    group: "",
+    start: scheduleSettingsDraft.value.shiftTemplates[code].start,
+    end: scheduleSettingsDraft.value.shiftTemplates[code].end
+  });
+  markScheduleSettingsDirty();
+}
+
+function removeShiftVariant(code, index) {
+  scheduleSettingsDraft.value.shiftTemplates[code].variants.splice(index, 1);
+  markScheduleSettingsDirty();
+}
+
+async function saveScheduleSettings() {
+  if (!canManage.value || scheduleSettingsBlocked.value || !scheduleSettingsDirty.value) return;
+  scheduleSettingsSaving.value = true;
+  errorMessage.value = "";
+  try {
+    const draft = validateOutletScheduleSettings(scheduleSettingsDraft.value);
+    if (!draft) throw new Error("Periksa kode, jam, varian, dan pemetaan inventaris shift.");
+    const { data, error } = await supabase.functions.invoke("manage-users", {
+      body: {
+        action: "save_work_schedule_settings",
+        scheduleSettings: draft
+      }
+    });
+    if (error) throw new Error(data?.error || error.message);
+    if (!data?.success || !data.scheduleSettings) {
+      throw new Error(data?.error || "Pengaturan jadwal tidak tersimpan.");
+    }
+
+    const savedSettings = normalizeOutletScheduleSettings(data.scheduleSettings);
+    scheduleSettingsDraft.value = savedSettings;
+    scheduleSettingsDirty.value = false;
+    emit("schedule-settings-updated", savedSettings);
+    setStatus("Pengaturan jam shift dan hari libur outlet berhasil disimpan.", "success");
+  } catch (error) {
+    console.error("Gagal menyimpan pengaturan jadwal outlet:", error);
+    errorMessage.value = `Pengaturan jadwal gagal disimpan: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    scheduleSettingsSaving.value = false;
+  }
 }
 
 function scheduleDatabaseError(error) {
@@ -301,9 +533,14 @@ async function loadSchedule({ discardChanges = false, weekStart = "" } = {}) {
       : query.order("week_start", { ascending: false }).limit(1);
     const { data, error } = await query.maybeSingle();
     if (error) throw error;
-    schedule.value = data;
+    await loadAvailableWeeks();
+    const normalized = normalizeScheduleClosedDays(data);
+    schedule.value = normalized.schedule;
     selectedWeekStart.value = data?.week_start || targetWeekStart;
-    hasUnsavedChanges.value = false;
+    hasUnsavedChanges.value = normalized.changed;
+    if (normalized.changed) {
+      setStatus("Shift pada hari libur outlet ditandai OFF. Simpan perubahan jadwal.", "warning");
+    }
     await Promise.all([
       loadSwapRequests(selectedWeekStart.value),
       loadLeaveRequests(selectedWeekStart.value)
@@ -314,6 +551,45 @@ async function loadSchedule({ discardChanges = false, weekStart = "" } = {}) {
   } finally {
     pending.value = false;
   }
+}
+
+async function loadAvailableWeeks() {
+  const { data, error } = await supabase
+    .from("work_schedules")
+    .select("week_start, week_end")
+    .order("week_start", { ascending: false });
+  if (error) throw error;
+  availableWeeks.value = data || [];
+}
+
+function normalizeScheduleClosedDays(scheduleRow) {
+  if (!scheduleRow?.schedule || !Array.isArray(scheduleRow.schedule.employees)) {
+    return { schedule: scheduleRow, changed: false };
+  }
+  let changed = false;
+  const weekDates = scheduleDates(scheduleRow.week_start);
+  const employees = scheduleRow.schedule.employees.map(employee => {
+    const shifts = { ...(employee.shifts || {}) };
+    let employeeChanged = false;
+    for (const date of weekDates) {
+      if (
+        scheduleDateInPeriod(date, scheduleRow) &&
+        isClosedScheduleDate(date) &&
+        shifts[date] !== "OFF"
+      ) {
+        shifts[date] = "OFF";
+        employeeChanged = true;
+        changed = true;
+      }
+    }
+    return employeeChanged ? { ...employee, shifts } : employee;
+  });
+  return {
+    schedule: changed
+      ? { ...scheduleRow, schedule: { ...scheduleRow.schedule, employees } }
+      : scheduleRow,
+    changed
+  };
 }
 
 async function loadSwapRequests(weekStart) {
@@ -467,7 +743,13 @@ async function submitShiftSwapRequest() {
     await loadSwapRequests(selectedWeekStart.value);
   } catch (error) {
     console.error("Gagal mengajukan tukar shift:", error);
-    errorMessage.value = `Permintaan tukar shift gagal diajukan: ${error.message || "Kesalahan tidak diketahui."}`;
+    const message = String(error.message || "");
+    const reason = message.includes(
+      "Tukar shift hanya dapat diajukan kepada pegawai dalam divisi yang sama."
+    )
+      ? "Role akun penerima tidak cocok dengan divisi pada jadwal. Minta Admin memeriksa pemetaan akun pegawai tersebut."
+      : message || "Kesalahan tidak diketahui.";
+    errorMessage.value = `Permintaan tukar shift gagal diajukan: ${reason}`;
   } finally {
     swapActionPending.value = false;
   }
@@ -559,6 +841,29 @@ function accountName(account) {
   return String(account?.display_name || "").trim() || account?.email || "Akun tanpa nama";
 }
 
+function expectedRoleForDivision(value) {
+  const division = normalizeDivision(value);
+  return {
+    server: "waiter",
+    barista: "barista",
+    kitchen: "kitchen",
+    admin: "admin"
+  }[division] || "";
+}
+
+function accountMatchesDivision(account, division) {
+  const role = String(account?.role || "").trim().toLowerCase();
+  const expectedRole = expectedRoleForDivision(division);
+  return role !== "superadmin" && (!expectedRole || role === expectedRole);
+}
+
+function hasAccountRoleMismatch(employee) {
+  const account = accounts.value.find(item =>
+    item.id === String(employee.account_id || "")
+  );
+  return Boolean(account && !accountMatchesDivision(account, employee.division));
+}
+
 function accountOptionLabel(account) {
   const displayName = String(account.display_name || "").trim();
   const email = String(account.email || "").trim();
@@ -593,10 +898,13 @@ async function loadAccounts() {
         email: String(account.email || "").trim(),
         display_name: String(account.display_name || "").trim(),
         role: String(account.role || "").trim()
-      }));
+      }))
+      .filter(account => account.role.toLowerCase() !== "superadmin");
   } catch (error) {
     console.error("Gagal memuat akun untuk pemetaan jadwal:", error);
     accountsError.value = `Daftar akun tidak dapat dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    accountsLoaded.value = true;
   }
 }
 
@@ -624,6 +932,14 @@ function excelDateToISO(value) {
 async function readFile(file) {
   statusMessage.value = "";
   errorMessage.value = "";
+  if (props.scheduleSettingsLoading) {
+    errorMessage.value = "Tunggu sampai pengaturan jadwal outlet selesai dimuat.";
+    return;
+  }
+  if (scheduleSettingsDirty.value) {
+    errorMessage.value = "Simpan pengaturan jam shift dan hari libur sebelum mengunggah jadwal.";
+    return;
+  }
   if (hasUnsavedChanges.value) {
     errorMessage.value = "Simpan atau batalkan perubahan jadwal sebelum mengunggah file baru.";
     return;
@@ -673,7 +989,12 @@ async function readFile(file) {
       throw new Error("Tanggal pertama pada jadwal harus hari Senin.");
     }
 
-    const allowed = new Set(["", "M", "E", "MD", "MS", "OFF", "IZIN"]);
+    const allowed = new Set([
+      "",
+      "OFF",
+      "IZIN",
+      ...Object.keys(scheduleSettingsDraft.value.shiftTemplates)
+    ]);
     const scheduleColumns = {
       number: numberColumn,
       name: nameColumn,
@@ -690,9 +1011,14 @@ async function readFile(file) {
         const shifts = {};
         dayColumns.forEach((column, index) => {
           const code = String(row[column] || "").trim().toUpperCase();
-          if (!allowed.has(code)) throw new Error(`Kode shift "${code}" untuk ${name} tidak dikenali.`);
-          if (new Date(`${weekDates[index]}T00:00:00Z`).getUTCDay() === 0) {
-            if (code && code !== "OFF") throw new Error(`Hari Minggu harus OFF (${name}).`);
+          if (!allowed.has(code)) throw new Error(`Kode shift "${code}" untuk ${name} tidak dikenali. Tambahkan kode tersebut pada pengaturan shift outlet terlebih dahulu.`);
+          if (isClosedScheduleDate(weekDates[index])) {
+            if (code && code !== "OFF") {
+              const weekday = WEEKDAYS.find(([, day]) =>
+                day === new Date(`${weekDates[index]}T00:00:00Z`).getUTCDay()
+              )?.[0] || "libur";
+              throw new Error(`Hari ${weekday} harus OFF (${name}).`);
+            }
             shifts[weekDates[index]] = "OFF";
           } else {
             shifts[weekDates[index]] = code;
@@ -721,6 +1047,10 @@ async function readFile(file) {
 
 async function saveSchedule() {
   if (!pendingSchedule.value || !canManage.value || saving.value) return;
+  if (scheduleSettingsDirty.value || props.scheduleSettingsLoading) {
+    errorMessage.value = "Simpan atau muat pengaturan outlet sebelum mengirim jadwal.";
+    return;
+  }
   saving.value = true;
   errorMessage.value = "";
   try {
@@ -752,6 +1082,105 @@ async function saveSchedule() {
   }
 }
 
+function manualScheduleDivision(account) {
+  return {
+    waiter: "server",
+    server: "server",
+    barista: "barista",
+    kitchen: "kitchen",
+    admin: "admin"
+  }[String(account?.role || "").trim().toLowerCase()] || "";
+}
+
+async function createManualSchedule() {
+  if (!canManage.value || manualScheduleSaving.value || saving.value) return;
+  if (props.scheduleSettingsLoading || scheduleSettingsDirty.value) {
+    errorMessage.value = "Simpan atau muat pengaturan outlet sebelum membuat jadwal.";
+    return;
+  }
+  if (hasUnsavedChanges.value || isPendingPreview.value) {
+    errorMessage.value = "Simpan atau batalkan perubahan jadwal sebelum membuat jadwal baru.";
+    return;
+  }
+  if (!manualScheduleStart.value || !manualScheduleEnd.value) {
+    errorMessage.value = "Pilih tanggal mulai dan tanggal selesai jadwal.";
+    return;
+  }
+  if (!manualSelectedAccountIds.value.length) {
+    errorMessage.value = "Pilih minimal satu akun untuk dimasukkan ke jadwal.";
+    return;
+  }
+  const selectedAccounts = manualSelectedAccountIds.value.map(id =>
+    manualScheduleAccounts.value.find(account => account.id === id)
+  );
+  if (selectedAccounts.some(account => !account)) {
+    errorMessage.value = "Akun yang dipilih tidak ditemukan. Muat ulang daftar akun.";
+    return;
+  }
+  if (selectedAccounts.some(account => !manualScheduleDivision(account))) {
+    errorMessage.value = "Ada akun dengan role yang tidak dapat dimasukkan ke jadwal.";
+    return;
+  }
+  const employees = selectedAccounts.map(account => ({
+    name: accountName(account),
+    account_id: account.id,
+    division: manualScheduleDivision(account)
+  }));
+  const rows = buildManualWeeklySchedules({
+    startDate: manualScheduleStart.value,
+    endDate: manualScheduleEnd.value,
+    employees,
+    closedDays: scheduleSettingsDraft.value.closedDays
+  });
+  if (!rows.length) {
+    errorMessage.value = "Rentang tanggal tidak valid. Pastikan tanggal selesai tidak sebelum tanggal mulai.";
+    return;
+  }
+
+  manualScheduleSaving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const { data: existingWeeks, error: existingWeeksError } = await supabase
+      .from("work_schedules")
+      .select("week_start")
+      .lte("week_start", rows[rows.length - 1].week_end)
+      .gte("week_end", rows[0].week_start);
+    if (existingWeeksError) throw existingWeeksError;
+    if (existingWeeks?.length) {
+      const conflictWeeks = existingWeeks.map(week => dateLabel(week.week_start)).join(", ");
+      throw new Error(`Jadwal sudah tersedia pada minggu: ${conflictWeeks}. Minggu tersebut tidak ditimpa; pilih rentang lain atau ubah jadwal yang sudah ada.`);
+    }
+
+    const uploadedByName = props.user.user_metadata?.full_name ||
+      props.user.user_metadata?.name || props.user.email;
+    const { error } = await supabase
+      .from("work_schedules")
+      .insert(rows.map(row => ({
+        ...row,
+        source_file_name: "Jadwal manual",
+        uploaded_by: props.user.id,
+        uploaded_by_name: uploadedByName
+      })));
+    if (error) throw error;
+
+    manualScheduleOpen.value = false;
+    manualSelectedAccountIds.value = [];
+    await loadSchedule({ weekStart: rows[0].week_start });
+    if (!errorMessage.value) {
+      setStatus(
+        `Jadwal ${dateLabel(manualScheduleStart.value)}–${dateLabel(manualScheduleEnd.value)} dibuat untuk ${employees.length} akun. Atur shift per tanggal, lalu simpan perubahan.`,
+        "success"
+      );
+    }
+  } catch (error) {
+    console.error("Gagal membuat jadwal manual:", error);
+    errorMessage.value = `Jadwal manual gagal dibuat: ${scheduleDatabaseError(error)}`;
+  } finally {
+    manualScheduleSaving.value = false;
+  }
+}
+
 function saveEmployeeAccount(employeeIndex, selectedAccountId, selectElement) {
   if (!canManage.value || saving.value) return;
   const target = pendingSchedule.value ? pendingSchedule : schedule;
@@ -774,6 +1203,12 @@ function saveEmployeeAccount(employeeIndex, selectedAccountId, selectElement) {
   const account = accounts.value.find(item => item.id === accountId);
   if (accountId && !account) {
     errorMessage.value = "Akun yang dipilih tidak ditemukan. Muat ulang daftar akun.";
+    if (selectElement) selectElement.value = employee.account_id || "";
+    return;
+  }
+  if (account && !accountMatchesDivision(account, employee.division)) {
+    errorMessage.value =
+      `Role akun ${account.role} tidak sesuai dengan divisi ${employee.division}. Pilih akun dengan role yang cocok.`;
     if (selectElement) selectElement.value = employee.account_id || "";
     return;
   }
@@ -811,17 +1246,28 @@ function saveEmployeeAccount(employeeIndex, selectedAccountId, selectElement) {
 
 function saveShift(employeeIndex, date, code) {
   if (!canManage.value || saving.value) return;
+  if (scheduleSettingsDirty.value) {
+    errorMessage.value = "Simpan pengaturan outlet sebelum mengubah jadwal shift.";
+    return;
+  }
   const employee = employees.value[employeeIndex];
   if (!employee) {
     errorMessage.value = "Data pegawai tidak valid.";
     return;
   }
-  if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) {
-    errorMessage.value = "Hari Minggu tetap OFF dan tidak dapat diubah.";
+  if (!scheduleDateInPeriod(date)) {
+    errorMessage.value = "Tanggal tersebut berada di luar rentang jadwal manual.";
     return;
   }
-  const nextCode = String(code || "").toUpperCase();
-  if (!SHIFT_OPTIONS.some(([value]) => value === nextCode)) {
+  if (isClosedScheduleDate(date)) {
+    const weekday = WEEKDAYS.find(([, day]) =>
+      day === new Date(`${date}T00:00:00Z`).getUTCDay()
+    )?.[0] || "libur";
+    errorMessage.value = `Hari ${weekday} ditetapkan sebagai hari libur outlet dan tidak dapat dijadwalkan.`;
+    return;
+  }
+  const nextCode = String(code || "").trim().toUpperCase();
+  if (!shiftOptions.value.some(([value]) => value === nextCode)) {
     errorMessage.value = "Kode shift tidak dikenali.";
     return;
   }
@@ -847,8 +1293,64 @@ function saveShift(employeeIndex, date, code) {
   statusMessage.value = "";
 }
 
+function addCurrentAdminToSchedule() {
+  if (props.role !== "admin" || !canManage.value || saving.value) return;
+  const target = pendingSchedule.value ? pendingSchedule : schedule;
+  const original = target.value;
+  if (!original?.schedule?.employees) {
+    errorMessage.value = "Unggah jadwal mingguan terlebih dahulu.";
+    return;
+  }
+  const name = props.user.user_metadata?.full_name ||
+    props.user.user_metadata?.name || props.user.email || "Admin";
+  const existingIndex = original.schedule.employees.findIndex(employee =>
+    String(employee.account_id || "") === String(props.user.id) ||
+    (
+      normalizeDivision(employee.division) === "admin" &&
+      scheduleIdentity(employee.name) === scheduleIdentity(name)
+    )
+  );
+  if (existingIndex >= 0) {
+    const updatedEmployees = original.schedule.employees.map((employee, index) =>
+      index === existingIndex
+        ? { ...employee, name, division: "admin", account_id: props.user.id }
+        : employee
+    );
+    target.value = {
+      ...original,
+      schedule: { ...original.schedule, employees: updatedEmployees }
+    };
+    if (target === schedule) hasUnsavedChanges.value = true;
+    setStatus("Baris akun Admin disesuaikan ke divisi Admin. Simpan perubahan jadwal.", "success");
+    return;
+  }
+
+  const shifts = Object.fromEntries(dates.value.map(date => [
+    date,
+    !scheduleDateInPeriod(date, original)
+      ? ""
+      : isClosedScheduleDate(date) ? "OFF" : ""
+  ]));
+  target.value = {
+    ...original,
+    schedule: {
+      ...original.schedule,
+      employees: [
+        ...original.schedule.employees,
+        { name, division: "admin", account_id: props.user.id, shifts }
+      ]
+    }
+  };
+  if (target === schedule) hasUnsavedChanges.value = true;
+  setStatus("Akun Admin ditambahkan ke jadwal. Atur shift lalu simpan perubahan.", "success");
+}
+
 async function saveAllChanges() {
   if (!hasUnsavedChanges.value || !schedule.value || !canManage.value || saving.value) return;
+  if (scheduleSettingsDirty.value) {
+    errorMessage.value = "Simpan pengaturan outlet sebelum menyimpan perubahan jadwal.";
+    return;
+  }
   const updated = schedule.value;
   saving.value = true;
   errorMessage.value = "";
@@ -885,7 +1387,7 @@ function onSharedDataUpdated(event) {
     void loadLeaveRequests(selectedWeekStart.value);
     return;
   }
-  if (event.detail?.table !== "work_schedules" || saving.value) return;
+  if (event.detail?.table !== "work_schedules" || saving.value || manualScheduleSaving.value) return;
   if (hasUnsavedChanges.value) {
     setStatus("Jadwal diperbarui di perangkat lain. Simpan atau batalkan perubahan lokal sebelum memuat ulang.", "warning");
     return;
@@ -909,6 +1411,20 @@ watch(() => props.leaveRequestId, requestId => {
   if (requestId) void focusLeaveRequest(requestId);
 });
 
+watch(() => props.scheduleSettings, settings => {
+  if (!scheduleSettingsDirty.value) {
+    scheduleSettingsDraft.value = normalizeOutletScheduleSettings(settings);
+    if (schedule.value && !saving.value) {
+      const normalized = normalizeScheduleClosedDays(schedule.value);
+      if (normalized.changed) {
+        schedule.value = normalized.schedule;
+        hasUnsavedChanges.value = true;
+        setStatus("Shift pada hari libur outlet ditandai OFF. Simpan perubahan jadwal.", "warning");
+      }
+    }
+  }
+}, { deep: true });
+
 onUnmounted(() => {
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
 });
@@ -921,7 +1437,7 @@ onUnmounted(() => {
         <p class="eyebrow">{{ translate("PENJADWALAN TIM") }}</p>
         <h1>{{ translate("Jadwal Shift") }}</h1>
         <p class="muted">{{ translate("Lihat jadwal shift mingguan.") }}</p>
-        <p class="muted shift-hours-description">{{ SHIFT_HOURS_DESCRIPTION }}</p>
+        <p class="muted shift-hours-description">{{ shiftHoursDescription }}</p>
       </div>
       <button
         class="secondary-button"
@@ -932,6 +1448,237 @@ onUnmounted(() => {
         {{ translate("Muat ulang") }}
       </button>
     </div>
+
+    <section v-if="canManage" class="card schedule-settings">
+      <header class="schedule-settings-heading">
+        <div>
+          <h2>{{ translate("Pengaturan jadwal outlet") }}</h2>
+          <p class="muted">
+            {{ translate("Tentukan kode, nama, jam, varian divisi, dan tahap inventaris untuk shift outlet ini.") }}
+          </p>
+        </div>
+        <div
+          v-if="!shiftTemplateEntries.length"
+          class="schedule-preset-picker"
+        >
+          <label>
+            {{ translate("Preset contoh") }}
+            <select v-model="selectedShiftPreset" :disabled="scheduleSettingsLoading || scheduleSettingsSaving">
+              <option value="two">{{ translate("2 shift (A/B)") }}</option>
+              <option value="three">{{ translate("3 shift (A/B/C)") }}</option>
+              <option value="kopinisi">{{ translate("Contoh KoPinisi") }}</option>
+            </select>
+          </label>
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+            @click="applySampleShiftPreset"
+          >
+            {{ translate("Gunakan preset") }}
+          </button>
+        </div>
+      </header>
+      <p v-if="scheduleSettingsLoading" class="muted" role="status">
+        {{ translate("Memuat pengaturan jadwal outlet...") }}
+      </p>
+      <fieldset class="schedule-closed-days" :disabled="scheduleSettingsLoading || scheduleSettingsSaving">
+        <legend>{{ translate("Hari libur outlet") }}</legend>
+        <label
+          v-for="[dayName, dayNumber] in WEEKDAYS"
+          :key="dayNumber"
+          class="schedule-day-chip"
+          :class="{ 'schedule-day-chip-selected': scheduleSettingsDraft.closedDays.includes(dayNumber) }"
+        >
+          <input
+            v-model="scheduleSettingsDraft.closedDays"
+            type="checkbox"
+            :value="dayNumber"
+            @change="markScheduleSettingsDirty"
+          />
+          {{ translate(dayName) }}
+        </label>
+      </fieldset>
+      <div class="schedule-template-list">
+        <article
+          v-for="([code, template]) in shiftTemplateEntries"
+          :key="code"
+          class="schedule-template-row"
+        >
+          <div class="schedule-template-heading">
+            <span class="schedule-template-code">{{ code }}</span>
+            <button
+              class="schedule-template-remove"
+              type="button"
+              :disabled="scheduleSettingsLoading || scheduleSettingsSaving || hasShiftCodeInDisplayedSchedule(code)"
+              :aria-label="`${translate('Hapus shift')} ${code}`"
+              :title="hasShiftCodeInDisplayedSchedule(code) ? translate('Ganti kode ini pada jadwal yang sedang dibuka sebelum menghapus template.') : undefined"
+              @click="removeShiftTemplate(code)"
+            >
+              {{ translate("Hapus") }}
+            </button>
+          </div>
+          <div class="schedule-template-fields">
+            <label>
+              {{ translate("Kode shift") }}
+              <input
+                :value="code"
+                type="text"
+                maxlength="10"
+                autocomplete="off"
+                :disabled="scheduleSettingsLoading || scheduleSettingsSaving || hasShiftCodeInDisplayedSchedule(code)"
+                :title="hasShiftCodeInDisplayedSchedule(code) ? translate('Kode shift tidak dapat diubah selama masih dipakai jadwal yang sedang dibuka.') : undefined"
+                @change="renameShiftTemplate(code, $event.target)"
+              />
+            </label>
+            <label>
+              {{ translate("Nama shift") }}
+              <input
+                v-model="template.label"
+                type="text"
+                maxlength="40"
+                :aria-label="`${translate('Nama shift')} ${code}`"
+                :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                @input="markScheduleSettingsDirty"
+              />
+            </label>
+            <label>
+              {{ translate("Mulai") }}
+              <input
+                v-model="template.start"
+                type="time"
+                :aria-label="`${translate('Mulai')} ${code}`"
+                :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                @input="markScheduleSettingsDirty"
+              />
+            </label>
+            <label>
+              {{ translate("Selesai") }}
+              <input
+                v-model="template.end"
+                type="time"
+                :aria-label="`${translate('Selesai')} ${code}`"
+                :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                @input="markScheduleSettingsDirty"
+              />
+            </label>
+          </div>
+          <details class="schedule-template-details">
+            <summary>{{ translate("Pengaturan lanjutan") }}</summary>
+            <div class="schedule-template-advanced">
+              <div class="schedule-variants">
+                <div class="schedule-advanced-heading">
+                  <strong>{{ translate("Jam berbeda per divisi/kelompok") }}</strong>
+                  <button
+                    class="secondary-button"
+                    type="button"
+                    :disabled="scheduleSettingsLoading || scheduleSettingsSaving || template.variants.length >= 10"
+                    @click="addShiftVariant(code)"
+                  >
+                    {{ translate("Tambah varian") }}
+                  </button>
+                </div>
+                <p class="muted schedule-settings-hint">
+                  {{ translate("Pilih role akun; buat varian terpisah untuk setiap role dengan jam berbeda.") }}
+                </p>
+                <div
+                  v-for="(variant, variantIndex) in template.variants"
+                  :key="variantIndex"
+                  class="schedule-variant-row"
+                >
+                  <label>
+                    {{ translate("Role") }}
+                    <select
+                      v-model="variant.group"
+                      :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                      @change="markScheduleSettingsDirty"
+                    >
+                      <option value="" disabled>{{ translate("Pilih role") }}</option>
+                      <option v-for="role in ACCOUNT_ROLES" :key="role.value" :value="role.value">
+                        {{ role.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label>
+                    {{ translate("Mulai") }}
+                    <input
+                      v-model="variant.start"
+                      type="time"
+                      :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                      @input="markScheduleSettingsDirty"
+                    />
+                  </label>
+                  <label>
+                    {{ translate("Selesai") }}
+                    <input
+                      v-model="variant.end"
+                      type="time"
+                      :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                      @input="markScheduleSettingsDirty"
+                    />
+                  </label>
+                  <button
+                    class="schedule-template-remove"
+                    type="button"
+                    :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                    :aria-label="translate('Hapus varian')"
+                    @click="removeShiftVariant(code, variantIndex)"
+                  >
+                    {{ translate("Hapus") }}
+                  </button>
+                </div>
+              </div>
+              <div class="schedule-inventory-mapping">
+                <strong>{{ translate("Pemetaan inventaris (opsional)") }}</strong>
+                <div
+                  v-for="[area, areaLabel] in INVENTORY_AREAS"
+                  :key="area"
+                  class="schedule-inventory-area"
+                >
+                  <span>{{ translate(areaLabel) }}</span>
+                  <label v-for="stage in INVENTORY_STAGES" :key="stage">
+                    <input
+                      v-model="template.inventoryStagesByRole[area]"
+                      type="checkbox"
+                      :value="stage"
+                      :disabled="scheduleSettingsLoading || scheduleSettingsSaving"
+                      @change="markScheduleSettingsDirty"
+                    />
+                    {{ translate(stage) }}
+                  </label>
+                </div>
+              </div>
+            </div>
+          </details>
+        </article>
+      </div>
+      <p v-if="!shiftTemplateEntries.length" class="schedule-settings-empty">
+        {{ translate("Belum ada shift. Tambahkan shift baru atau gunakan preset contoh.") }}
+      </p>
+      <div class="schedule-save-actions">
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="scheduleSettingsLoading || scheduleSettingsSaving || shiftTemplateEntries.length >= 30"
+          @click="addShiftTemplate"
+        >
+          {{ translate("Tambah shift") }}
+        </button>
+      </div>
+      <p v-if="scheduleSettingsDirty" class="muted" role="status">
+        {{ translate("Pengaturan jadwal belum disimpan.") }}
+      </p>
+      <div class="schedule-save-actions">
+        <button
+          class="primary-button"
+          type="button"
+          :disabled="!scheduleSettingsDirty || scheduleSettingsBlocked || scheduleSettingsLoading"
+          @click="saveScheduleSettings"
+        >
+          {{ scheduleSettingsSaving ? translate("Menyimpan...") : translate("Simpan pengaturan outlet") }}
+        </button>
+      </div>
+    </section>
 
     <section v-if="canManage" class="card schedule-upload">
       <strong>{{ translate("Unggah jadwal mingguan") }}</strong>
@@ -1031,6 +1778,67 @@ onUnmounted(() => {
     </section>
     <section class="card schedule-card">
       <h2>{{ translate(isPendingPreview ? "Pratinjau Jadwal" : "Jadwal Mingguan") }}</h2>
+      <div v-if="canManage" class="schedule-manual-create">
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="saving || manualScheduleSaving || pending || hasUnsavedChanges || isPendingPreview || scheduleSettingsDirty"
+          @click="manualScheduleOpen = !manualScheduleOpen"
+        >
+          {{ translate(manualScheduleOpen ? "Tutup formulir" : "Tambah jadwal manual") }}
+        </button>
+        <form v-if="manualScheduleOpen" class="schedule-manual-form" @submit.prevent="createManualSchedule">
+          <div class="schedule-manual-heading">
+            <strong>{{ translate("Jadwal manual") }}</strong>
+            <p class="muted">
+              {{ translate("Pilih rentang tanggal dan akun. Rentang lintas minggu otomatis dibagi per minggu; shift diisi setelah jadwal dibuat.") }}
+            </p>
+            <p class="muted">
+              {{ translate("Akun yang tersedia: Waiter, Kitchen, Barista, dan Admin.") }}
+            </p>
+            <p class="muted">
+              {{ translate("Minggu yang sudah memiliki jadwal tidak akan ditimpa.") }}
+            </p>
+          </div>
+          <div class="schedule-manual-dates">
+            <label>
+              {{ translate("Dari tanggal") }}
+              <input v-model="manualScheduleStart" type="date" required :disabled="manualScheduleSaving" />
+            </label>
+            <label>
+              {{ translate("Sampai tanggal") }}
+              <input v-model="manualScheduleEnd" type="date" required :disabled="manualScheduleSaving" />
+            </label>
+          </div>
+          <fieldset class="schedule-manual-accounts" :disabled="manualScheduleSaving || !manualScheduleAccounts.length">
+            <legend>{{ translate("Pilih akun pegawai") }}</legend>
+            <label v-for="account in manualScheduleAccounts" :key="account.id" class="schedule-manual-account">
+              <input v-model="manualSelectedAccountIds" type="checkbox" :value="account.id" />
+              <span>{{ accountOptionLabel(account) }}</span>
+            </label>
+            <p v-if="accountsError" class="schedule-account-error" role="alert">{{ translate(accountsError) }}</p>
+            <p v-else-if="!accountsLoaded" class="muted">{{ translate("Memuat daftar akun...") }}</p>
+            <p v-else-if="!manualScheduleAccounts.length" class="muted">{{ translate("Tidak ada akun operasional yang dapat dijadwalkan.") }}</p>
+          </fieldset>
+          <div class="schedule-save-actions">
+            <button
+              class="primary-button"
+              type="submit"
+              :disabled="manualScheduleSaving || !manualScheduleAccounts.length || !manualSelectedAccountIds.length || scheduleSettingsLoading || scheduleSettingsDirty"
+            >
+              {{ manualScheduleSaving ? translate("Membuat jadwal...") : translate("Buat jadwal") }}
+            </button>
+            <button
+              class="secondary-button"
+              type="button"
+              :disabled="manualScheduleSaving"
+              @click="manualScheduleOpen = false"
+            >
+              {{ translate("Batal") }}
+            </button>
+          </div>
+        </form>
+      </div>
       <p v-if="canManage && isPendingPreview" class="muted">
         {{ translate("Periksa isi file terlebih dahulu. Setelah disubmit, kamu dapat memasangkan akun berdasarkan Display Name/email dan mengubah shift.") }}
       </p>
@@ -1038,10 +1846,37 @@ onUnmounted(() => {
       <p v-else-if="!displayedSchedule" class="muted">{{ translate("Belum ada jadwal tersimpan.") }}</p>
       <p v-if="isTester" class="muted">{{ translate("Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.") }}</p>
       <div v-if="displayedSchedule && !pending && dates.length === 7" class="schedule-table-scroll">
+        <label v-if="availableWeeks.length > 1" class="schedule-week-picker">
+          {{ translate("Pilih minggu") }}
+          <select
+            :value="selectedWeekStart"
+            :disabled="pending || saving || hasUnsavedChanges || manualScheduleSaving"
+            @change="loadSchedule({ weekStart: $event.target.value })"
+          >
+            <option v-for="week in availableWeeks" :key="week.week_start" :value="week.week_start">
+              {{ dateLabel(week.week_start) }} – {{ dateLabel(week.week_end) }}
+            </option>
+          </select>
+        </label>
         <p class="muted">{{ dateLabel(displayedSchedule.week_start) }} – {{ dateLabel(displayedSchedule.week_end) }}</p>
-        <p v-if="canManage" id="schedule-shift-key" class="muted schedule-shift-key">
-          {{ translate("Ubah shift langsung di sel tanggal. Kode: M (Morning), E (Evening), MD (Middle), MS (Morning Split), OFF, IZIN.") }}
+        <p v-if="displayedSchedule.schedule?.manual_period" class="muted">
+          {{ translate("Rentang jadwal manual:") }}
+          {{ dateLabel(displayedSchedule.schedule.manual_period.start_date) }} –
+          {{ dateLabel(displayedSchedule.schedule.manual_period.end_date) }}
         </p>
+        <p v-if="canManage" id="schedule-shift-key" class="muted schedule-shift-key">
+          {{ translate("Ubah shift langsung di sel tanggal. Kode shift:") }}
+          {{ shiftOptions.slice(1, -2).map(([, label]) => label).join(", ") }}, OFF, IZIN.
+        </p>
+        <button
+          v-if="props.role === 'admin'"
+          class="secondary-button"
+          type="button"
+          :disabled="saving || scheduleSettingsDirty || scheduleSettingsLoading"
+          @click="addCurrentAdminToSchedule"
+        >
+          {{ translate("Tambahkan akun Admin ke jadwal") }}
+        </button>
         <div v-if="canUseShiftActions" class="schedule-action-controls" role="group" :aria-label="translate('Aksi jadwal shift')">
           <button
             class="secondary-button"
@@ -1095,6 +1930,10 @@ onUnmounted(() => {
                         {{ accountOptionLabel(account) }}
                       </option>
                     </select>
+                    <small v-if="hasAccountRoleMismatch(employee)" class="schedule-account-error">
+                      {{ translate("Role akun") }} {{ accounts.find(account => account.id === employee.account_id)?.role }}
+                      {{ translate("tidak cocok dengan divisi jadwal") }} {{ employee.division }}.
+                    </small>
                   </div>
                   <span v-else class="schedule-employee-name">{{ employee.name }}</span>
                 </td>
@@ -1123,11 +1962,11 @@ onUnmounted(() => {
                       :value="employee.shifts?.[date] || ''"
                       :aria-label="`${translate('Shift')} ${employee.name} ${date}`"
                       :aria-describedby="canManage ? 'schedule-shift-key' : undefined"
-                      :title="translate(SHIFT_OPTIONS.find(([value]) => value === employee.shifts?.[date])?.[1] || 'Belum ada shift')"
-                      :disabled="new Date(`${date}T00:00:00Z`).getUTCDay() === 0 || saving"
+                      :title="translate(shiftOptions.find(([value]) => value === employee.shifts?.[date])?.[1] || 'Belum ada shift')"
+                      :disabled="isClosedScheduleDate(date) || !scheduleDateInPeriod(date) || saving"
                       @change="saveShift(index, date, $event.target.value)"
                     >
-                      <option v-for="[value, label] in SHIFT_OPTIONS" :key="`${value}-${label}`" :value="value">{{ value || "—" }}</option>
+                      <option v-for="[value, label] in shiftOptions" :key="value || 'empty'" :value="value">{{ label }}</option>
                     </select>
                     <span v-else>{{ employee.shifts?.[date] || "" }}</span>
                     <span
@@ -1235,9 +2074,56 @@ onUnmounted(() => {
 <style scoped>
 .schedule-upload { display: grid; justify-items: start; gap: 10px; margin-bottom: 14px; }
 .schedule-upload p { margin: 0; }
+.schedule-settings { display: grid; gap: 16px; margin-bottom: 14px; padding: clamp(16px, 2.4vw, 24px); }
+.schedule-settings h2, .schedule-settings p { margin: 0; }
+.schedule-settings-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.schedule-settings-heading > div { display: grid; gap: 5px; }
+.schedule-preset-picker { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.schedule-preset-picker label { display: grid; gap: 5px; color: #52635f; font-size: 0.8rem; font-weight: 600; }
+.schedule-preset-picker select { min-width: 150px; }
+.schedule-closed-days { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 12px; border: 1px solid #dfe8e5; border-radius: 12px; }
+.schedule-closed-days legend { padding: 0 6px; font-weight: 650; }
+.schedule-closed-days .schedule-day-chip { display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid #dce5e2; border-radius: 999px; background: #fff; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
+.schedule-day-chip-selected { border-color: #9dc8b9 !important; background: #edf6f2 !important; color: #264f43; }
+.schedule-template-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 12px; }
+.schedule-template-row { display: grid; align-content: start; gap: 14px; min-width: 0; padding: 16px; border: 1px solid #e1e9e9; border-radius: 14px; background: linear-gradient(160deg, #fff, #fbfdfc); box-shadow: 0 2px 8px rgb(22 46 39 / 4%); }
+.schedule-template-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.schedule-template-code { display: inline-grid; min-width: 36px; min-height: 32px; place-items: center; padding: 0 10px; border-radius: 9px; background: #e8f2ee; color: #31574e; font-weight: 750; letter-spacing: 0.04em; }
+.schedule-template-fields { display: grid; grid-template-columns: minmax(75px, 0.65fr) minmax(120px, 1.4fr) repeat(2, minmax(105px, 1fr)); gap: 10px; }
+.schedule-template-row label { display: grid; align-content: start; gap: 6px; min-width: 0; color: #52635f; font-size: 0.8rem; font-weight: 600; }
+.schedule-template-row input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; }
+.schedule-template-details { border-top: 1px solid #e7eeeb; padding-top: 11px; }
+.schedule-template-details summary { color: #31574e; font-size: 0.88rem; font-weight: 650; cursor: pointer; }
+.schedule-template-advanced { display: grid; gap: 16px; padding-top: 14px; }
+.schedule-variants, .schedule-inventory-mapping { display: grid; gap: 10px; }
+.schedule-settings-hint { font-size: 0.82rem; }
+.schedule-advanced-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.schedule-advanced-heading strong, .schedule-inventory-mapping > strong { color: #334842; font-size: 0.86rem; }
+.schedule-variant-row { display: grid; grid-template-columns: minmax(130px, 1.5fr) repeat(2, minmax(105px, 1fr)) auto; align-items: end; gap: 8px; padding: 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
+.schedule-variant-row input, .schedule-variant-row select { min-height: 38px; }
+.schedule-template-remove { padding: 7px 10px; border: 1px solid #eadbd7; border-radius: 8px; background: #fff; color: #9a5142; cursor: pointer; }
+.schedule-template-remove:disabled { opacity: 0.45; cursor: not-allowed; }
+.schedule-inventory-area { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 9px 10px; border: 1px solid #e6eeea; border-radius: 10px; background: #fff; }
+.schedule-inventory-area > span { min-width: 76px; color: #52635f; font-size: 0.82rem; font-weight: 650; }
+.schedule-inventory-area label { display: inline-flex; align-items: center; gap: 5px; font-size: 0.82rem; font-weight: 500; }
+.schedule-settings-empty { padding: 14px; border: 1px dashed #cbd9d4; border-radius: 10px; color: #65756f; text-align: center; }
+.schedule-settings .schedule-save-actions { margin-top: 0; }
 .schedule-account-error { margin: 0; color: #a33; }
 .schedule-upload input { max-width: 100%; }
 .schedule-card h2 { margin: 0; }
+.schedule-manual-create { display: grid; justify-items: start; gap: 12px; margin-top: 12px; }
+.schedule-manual-form { display: grid; width: min(100%, 760px); gap: 14px; padding: 16px; border: 1px solid #dfe8e5; border-radius: 12px; background: #fbfdfc; }
+.schedule-manual-heading { display: grid; gap: 5px; }
+.schedule-manual-heading p { margin: 0; }
+.schedule-manual-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.schedule-manual-dates label { display: grid; gap: 6px; color: #52635f; font-size: 0.82rem; font-weight: 600; }
+.schedule-manual-dates input { min-height: 40px; }
+.schedule-manual-accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; max-height: 230px; overflow: auto; margin: 0; padding: 12px; border: 1px solid #dfe8e5; border-radius: 10px; }
+.schedule-manual-accounts legend { padding: 0 6px; font-weight: 650; }
+.schedule-manual-account { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 8px; border: 1px solid #e6eeea; border-radius: 8px; background: #fff; cursor: pointer; }
+.schedule-manual-account span { overflow-wrap: anywhere; font-size: 0.82rem; }
+.schedule-week-picker { display: inline-grid; gap: 5px; margin-bottom: 10px; color: #52635f; font-size: 0.82rem; font-weight: 600; }
+.schedule-week-picker select { min-width: min(100%, 320px); }
 .schedule-table-scroll { margin-top: 12px; }
 .schedule-shift-key { margin: -4px 0 10px; font-size: 12px; }
 .schedule-table-frame { overflow: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
@@ -1309,6 +2195,16 @@ onUnmounted(() => {
 .leave-request-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .shift-swap-request-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .shift-swap-dialog-overlay { position: fixed; z-index: 3100; inset: 0; display: grid; place-items: center; padding: 18px; background: rgb(12 20 24 / 65%); }
+@media (max-width: 760px) {
+  .schedule-template-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-variant-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-variant-row .schedule-template-remove { justify-self: start; }
+  .schedule-manual-dates { grid-template-columns: 1fr; }
+}
+@media (max-width: 430px) {
+  .schedule-template-fields { grid-template-columns: 1fr; }
+  .schedule-variant-row { grid-template-columns: 1fr; }
+}
 .shift-swap-dialog { display: grid; width: min(100%, 440px); gap: 14px; padding: 24px; border: 1px solid #e3e9e7; border-radius: 16px; background: #fff; box-shadow: 0 20px 60px rgb(0 0 0 / 30%); }
 .swap-dialog-enter-active,
 .swap-dialog-leave-active { transition: opacity 200ms ease; }

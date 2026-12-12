@@ -1,4 +1,7 @@
 const MINUTES_PER_DAY = 24 * 60;
+const RESERVED_SHIFT_CODES = new Set(["OFF", "IZIN"]);
+const INVENTORY_STAGES = ["Opening", "Middle", "Closing"];
+const INVENTORY_AREAS = ["waiter", "barista", "kitchen"];
 const SCHEDULE_NAME_ALIASES = new Map([
   ["risky", "riki"],
   ["candra", "chandra"],
@@ -6,8 +9,64 @@ const SCHEDULE_NAME_ALIASES = new Map([
   ["hazriel", "ariel"]
 ]);
 
-export const SHIFT_HOURS_DESCRIPTION =
-  "Jam WIB: M 09.30–17.30 · MD 13.00–21.00 (Server dan Barista 14.00–22.00) · E 16.00–00.00 (hari berikutnya) · MS 09.30–13.30 & 20.00–00.00 (hari berikutnya)";
+export const DEFAULT_OUTLET_SCHEDULE_SETTINGS = {
+  version: 2,
+  closedDays: [0],
+  shiftTemplates: {
+    M: {
+      label: "Morning",
+      start: "09:30",
+      end: "17:30",
+      variants: [],
+      inventoryStagesByRole: {
+        waiter: ["Opening"],
+        barista: ["Opening"],
+        kitchen: ["Opening", "Closing"]
+      }
+    },
+    MD: {
+      label: "Middle",
+      start: "13:00",
+      end: "21:00",
+      variants: [
+        { group: "waiter", start: "14:00", end: "22:00" },
+        { group: "barista", start: "14:00", end: "22:00" }
+      ],
+      inventoryStagesByRole: {
+        waiter: ["Middle"],
+        barista: ["Middle"],
+        kitchen: ["Opening", "Closing"]
+      }
+    },
+    E: {
+      label: "Evening",
+      start: "16:00",
+      end: "00:00",
+      variants: [],
+      inventoryStagesByRole: {
+        waiter: ["Closing"],
+        barista: ["Closing"],
+        kitchen: ["Opening", "Closing"]
+      }
+    },
+    MS: {
+      label: "Morning Split",
+      start: "09:30",
+      end: "00:00",
+      variants: [],
+      inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
+    }
+  }
+};
+export const EMPTY_OUTLET_SCHEDULE_SETTINGS = {
+  version: 2,
+  closedDays: [],
+  shiftTemplates: {}
+};
+
+export const SHIFT_HOURS_DESCRIPTION = describeShiftHours(
+  DEFAULT_OUTLET_SCHEDULE_SETTINGS
+);
 
 export function scheduleIdentity(value) {
   const normalized = String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
@@ -18,8 +77,8 @@ function jakartaDateStart(date) {
   return new Date(`${date}T00:00:00+07:00`).getTime();
 }
 
-export function getShiftWindow(date, shiftCode, role) {
-  const range = getShiftMinuteRange(shiftCode, role);
+export function getShiftWindow(date, shiftCode, role, scheduleSettings, division = "") {
+  const range = getShiftMinuteRange(shiftCode, role, scheduleSettings, division);
   if (!range) return null;
 
   const { startMinute, endMinute } = range;
@@ -28,33 +87,33 @@ export function getShiftWindow(date, shiftCode, role) {
     startAt: dayStart + startMinute * 60_000,
     endAt: dayStart + endMinute * 60_000,
     startLabel: formatMinute(startMinute),
-    endLabel: endMinute === MINUTES_PER_DAY ? "00.00" : formatMinute(endMinute)
+    endLabel: formatMinute(endMinute % MINUTES_PER_DAY)
   };
 }
 
-export function getShiftMinuteRange(shiftCode, role) {
+export function getShiftLabel(shiftCode, scheduleSettings) {
   const code = String(shiftCode || "").trim().toUpperCase();
+  return normalizeOutletScheduleSettings(scheduleSettings).shiftTemplates[code]?.label || code;
+}
+
+export function getShiftMinuteRange(shiftCode, role, scheduleSettings, division = "") {
+  const code = String(shiftCode || "").trim().toUpperCase();
+  const settings = normalizeOutletScheduleSettings(scheduleSettings);
+  const template = settings.shiftTemplates[code];
+  if (!template) return null;
   const normalizedRole = String(role || "").trim().toLowerCase();
-  let startMinute;
-  let endMinute;
-
-  if (code === "M") {
-    startMinute = 9 * 60 + 30;
-    endMinute = 17 * 60 + 30;
-  } else if (code === "MD") {
-    const extendedMiddleShift = normalizedRole === "waiter" || normalizedRole === "barista";
-    startMinute = extendedMiddleShift ? 14 * 60 : 13 * 60;
-    endMinute = extendedMiddleShift ? 22 * 60 : 21 * 60;
-  } else if (code === "E") {
-    startMinute = 16 * 60;
-    endMinute = MINUTES_PER_DAY;
-  } else if (code === "MS") {
-    startMinute = 9 * 60 + 30;
-    endMinute = MINUTES_PER_DAY;
-  } else {
-    return null;
-  }
-
+  const normalizedDivision = normalizeGroup(division);
+  const variant = template.variants.find(item => {
+    const normalizedGroup = normalizeGroup(item.group);
+    const groups = normalizedGroup.split(/\s*[\/,|]\s*/);
+    return normalizedGroup === normalizedDivision ||
+      groups.includes(normalizedRole) ||
+      groups.includes(normalizedDivision);
+  });
+  const startMinute = parseTime(variant?.start || template.start);
+  let endMinute = parseTime(variant?.end || template.end);
+  if (startMinute === null || endMinute === null) return null;
+  if (endMinute <= startMinute) endMinute += MINUTES_PER_DAY;
   return { startMinute, endMinute };
 }
 
@@ -62,21 +121,164 @@ function formatMinute(minute) {
   return `${String(Math.floor(minute / 60)).padStart(2, "0")}.${String(minute % 60).padStart(2, "0")}`;
 }
 
-export function getInventoryReminderWindow(date, role, shiftCode) {
+export function getInventoryReminderWindow(date, role, shiftCode, scheduleSettings, division = "") {
   const normalizedRole = String(role || "").trim().toLowerCase();
   const code = String(shiftCode || "").trim().toUpperCase();
-  if (isSundayDate(date) || !["waiter", "barista", "kitchen"].includes(normalizedRole)) {
+  if (
+    isOutletClosedDate(date, scheduleSettings) ||
+    !INVENTORY_AREAS.includes(normalizedRole) ||
+    !getInventoryStagesForShift(normalizedRole, shiftCode, scheduleSettings).length
+  ) {
     return null;
   }
-  if (!["M", "MD", "E"].includes(code)) return null;
 
-  const shift = getShiftWindow(date, code, normalizedRole);
-  return shift ? { firstAvailableAt: shift.startAt, deadlineAt: shift.endAt } : null;
+  const shift = getShiftWindow(date, code, normalizedRole, scheduleSettings, division);
+  return shift ? {
+    firstAvailableAt: shift.startAt,
+    deadlineAt: shift.endAt,
+    inventoryStages: getInventoryStagesForShift(normalizedRole, shiftCode, scheduleSettings)
+  } : null;
 }
 
-export function isInventoryComplete(role, shiftCode, date, sessions, movements) {
+export function normalizeOutletScheduleSettings(value) {
+  const defaults = cloneSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS);
+  if (!isRecord(value)) return defaults;
+
+  const closedDays = Array.isArray(value.closedDays) &&
+      value.closedDays.every(day => Number.isInteger(day) && day >= 0 && day <= 6)
+    ? [...new Set(value.closedDays)]
+    : defaults.closedDays;
+  const isLegacy = value.version !== 2;
+  const rawTemplates = isRecord(value.shiftTemplates)
+    ? value.shiftTemplates
+    : isLegacy
+      ? defaults.shiftTemplates
+      : {};
+  const shiftTemplates = {};
+
+  for (const [rawCode, rawValue] of Object.entries(rawTemplates)) {
+    const code = normalizeShiftCode(rawCode);
+    if (!isValidShiftCode(code) || !isRecord(rawValue)) continue;
+    const raw = rawValue;
+    const fallback = defaults.shiftTemplates[code];
+    const template = {
+      label: validLabel(raw.label) ? raw.label.trim() : fallback?.label || code,
+      start: validTime(raw.start) ? raw.start : fallback?.start || "09:00",
+      end: validTime(raw.end) ? raw.end : fallback?.end || "17:00",
+      variants: normalizeVariants(raw.variants, raw.roleTimes),
+      inventoryStagesByRole: {}
+    };
+    for (const role of INVENTORY_AREAS) {
+      const rawStages = raw.inventoryStagesByRole?.[role];
+      const defaultStages = fallback?.inventoryStagesByRole?.[role] || [];
+      template.inventoryStagesByRole[role] = Array.isArray(rawStages)
+        ? [...new Set(rawStages.filter(stage => INVENTORY_STAGES.includes(stage)))]
+        : isLegacy
+          ? [...defaultStages]
+          : [];
+    }
+    shiftTemplates[code] = template;
+  }
+
+  return { version: 2, closedDays, shiftTemplates };
+}
+
+export function validateOutletScheduleSettings(value) {
+  if (!isRecord(value) || value.version !== 2 || !Array.isArray(value.closedDays) ||
+    !isRecord(value.shiftTemplates)) {
+    return null;
+  }
+  if (
+    value.closedDays.some(day => !Number.isInteger(day) || day < 0 || day > 6) ||
+    new Set(value.closedDays).size !== value.closedDays.length
+  ) return null;
+
+  const shiftTemplates = {};
+  const entries = Object.entries(value.shiftTemplates);
+  if (entries.length > 30) return null;
+  for (const [rawCode, template] of entries) {
+    const code = normalizeShiftCode(rawCode);
+    if (
+      !isValidShiftCode(code) ||
+      code !== rawCode ||
+      !isRecord(template) ||
+      !validLabel(template.label) ||
+      !validTime(template.start) ||
+      !validTime(template.end) ||
+      template.start === template.end ||
+      !Array.isArray(template.variants) ||
+      template.variants.length > 10 ||
+      !isRecord(template.inventoryStagesByRole)
+    ) return null;
+    const normalized = {
+      label: template.label.trim(),
+      start: template.start,
+      end: template.end,
+      variants: [],
+      inventoryStagesByRole: {}
+    };
+    const variantGroups = new Set();
+    for (const variant of template.variants) {
+      const group = typeof variant?.group === "string" ? variant.group.trim() : "";
+      const normalizedGroup = normalizeGroup(group);
+      if (
+        !validLabel(group) ||
+        variantGroups.has(normalizedGroup) ||
+        !validTime(variant.start) ||
+        !validTime(variant.end) ||
+        variant.start === variant.end
+      ) return null;
+      variantGroups.add(normalizedGroup);
+      normalized.variants.push({ group, start: variant.start, end: variant.end });
+    }
+    for (const role of INVENTORY_AREAS) {
+      const stages = template.inventoryStagesByRole[role];
+      if (
+        !Array.isArray(stages) ||
+        stages.some(stage => !INVENTORY_STAGES.includes(stage)) ||
+        new Set(stages).size !== stages.length
+      ) return null;
+      normalized.inventoryStagesByRole[role] = [...stages];
+    }
+    shiftTemplates[code] = normalized;
+  }
+  return {
+    version: 2,
+    closedDays: [...value.closedDays],
+    shiftTemplates
+  };
+}
+
+export function isOutletClosedDate(date, scheduleSettings) {
+  if (!date) return false;
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return normalizeOutletScheduleSettings(scheduleSettings).closedDays.includes(weekday);
+}
+
+export function describeShiftHours(scheduleSettings) {
+  const settings = normalizeOutletScheduleSettings(scheduleSettings);
+  const parts = Object.entries(settings.shiftTemplates).map(([code, template]) => {
+    const start = formatTimeForDescription(template.start);
+    const end = formatTimeForDescription(template.end);
+    const variants = template.variants.map(variant =>
+      `${variant.group} ${formatTimeForDescription(variant.start)}–${formatTimeForDescription(variant.end)}`
+    );
+    return `${code} (${template.label}) ${start}–${end}${variants.length ? ` [${variants.join("; ")}]` : ""}`;
+  });
+  return parts.length ? `Jam WIB: ${parts.join(" · ")}` : "Belum ada template shift.";
+}
+
+export function getInventoryStagesForShift(role, shiftCode, scheduleSettings) {
   const normalizedRole = String(role || "").trim().toLowerCase();
   const code = String(shiftCode || "").trim().toUpperCase();
+  const template = normalizeOutletScheduleSettings(scheduleSettings).shiftTemplates[code];
+  return template?.inventoryStagesByRole?.[normalizedRole] || [];
+}
+
+export function isInventoryComplete(role, shiftCode, date, sessions, movements, scheduleSettings) {
+  const normalizedRole = String(role || "").trim().toLowerCase();
+  const stages = getInventoryStagesForShift(normalizedRole, shiftCode, scheduleSettings);
+  if (!stages.length) return true;
   const submittedShifts = new Set((sessions || [])
     .filter(session =>
       session.operational_date === date &&
@@ -85,19 +287,15 @@ export function isInventoryComplete(role, shiftCode, date, sessions, movements) 
     )
     .map(session => session.shift));
 
-  if (normalizedRole === "kitchen") {
-    return submittedShifts.has("Opening") && submittedShifts.has("Closing");
-  }
-
-  if (!["waiter", "barista"].includes(normalizedRole)) return true;
-  if (code === "M") return submittedShifts.has("Opening");
-  if (code === "E") return submittedShifts.has("Closing");
-  if (code === "MD") {
-    return (movements || []).some(movement =>
-      movement.operational_date === date && movement.area === normalizedRole
-    );
-  }
-  return true;
+  if (!INVENTORY_AREAS.includes(normalizedRole)) return true;
+  return stages.every(stage => {
+    if (stage === "Middle") {
+      return (movements || []).some(movement =>
+        movement.operational_date === date && movement.area === normalizedRole
+      );
+    }
+    return submittedShifts.has(stage);
+  });
 }
 
 export function getReminderBucket(now, startsAt, intervalMs = 90 * 60_000) {
@@ -110,4 +308,67 @@ export function getReminderBucket(now, startsAt, intervalMs = 90 * 60_000) {
 
 export function isSundayDate(date) {
   return new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
+}
+
+function cloneSettings(settings) {
+  return JSON.parse(JSON.stringify(settings));
+}
+
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validLabel(value) {
+  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= 40;
+}
+
+export function isValidShiftCode(value) {
+  const code = normalizeShiftCode(value);
+  return /^[A-Z0-9][A-Z0-9_-]{0,9}$/.test(code) && !RESERVED_SHIFT_CODES.has(code);
+}
+
+function normalizeShiftCode(value) {
+  return String(value || "").trim().toUpperCase();
+}
+
+function normalizeGroup(value) {
+  return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+}
+
+function normalizeVariants(value, legacyRoleTimes) {
+  if (Array.isArray(value)) {
+    return value.filter(isRecord)
+      .filter(variant => validLabel(variant.group) && validTime(variant.start) && validTime(variant.end))
+      .map(variant => ({
+        group: variant.group.trim(),
+        start: variant.start,
+        end: variant.end
+      }));
+  }
+  if (isRecord(legacyRoleTimes)) {
+    return Object.entries(legacyRoleTimes)
+      .filter(([, times]) =>
+        isRecord(times) && validTime(times.start) && validTime(times.end)
+      )
+      .map(([group, times]) => ({
+        group,
+        start: times.start,
+        end: times.end
+      }));
+  }
+  return [];
+}
+
+function validTime(value) {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function parseTime(value) {
+  if (!validTime(value)) return null;
+  const [hours, minutes] = value.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+function formatTimeForDescription(value) {
+  return value.replace(":", ".");
 }

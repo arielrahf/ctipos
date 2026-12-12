@@ -6,10 +6,10 @@ import {
 } from "../src/domain/scheduleSwap.js";
 
 test("only working shift codes can be swapped", () => {
-  for (const code of ["M", "E", "MD", "MS"]) {
+  for (const code of ["M", "E", "MD", "MS", "A1", "DAY-1"]) {
     assert.equal(isSwappableShiftCode(code), true);
   }
-  for (const code of ["", "OFF", "X"]) {
+  for (const code of ["", "OFF", "IZIN", "INVALID CODE"]) {
     assert.equal(isSwappableShiftCode(code), false);
   }
 });

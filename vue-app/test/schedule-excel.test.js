@@ -51,3 +51,20 @@ test("sheets without a numbering column still recognize valid employee rows", ()
     allowedCodes
   ), false);
 });
+
+test("configured outlet codes are accepted by the same Excel row detector", () => {
+  const allowedCodes = new Set(["DAY1", "NIGHT", "OFF", "IZIN"]);
+  const unnumberedColumns = {
+    ...columns,
+    number: -1,
+    name: 0,
+    division: 1,
+    days: [2, 3, 4, 5, 6, 7, 8]
+  };
+
+  assert.equal(isScheduleEmployeeRow(
+    ["Miaw", "Server", "DAY1", "NIGHT", "DAY1", "", "OFF", "IZIN", "NIGHT"],
+    unnumberedColumns,
+    allowedCodes
+  ), true);
+});

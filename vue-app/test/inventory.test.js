@@ -25,6 +25,10 @@ import {
   summarizeInventoryMovements
 } from "../src/domain/inventory.js";
 import {
+  EMPTY_OUTLET_SCHEDULE_SETTINGS,
+  normalizeOutletScheduleSettings
+} from "../src/domain/scheduleSettings.js";
+import {
   applyRecipeUsageToRecords,
   applyRecipeOverrides,
   detachRecipeOutWithoutSales,
@@ -90,6 +94,16 @@ test("staff access follows role, shift schedule, and Sunday rules without clock 
     }).shifts,
     []
   );
+  assert.deepEqual(
+    getInventoryShiftAccess({
+      role: "barista",
+      date: "2026-11-22",
+      minute: 10 * 60,
+      scheduledShift: "M",
+      scheduleSettings: { closedDays: [1] }
+    }).shifts,
+    ["Opening"]
+  );
 });
 
 test("staff inventory shift determines eligible entry regardless of time of day", () => {
@@ -105,6 +119,33 @@ test("staff inventory shift determines eligible entry regardless of time of day"
   assert.deepEqual(access("waiter", "E", 0), ["Closing"]);
   assert.deepEqual(access("waiter", "E", 23 * 60 + 59), ["Closing"]);
   assert.deepEqual(access("waiter", "OFF", 17 * 60), []);
+});
+
+test("custom schedule codes use each outlet's optional inventory stage mapping", () => {
+  const settings = normalizeOutletScheduleSettings(EMPTY_OUTLET_SCHEDULE_SETTINGS);
+  settings.shiftTemplates.DAY = {
+    label: "Day Shift",
+    start: "08:00",
+    end: "16:00",
+    variants: [],
+    inventoryStagesByRole: {
+      waiter: ["Opening"],
+      barista: ["Middle"],
+      kitchen: ["Opening", "Closing"]
+    }
+  };
+  const access = (role, shift) => getInventoryShiftAccess({
+    role,
+    date: "2026-11-18",
+    minute: 0,
+    scheduledShift: shift,
+    scheduleSettings: settings
+  }).shifts;
+
+  assert.deepEqual(access("waiter", "DAY"), ["Opening"]);
+  assert.deepEqual(access("barista", "DAY"), ["Middle"]);
+  assert.deepEqual(access("kitchen", "DAY"), ["Opening", "Closing"]);
+  assert.deepEqual(access("waiter", "UNMAPPED"), []);
 });
 
 test("Kitchen Opening and Closing access follows its scheduled shift regardless of time", () => {

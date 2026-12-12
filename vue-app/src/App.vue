@@ -26,6 +26,12 @@ import {
   isInventoryRecipeUsed
 } from "./domain/inventoryRecipeUsage.js";
 import { normalizeOutletBranding } from "./domain/outletBranding.js";
+import {
+  DEFAULT_OUTLET_SCHEDULE_SETTINGS,
+  isOutletClosedDate,
+  loadOutletScheduleSettings,
+  normalizeOutletScheduleSettings
+} from "./domain/scheduleSettings.js";
 import { generateReceiptQrDataUrl } from "./domain/receiptQr.js";
 import {
   canOfferWebPush,
@@ -148,6 +154,10 @@ const loginError = ref("");
 const pageError = ref("");
 const activeOutletId = ref("");
 const activeOutletName = ref("");
+const outletScheduleSettings = ref(
+  normalizeOutletScheduleSettings(DEFAULT_OUTLET_SCHEDULE_SETTINGS)
+);
+const outletScheduleSettingsLoading = ref(false);
 const outletBranding = ref(normalizeOutletBranding());
 const outletProfile = ref({ name: "", logoUrl: "" });
 const outletBrandingLoading = ref(false);
@@ -169,6 +179,7 @@ const newOutletName = ref("");
 const outletCreatePending = ref(false);
 const outletActionsOpenId = ref("");
 const outletDeletePending = ref(false);
+let outletScheduleSettingsRequestVersion = 0;
 const selectedArea = ref("waiter");
 const catalogArea = ref("waiter");
 const catalogRows = ref([]);
@@ -204,6 +215,10 @@ const dashboardSales = ref({
     "Dine In": { order_count: 0, total_sales: 0 },
     "Take Away": { order_count: 0, total_sales: 0 }
   }
+});
+
+watch(activeOutletId, outletId => {
+  void loadWorkScheduleSettings(outletId);
 });
 const dashboardSalesPending = ref(false);
 const dashboardSalesError = ref("");
@@ -838,7 +853,9 @@ async function loadDashboard() {
 }
 
 async function loadDashboardShift(date) {
-  if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) {
+  await loadWorkScheduleSettings(activeOutletId.value);
+  dashboardShiftError.value = "";
+  if (isOutletClosedDate(date, outletScheduleSettings.value)) {
     dashboardShift.value = "OFF";
     return;
   }
@@ -860,7 +877,12 @@ async function loadDashboardShift(date) {
     }
     const name = user.value?.user_metadata?.full_name ||
       user.value?.user_metadata?.name || "";
-    const divisionByRole = { waiter: "server", barista: "barista", kitchen: "kitchen" };
+    const divisionByRole = {
+      waiter: "server",
+      barista: "barista",
+      kitchen: "kitchen",
+      admin: "admin"
+    };
     const expectedDivision = divisionByRole[role.value] || "";
     const employee = findScheduleEmployee(schedule.schedule?.employees, {
       userId: user.value?.id,
@@ -1368,7 +1390,52 @@ async function saveOutletProfile(input) {
   }
 }
 
+async function loadWorkScheduleSettings(outletId = activeOutletId.value) {
+  const requestVersion = ++outletScheduleSettingsRequestVersion;
+  if (!outletId) {
+    outletScheduleSettings.value = normalizeOutletScheduleSettings(
+      DEFAULT_OUTLET_SCHEDULE_SETTINGS
+    );
+    outletScheduleSettingsLoading.value = false;
+    return;
+  }
+
+  outletScheduleSettingsLoading.value = true;
+  try {
+    const settings = await loadOutletScheduleSettings(supabase, outletId);
+    if (
+      requestVersion !== outletScheduleSettingsRequestVersion ||
+      activeOutletId.value !== outletId
+    ) return;
+    outletScheduleSettings.value = settings;
+    if (pageError.value.startsWith("Pengaturan jadwal outlet gagal dimuat:")) {
+      pageError.value = "";
+    }
+  } catch (error) {
+    if (
+      requestVersion !== outletScheduleSettingsRequestVersion ||
+      activeOutletId.value !== outletId
+    ) return;
+    console.error("Gagal memuat pengaturan jadwal outlet:", error);
+    pageError.value = `Pengaturan jadwal outlet gagal dimuat: ${error.message}`;
+  } finally {
+    if (requestVersion === outletScheduleSettingsRequestVersion) {
+      outletScheduleSettingsLoading.value = false;
+    }
+  }
+}
+
+function handleWorkScheduleSettingsUpdated(settings) {
+  outletScheduleSettings.value = normalizeOutletScheduleSettings(settings);
+  if (activePage.value === "dashboard") void loadDashboardShift(dashboardDate.value);
+}
+
 function resetOutletData() {
+  outletScheduleSettingsRequestVersion += 1;
+  outletScheduleSettingsLoading.value = false;
+  outletScheduleSettings.value = normalizeOutletScheduleSettings(
+    DEFAULT_OUTLET_SCHEDULE_SETTINGS
+  );
   outletBrandingRequestVersion += 1;
   outletBrandingLoading.value = false;
   outletBrandingError.value = "";
@@ -3700,6 +3767,7 @@ onUnmounted(() => {
           v-else-if="activePage === 'inventory'"
           :user="user"
           :role="role"
+          :schedule-settings="outletScheduleSettings"
           :selected-area="selectedArea"
           :areas="areas"
           :area-labels="areaLabels"
@@ -3720,6 +3788,7 @@ onUnmounted(() => {
           v-else-if="activePage === 'requestOrder'"
           :user="user"
           :role="role"
+          :schedule-settings="outletScheduleSettings"
           :selected-area="selectedArea"
           :areas="areas"
           :area-labels="areaLabels"
@@ -3825,11 +3894,14 @@ onUnmounted(() => {
           v-else-if="activePage === 'schedule'"
           :user="user"
           :role="role"
+          :schedule-settings="outletScheduleSettings"
+          :schedule-settings-loading="outletScheduleSettingsLoading"
           :is-tester="isTester"
           :swap-request-id="shiftSwapFocusRequestId"
           :leave-request-id="leaveFocusRequestId"
           @swap-request-focused="shiftSwapFocusRequestId = ''"
           @leave-request-focused="leaveFocusRequestId = ''"
+          @schedule-settings-updated="handleWorkScheduleSettingsUpdated"
         />
 
         <ExportPage

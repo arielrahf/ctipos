@@ -1,9 +1,8 @@
 import { scheduleIdentity } from "./scheduleIdentity.js";
-
-const SWAPPABLE_SHIFT_CODES = new Set(["M", "E", "MD", "MS"]);
+import { isValidShiftCode } from "./scheduleSettings.js";
 
 export function isSwappableShiftCode(value) {
-  return SWAPPABLE_SHIFT_CODES.has(String(value || "").trim().toUpperCase());
+  return isValidShiftCode(value);
 }
 
 export function getScheduleSwapForCell(requests, employee, date) {
