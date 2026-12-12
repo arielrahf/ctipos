@@ -1,6 +1,6 @@
 {
   "appId": "com.kopinisihub.app",
-  "appName": "KoPinisi Hub",
+  "appName": "CTI POS",
   "webDir": "dist",
   "server": {
     "url": "https://kopinisihub.pages.dev"

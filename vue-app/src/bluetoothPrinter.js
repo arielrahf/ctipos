@@ -8,7 +8,7 @@ export function supportsBluetoothPrinting() {
 
 function assertAndroidPrinterSupport() {
   if (!supportsBluetoothPrinting()) {
-    throw new Error("Cetak Bluetooth hanya tersedia di aplikasi Android KoPinisi Hub.");
+    throw new Error("Cetak Bluetooth hanya tersedia di aplikasi Android CTI POS.");
   }
 }
 

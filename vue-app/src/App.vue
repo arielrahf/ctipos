@@ -20,6 +20,7 @@ import {
   setLanguage,
   translate
 } from "./domain/language.js";
+import { getPageIdFromPath, getPagePath } from "./domain/pageNavigation.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
 import { claimPreparationOrderNotice } from "./domain/preparationOrders.js";
 import {
@@ -123,6 +124,7 @@ const pages = [
   { id: "export", label: "Export Excel", roles: ["admin", "tester"] },
   { id: "kasir", label: "Kasir", roles: ["Kasir"] }
 ];
+const nonContentPageIds = new Set(["login", "outletSelection", "outletAssignment"]);
 const email = ref("");
 const password = ref("");
 const showPassword = ref(false);
@@ -913,6 +915,7 @@ async function expireLoginSession(userId) {
     clearLoginExpiry();
     resetLoginForm();
     user.value = null;
+    navigateToLoginRoute();
     activeOutletId.value = "";
     activeOutletName.value = "";
     outletOptions.value = [];
@@ -1306,9 +1309,11 @@ async function loadOutletOptions() {
     if (!outletOptions.value.length) {
       outletSelectionError.value = "Belum ada outlet. Tambahkan outlet terlebih dahulu.";
     }
+    return true;
   } catch (error) {
     console.error("Gagal memuat pilihan outlet:", error);
     outletSelectionError.value = `Daftar outlet gagal dimuat: ${error.message}`;
+    return false;
   } finally {
     outletSelectionPending.value = false;
   }
@@ -1323,7 +1328,7 @@ function startAuthenticatedFeatures(nextUser) {
     console.error("Registrasi push notification gagal:", error);
     pageError.value = `Notifikasi push gagal diaktifkan: ${error.message}`;
   });
-  activePage.value = nextUser.app_metadata?.role === "Kasir" ? "kasir" : "dashboard";
+  restorePageForUser(nextUser);
   selectedArea.value = canSelectArea.value ? "waiter" : role.value;
   if (pendingPushNavigation) {
     const detail = pendingPushNavigation;
@@ -1410,6 +1415,7 @@ async function changeOutlet() {
   try {
     await callOutletAction("clear_current_outlet");
     await refreshAuthenticatedUser();
+    updatePagePath("outletSelection");
     await loadOutletOptions();
   } catch (error) {
     console.error("Gagal mengosongkan outlet aktif:", error);
@@ -1424,6 +1430,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     clearLoginExpiry();
     resetLoginForm();
     activePage.value = "dashboard";
+    updatePagePath("login", true);
     outletBrandingRequestVersion += 1;
     outletBrandingLoading.value = false;
     outletBrandingSaving.value = false;
@@ -1451,6 +1458,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   }
 
   const nextRole = nextUser.app_metadata?.role;
+  const outletPickerRequested = getPageIdFromPath(window.location.pathname) === "outletSelection";
   outletBrandingRequestVersion += 1;
   outletBranding.value = normalizeOutletBranding();
   outletProfile.value = { name: "", logoUrl: "" };
@@ -1458,7 +1466,9 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   outletProfileError.value = "";
   outletBrandingError.value = "";
   activeOutletId.value = nextRole === "superadmin"
-    ? ""
+    ? (freshLogin || outletPickerRequested
+        ? ""
+        : String(nextUser.app_metadata?.current_outlet_id || ""))
     : String(nextUser.app_metadata?.outlet_id || "");
   activeOutletName.value = "";
   setLanguage(nextUser.user_metadata?.preferred_language);
@@ -1477,16 +1487,43 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   if (nextRole === "superadmin") {
     stopRealtime();
     resetOutletData();
+    outletOptions.value = [];
     outletSelectionError.value = "";
     try {
-      await callOutletAction("clear_current_outlet");
-      await refreshAuthenticatedUser();
-      await loadOutletOptions();
+      if (freshLogin || outletPickerRequested || !activeOutletId.value) {
+        await callOutletAction("clear_current_outlet");
+        nextUser = await refreshAuthenticatedUser();
+        activeOutletId.value = "";
+      }
+
+      const outletsLoaded = await loadOutletOptions();
+      if (!outletsLoaded) {
+        activeOutletId.value = "";
+      } else if (activeOutletId.value) {
+        const selectedOutlet = outletOptions.value.find(outlet =>
+          outlet.id === activeOutletId.value
+        );
+        if (!selectedOutlet) {
+          activeOutletId.value = "";
+          await callOutletAction("clear_current_outlet");
+          nextUser = await refreshAuthenticatedUser();
+        } else {
+          activeOutletName.value = selectedOutlet.name;
+          outletProfile.value = {
+            name: selectedOutlet.name,
+            logoUrl: selectedOutlet.logoUrl || ""
+          };
+          await loadOutletBranding(selectedOutlet.name);
+          await loadOutletProfile();
+          startRealtime();
+          startAuthenticatedFeatures(nextUser);
+        }
+      }
     } catch (error) {
       console.error("Gagal memulai sesi pemilihan outlet:", error);
       outletSelectionError.value = `Pemilih outlet gagal dimuat: ${error.message}`;
     }
-    activePage.value = "dashboard";
+    restorePageForUser(nextUser);
     return;
   }
 
@@ -1623,13 +1660,93 @@ function navigateTo(pageId) {
   if (manageDropdown.value) manageDropdown.value.open = false;
   operationalMenuOpen.value = false;
   manageMenuOpen.value = false;
-  if (activePage.value === pageId) return;
+  const pageChanged = activePage.value !== pageId;
   activePage.value = pageId;
+  saveActivePage(pageId);
+  updatePagePath(pageId);
+  if (!pageChanged) return;
+  void loadActivePage();
+}
+
+function navigateToLoginRoute() {
+  const pathPage = getPageIdFromPath(window.location.pathname);
+  if (pathPage && !nonContentPageIds.has(pathPage) && pathPage !== "kasir") {
+    saveActivePage(pathPage);
+  }
+  updatePagePath("login", true);
+}
+
+function saveActivePage(pageId) {
   try {
     sessionStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, pageId);
   } catch (error) {
     console.warn("Halaman terakhir tidak dapat disimpan untuk pemulihan:", error);
   }
+}
+
+function updatePagePath(pageId, replace = false) {
+  const nextPath = getPagePath(pageId);
+  const nextUrl = `${nextPath}${window.location.search}${window.location.hash}`;
+  const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (currentUrl === nextUrl) return;
+  const method = replace ? "replaceState" : "pushState";
+  window.history[method](window.history.state, "", nextUrl);
+}
+
+function restorePageForUser(nextUser) {
+  const pathPage = getPageIdFromPath(window.location.pathname);
+  let savedPage = null;
+  try {
+    savedPage = sessionStorage.getItem(ACTIVE_PAGE_STORAGE_KEY);
+  } catch (error) {
+    console.warn("Halaman terakhir tidak dapat dipulihkan:", error);
+  }
+  const defaultPage = nextUser.app_metadata?.role === "Kasir" ? "kasir" : "dashboard";
+  const requestedPage = (nonContentPageIds.has(pathPage) ? null : pathPage) ||
+    savedPage ||
+    defaultPage;
+  const pageId = visiblePages.value.some(page => page.id === requestedPage)
+    ? requestedPage
+    : defaultPage;
+  activePage.value = pageId;
+  saveActivePage(pageId);
+  const routeId = outletSelectionRequired.value
+    ? "outletSelection"
+    : outletAssignmentMissing.value
+      ? "outletAssignment"
+      : pageId;
+  updatePagePath(routeId, true);
+}
+
+function onNavigationPopState() {
+  if (!user.value) {
+    navigateToLoginRoute();
+    return;
+  }
+  const pathPage = getPageIdFromPath(window.location.pathname);
+  if (outletSelectionRequired.value) {
+    if (pathPage && pathPage !== "outletSelection" &&
+      visiblePages.value.some(page => page.id === pathPage)) {
+      saveActivePage(pathPage);
+    }
+    updatePagePath("outletSelection", true);
+    return;
+  }
+  if (outletAssignmentMissing.value) {
+    if (pathPage && !nonContentPageIds.has(pathPage) && pathPage !== "kasir" &&
+      visiblePages.value.some(page => page.id === pathPage)) {
+      saveActivePage(pathPage);
+    }
+    updatePagePath("outletAssignment", true);
+    return;
+  }
+  const defaultPage = role.value === "Kasir" ? "kasir" : "dashboard";
+  const pageId = visiblePages.value.some(page => page.id === pathPage)
+    ? pathPage
+    : defaultPage;
+  activePage.value = pageId;
+  saveActivePage(pageId);
+  if (pageId !== pathPage) updatePagePath(pageId, true);
   void loadActivePage();
 }
 
@@ -1823,6 +1940,7 @@ function handleLoggedOut() {
   outletOptions.value = [];
   setLanguage("id");
   activePage.value = "dashboard";
+  updatePagePath("login", true);
   activePreparationNotice.value = null;
   seenPreparationNotificationIds.clear();
   pendingShiftSwapNotices.value = [];
@@ -2480,6 +2598,7 @@ onMounted(async () => {
   window.addEventListener("scroll", updateOpenNavigationDropdowns, true);
   window.addEventListener("online", onAppConnectionRestored);
   window.addEventListener("pageshow", onPageShow);
+  window.addEventListener("popstate", onNavigationPopState);
   for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
     window.addEventListener(eventName, onLoginActivity, { passive: true });
   }
@@ -2517,16 +2636,7 @@ onMounted(async () => {
     pageError.value = `Listener push gagal diaktifkan: ${error.message}`;
   }
   await restoreSession();
-  if (user.value) {
-    try {
-      const savedPage = sessionStorage.getItem(ACTIVE_PAGE_STORAGE_KEY);
-      if (visiblePages.value.some(page => page.id === savedPage)) {
-        activePage.value = savedPage;
-      }
-    } catch (error) {
-      console.warn("Halaman terakhir tidak dapat dipulihkan:", error);
-    }
-  }
+  if (!user.value) navigateToLoginRoute();
   if (!supabase) return;
 
   const { data } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -2547,6 +2657,7 @@ onMounted(async () => {
       pendingLeaveNotices.value = [];
       leaveFocusRequestId.value = "";
       stopRealtime();
+      navigateToLoginRoute();
       return;
     }
     user.value = session.user;
@@ -2573,6 +2684,7 @@ onUnmounted(() => {
   window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
   window.removeEventListener("online", onAppConnectionRestored);
   window.removeEventListener("pageshow", onPageShow);
+  window.removeEventListener("popstate", onNavigationPopState);
   for (const eventName of ["pointerdown", "keydown", "touchstart", "scroll", "click", "input", "mousemove"]) {
     window.removeEventListener(eventName, onLoginActivity);
   }
@@ -3511,7 +3623,7 @@ onUnmounted(() => {
         </section>
       </main>
     </div>
-    <footer class="app-footer">KoPinisi Hub v{{ appVersion }}</footer>
+    <footer class="app-footer">CTI POS v{{ appVersion }}</footer>
   </div>
 </template>
 

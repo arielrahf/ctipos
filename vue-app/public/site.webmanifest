@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "KoPinisi Hub",
-  "short_name": "KoPinisi",
-  "description": "Ruang Kerja Tim KoPinisi",
+  "name": "CTI POS",
+  "short_name": "CTI POS",
+  "description": "Aplikasi point of sale CTI",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

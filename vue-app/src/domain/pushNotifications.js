@@ -273,7 +273,7 @@ export async function connectPushNotifications(client, user) {
 
     await PushNotifications.createChannel({
       id: PUSH_CHANNEL_ID,
-      name: "Notifikasi KoPinisi Hub",
+      name: "Notifikasi CTI POS",
       description: "Pembaruan shift, absensi, dan Daily Inventory.",
       importance: 4,
       visibility: 1,
@@ -308,10 +308,10 @@ export async function enableWebPushNotifications(client, user) {
     throw new Error("Role akun ini tidak menerima notifikasi push.");
   }
   if (isIosDevice() && !isHomeScreenApp()) {
-    throw new Error("Di iPhone, tambahkan KoPinisi Hub ke Home Screen terlebih dahulu.");
+    throw new Error("Di iPhone, tambahkan CTI POS ke Home Screen terlebih dahulu.");
   }
   if (Notification.permission === "denied") {
-    throw new Error("Izin notifikasi diblokir. Ubah izin KoPinisi Hub di pengaturan Safari/iPhone.");
+    throw new Error("Izin notifikasi diblokir. Ubah izin CTI POS di pengaturan Safari/iPhone.");
   }
 
   const permission = Notification.permission === "granted"

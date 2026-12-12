@@ -28,7 +28,7 @@ messaging.onBackgroundMessage(payload => {
 
   const ticketId = data.page === "orders" ? data.preparation_order_id : "";
   return self.registration.showNotification(
-    notification.title || data.title || "KoPinisi Hub",
+    notification.title || data.title || "CTI POS",
     {
       body: notification.body || data.body || "",
       icon: "/favicon.webp",
