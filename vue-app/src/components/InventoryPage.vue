@@ -63,9 +63,9 @@ const recipeOutApplied = ref({});
 const newColumnLabel = ref("");
 const newColumnType = ref("text");
 const columnSaving = ref(false);
-const baristaSearchQuery = ref("");
-const baristaNewItemUnit = ref("");
-const baristaItemSaving = ref(false);
+const itemSearchQuery = ref("");
+const newItemUnit = ref("");
+const catalogItemSaving = ref(false);
 const scheduleByDate = ref({});
 const closingSubmitted = ref(false);
 const submittedAt = ref("");
@@ -90,26 +90,25 @@ const shiftsAccess = computed(() => getInventoryShiftAccess({
 }));
 const customColumns = computed(() => columnLayout.value.filter(column => column.custom));
 const canManageColumns = computed(() => props.role !== "tester" && props.selectedArea !== "barista");
-const canAddBaristaCatalogItem = computed(() =>
+const canAddCatalogItem = computed(() =>
   !props.isTester &&
-  props.selectedArea === "barista" &&
   getInventoryCatalogManagedAreas(props.role, [props.selectedArea]).includes(props.selectedArea)
 );
-const baristaSearchName = computed(() => baristaSearchQuery.value.trim());
-const baristaSearchHasExactMatch = computed(() => {
-  const searchName = baristaSearchName.value.toLocaleLowerCase("id-ID");
+const searchItemName = computed(() => itemSearchQuery.value.trim());
+const searchHasExactMatch = computed(() => {
+  const searchName = searchItemName.value.toLocaleLowerCase("id-ID");
   return Boolean(searchName) && catalog.value.some(item =>
     String(item.name || "").trim().toLocaleLowerCase("id-ID") === searchName
   );
 });
-const showBaristaAddItem = computed(() =>
-  canAddBaristaCatalogItem.value &&
-  Boolean(baristaSearchName.value) &&
-  !baristaSearchHasExactMatch.value
+const showAddCatalogItem = computed(() =>
+  canAddCatalogItem.value &&
+  Boolean(searchItemName.value) &&
+  !searchHasExactMatch.value
 );
 const visibleItemEntries = computed(() => filterInventoryItemEntries(
   items.value,
-  props.selectedArea === "barista" ? baristaSearchQuery.value : ""
+  itemSearchQuery.value
 ));
 const columns = computed(() => {
   const builtIn = inventoryColumns(props.selectedArea, selectedShift.value);
@@ -609,19 +608,19 @@ function editItem(index, field, value) {
   persistDraft();
 }
 
-async function addBaristaCatalogItem() {
-  if (!showBaristaAddItem.value || baristaItemSaving.value) return;
-  const name = baristaSearchName.value;
+async function addCatalogItem() {
+  if (!showAddCatalogItem.value || catalogItemSaving.value) return;
+  const name = searchItemName.value;
   if (name.length > 120) {
     loadError.value = "Nama barang maksimal 120 karakter.";
     return;
   }
-  if (baristaSearchHasExactMatch.value) {
-    loadError.value = "Barang tersebut sudah ada di katalog Barista.";
+  if (searchHasExactMatch.value) {
+    loadError.value = `Barang tersebut sudah ada di katalog ${props.areaLabels[props.selectedArea]}.`;
     return;
   }
 
-  baristaItemSaving.value = true;
+  catalogItemSaving.value = true;
   loadError.value = "";
   try {
     const sortOrder = catalog.value.reduce(
@@ -631,23 +630,23 @@ async function addBaristaCatalogItem() {
     const { error } = await supabase
       .from("inventory_catalog_items")
       .insert({
-        area: "barista",
+        area: props.selectedArea,
         name,
-        unit: baristaNewItemUnit.value.trim(),
+        unit: newItemUnit.value.trim(),
         sort_order: sortOrder,
         updated_by: props.user.id
       });
     if (error) throw error;
 
-    baristaNewItemUnit.value = "";
+    newItemUnit.value = "";
     await loadInventory();
     if (loadError.value) return;
-    statusMessage.value = `Barang "${name}" ditambahkan ke katalog Barista.`;
+    statusMessage.value = `Barang "${name}" ditambahkan ke katalog ${props.areaLabels[props.selectedArea]}.`;
   } catch (error) {
-    console.error("Gagal menambahkan barang Barista:", error);
+    console.error("Gagal menambahkan barang ke katalog inventory:", error);
     loadError.value = `Gagal menambahkan barang: ${error.message}`;
   } finally {
-    baristaItemSaving.value = false;
+    catalogItemSaving.value = false;
   }
 }
 
@@ -911,10 +910,9 @@ watch(
   () => [props.selectedArea, props.role, props.user.id],
   () => void loadInventory()
 );
-watch(() => props.selectedArea, area => {
-  if (area === "barista") return;
-  baristaSearchQuery.value = "";
-  baristaNewItemUnit.value = "";
+watch(() => props.selectedArea, () => {
+  itemSearchQuery.value = "";
+  newItemUnit.value = "";
 });
 watch(selectedDate, date => {
   if (props.isTester) localStorage.setItem("diw_v02_inventory_operational_date", date);
@@ -1010,11 +1008,11 @@ onUnmounted(() => {
     <p v-if="pending" class="muted">{{ translate("Memuat inventory...") }}</p>
 
     <section v-else class="card inventory-card">
-      <div v-if="selectedArea === 'barista'" class="barista-inventory-tools">
-        <label class="barista-search-field">
+      <div class="inventory-search-tools">
+        <label class="inventory-search-field">
           <span>{{ translate("Cari nama barang") }}</span>
           <input
-            v-model="baristaSearchQuery"
+            v-model="itemSearchQuery"
             type="search"
             maxlength="120"
             :aria-label="translate('Cari nama barang')"
@@ -1023,46 +1021,20 @@ onUnmounted(() => {
           />
           <small class="muted">{{ translate("Untuk menghapus barang, buka Kelola Barang.") }}</small>
         </label>
-        <form v-if="showBaristaAddItem" class="barista-add-item-form" @submit.prevent="addBaristaCatalogItem">
-          <span class="muted">{{ translate("Tambah barang baru:") }} {{ baristaSearchName }}</span>
+        <form v-if="showAddCatalogItem" class="inventory-add-item-form" @submit.prevent="addCatalogItem">
+          <span class="muted">{{ translate("Tambah barang baru:") }} {{ searchItemName }}</span>
           <input
-            v-model="baristaNewItemUnit"
+            v-model="newItemUnit"
             :aria-label="translate('Satuan (boleh kosong)')"
             :placeholder="translate('Satuan (boleh kosong)')"
             maxlength="40"
-            :disabled="baristaItemSaving"
+            :disabled="catalogItemSaving"
           />
-          <button class="secondary-button" type="submit" :disabled="baristaItemSaving">
-            {{ baristaItemSaving ? translate("Menyimpan...") : translate("Tambah barang") }}
+          <button class="secondary-button" type="submit" :disabled="catalogItemSaving">
+            {{ catalogItemSaving ? translate("Menyimpan...") : translate("Tambah barang") }}
           </button>
         </form>
       </div>
-      <div v-else-if="canManageColumns" class="column-controls">
-        <div>
-          <strong>{{ translate("Atur kolom") }} {{ translate(areaLabels[selectedArea]) }}</strong>
-          <p class="muted">{{ translate("Perubahan berlaku untuk semua akun di area ini. Nama Barang tetap di posisi pertama.") }}</p>
-        </div>
-        <form class="column-add-form" @submit.prevent="addCustomColumn">
-          <input
-            v-model="newColumnLabel"
-            :aria-label="translate('Nama kolom baru')"
-            maxlength="40"
-            :placeholder="translate('Nama kolom baru')"
-            :disabled="columnSaving"
-            required
-          />
-          <select v-model="newColumnType" :aria-label="translate('Tipe kolom baru')" :disabled="columnSaving">
-            <option value="text">{{ translate("Teks") }}</option>
-            <option value="number">{{ translate("Angka") }}</option>
-          </select>
-          <button class="secondary-button" type="submit" :disabled="columnSaving || !newColumnLabel.trim()">
-            {{ translate("Tambah kolom") }}
-          </button>
-        </form>
-      </div>
-      <p v-else class="muted">
-        {{ translate("Tata kolom ini digunakan bersama. Mode Testing hanya dapat melihat konfigurasinya.") }}
-      </p>
       <p class="muted">
         {{ translate("Isi Out (Unpredicted) untuk pemakaian tambahan yang tidak tercatat dari Kasir. Nilainya terpisah dari Out otomatis.") }}
       </p>
@@ -1070,42 +1042,9 @@ onUnmounted(() => {
         <table class="inventory-table">
           <thead>
             <tr>
-              <th
-                v-for="(column, columnIndex) in columns"
-                :key="column.key"
-                :draggable="selectedArea !== 'barista' && column.key !== 'name' && !columnSaving"
-                :class="{ 'column-dragging': selectedArea !== 'barista' && column.key !== 'name' }"
-                @dragstart="handleColumnDragStart($event, column)"
-                @dragover.prevent
-                @drop="handleColumnDrop($event, column)"
-              >
+              <th v-for="column in columns" :key="column.key">
                 <div class="inventory-column-heading">
                   <span>{{ translate(column.label) }}</span>
-                  <span v-if="column.key !== 'name' && selectedArea !== 'barista'" class="column-actions">
-                    <button
-                      type="button"
-                      :aria-label="translate(`Geser ${column.label} ke kiri`)"
-                      :title="translate('Geser ke kiri')"
-                      :disabled="columnSaving || columnIndex <= 1"
-                      @click.stop="moveColumnByStep(column.key, -1)"
-                    >←</button>
-                    <button
-                      type="button"
-                      :aria-label="translate(`Geser ${column.label} ke kanan`)"
-                      :title="translate('Geser ke kanan')"
-                      :disabled="columnSaving || columnIndex === columns.length - 1"
-                      @click.stop="moveColumnByStep(column.key, 1)"
-                    >→</button>
-                    <button
-                      v-if="column.custom"
-                      type="button"
-                      class="column-delete"
-                      :aria-label="translate(`Hapus kolom ${column.label}`)"
-                      :title="translate('Hapus kolom dan semua nilainya')"
-                      :disabled="columnSaving"
-                      @click.stop="deleteCustomColumn(column)"
-                    >×</button>
-                  </span>
                 </div>
               </th>
             </tr>
@@ -1150,7 +1089,7 @@ onUnmounted(() => {
                 </small>
               </td>
             </tr>
-            <tr v-if="!items.length">
+            <tr v-if="!visibleItemEntries.length">
               <td :colspan="columns.length" class="empty-cell">
                 {{ items.length ? translate("Tidak ada barang yang cocok dengan pencarian.") : translate("Katalog area ini belum memiliki barang.") }}
               </td>
@@ -1175,7 +1114,7 @@ onUnmounted(() => {
   font-weight: 700;
 }
 
-.barista-inventory-tools {
+.inventory-search-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
@@ -1184,7 +1123,7 @@ onUnmounted(() => {
   margin-bottom: 14px;
 }
 
-.barista-search-field {
+.inventory-search-field {
   display: grid;
   min-width: min(320px, 100%);
   gap: 6px;
@@ -1193,12 +1132,12 @@ onUnmounted(() => {
   font-weight: 650;
 }
 
-.barista-search-field input,
-.barista-add-item-form input {
+.inventory-search-field input,
+.inventory-add-item-form input {
   min-height: 38px;
 }
 
-.barista-add-item-form {
+.inventory-add-item-form {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
