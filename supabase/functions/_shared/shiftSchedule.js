@@ -12,7 +12,8 @@ const SCHEDULE_NAME_ALIASES = new Map([
 export const EMPTY_OUTLET_SCHEDULE_SETTINGS = {
   version: 2,
   closedDays: [],
-  shiftTemplates: {}
+  shiftTemplates: {},
+  divisionColors: {}
 };
 
 export function scheduleIdentity(value) {
@@ -118,6 +119,7 @@ export function normalizeOutletScheduleSettings(value) {
     : defaults.closedDays;
   const rawTemplates = isRecord(value.shiftTemplates) ? value.shiftTemplates : {};
   const shiftTemplates = {};
+  const divisionColors = normalizeDivisionColors(value.divisionColors);
 
   for (const [rawCode, rawValue] of Object.entries(rawTemplates)) {
     const code = normalizeShiftCode(rawCode);
@@ -146,12 +148,12 @@ export function normalizeOutletScheduleSettings(value) {
     shiftTemplates[code] = template;
   }
 
-  return { version: 2, closedDays, shiftTemplates };
+  return { version: 2, closedDays, shiftTemplates, divisionColors };
 }
 
 export function validateOutletScheduleSettings(value) {
   if (!isRecord(value) || value.version !== 2 || !Array.isArray(value.closedDays) ||
-    !isRecord(value.shiftTemplates)) {
+    !isRecord(value.shiftTemplates) || !isRecord(value.divisionColors ?? {})) {
     return null;
   }
   if (
@@ -220,10 +222,13 @@ export function validateOutletScheduleSettings(value) {
     }
     shiftTemplates[code] = normalized;
   }
+  const divisionColors = validateDivisionColors(value.divisionColors ?? {});
+  if (!divisionColors) return null;
   return {
     version: 2,
     closedDays: [...value.closedDays],
-    shiftTemplates
+    shiftTemplates,
+    divisionColors
   };
 }
 
@@ -313,6 +318,42 @@ function normalizeShiftCode(value) {
 
 function normalizeGroup(value) {
   return String(value || "").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+}
+
+function normalizeDivisionColors(value) {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([division, color]) =>
+        validDivisionColorKey(division) && isValidDivisionColor(color)
+      )
+      .map(([division, color]) => [normalizeGroup(division), color.toUpperCase()])
+  );
+}
+
+function validateDivisionColors(value) {
+  const entries = Object.entries(value);
+  if (entries.length > 50) return null;
+  const colors = {};
+  for (const [division, color] of entries) {
+    const normalizedDivision = normalizeGroup(division);
+    if (
+      !validDivisionColorKey(division) ||
+      division !== normalizedDivision ||
+      !isValidDivisionColor(color)
+    ) return null;
+    colors[division] = color.toUpperCase();
+  }
+  return colors;
+}
+
+function validDivisionColorKey(value) {
+  return typeof value === "string" && value.trim().length > 0 &&
+    value.trim().length <= 40 && value === value.trim();
+}
+
+export function isValidDivisionColor(value) {
+  return typeof value === "string" && /^#[0-9A-Fa-f]{6}$/.test(value);
 }
 
 function normalizeVariants(value, legacyRoleTimes) {

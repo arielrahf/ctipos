@@ -9,6 +9,7 @@ import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdenti
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
 import {
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
+  isValidDivisionColor,
   isValidShiftCode,
   isOutletClosedDate,
   normalizeOutletScheduleSettings,
@@ -51,6 +52,12 @@ const WEEKDAYS = [
   ["Sabtu", 6],
   ["Minggu", 0]
 ];
+const DEFAULT_DIVISION_COLORS = {
+  server: "#D9EDE5",
+  barista: "#FCECC9",
+  kitchen: "#DFE9FC",
+  admin: "#F5DDEA"
+};
 const schedule = ref(null);
 const pendingSchedule = ref(null);
 const accounts = ref([]);
@@ -116,6 +123,27 @@ const scheduleSettingsBlocked = computed(() =>
 const displayedSchedule = computed(() => pendingSchedule.value || schedule.value);
 const employees = computed(() => displayedSchedule.value?.schedule?.employees || []);
 const dates = computed(() => scheduleDates(displayedSchedule.value?.week_start));
+const divisionColorEntries = computed(() => {
+  const divisions = new Map([
+    ["server", "Server"],
+    ["barista", "Barista"],
+    ["kitchen", "Kitchen"],
+    ["admin", "Admin"]
+  ]);
+  for (const employee of employees.value) {
+    const label = String(employee.division || "").trim();
+    const key = normalizeDivision(label);
+    if (key) divisions.set(key, divisions.get(key) || label);
+  }
+  for (const key of Object.keys(scheduleSettingsDraft.value.divisionColors || {})) {
+    if (key) divisions.set(key, divisions.get(key) || key);
+  }
+  return [...divisions].map(([key, label]) => ({
+    key,
+    label,
+    color: getDivisionColor(key)
+  }));
+});
 const isPendingPreview = computed(() => Boolean(pendingSchedule.value));
 const canUseShiftActions = computed(() =>
   !canManage.value && !pending.value && !isPendingPreview.value && Boolean(currentEmployee.value)
@@ -171,6 +199,25 @@ function normalizeName(value) {
 function normalizeDivision(value) {
   const division = normalizeName(value);
   return division === "waiter" ? "server" : division;
+}
+
+function getDivisionColor(value) {
+  const key = normalizeDivision(value);
+  return scheduleSettingsDraft.value.divisionColors?.[key] ||
+    DEFAULT_DIVISION_COLORS[key] ||
+    "#E7ECEA";
+}
+
+function setDivisionColor(division, color) {
+  if (!canManage.value || !isValidDivisionColor(color)) return;
+  scheduleSettingsDraft.value.divisionColors[division] = color.toUpperCase();
+  markScheduleSettingsDirty();
+}
+
+function divisionRowStyle(division) {
+  return {
+    "--schedule-division-color-soft": `${getDivisionColor(division)}22`
+  };
 }
 
 function isClosedScheduleDate(date) {
@@ -471,7 +518,8 @@ function applySampleShiftPreset() {
   }
   scheduleSettingsDraft.value = {
     ...sample,
-    closedDays: [...scheduleSettingsDraft.value.closedDays]
+    closedDays: [...scheduleSettingsDraft.value.closedDays],
+    divisionColors: { ...scheduleSettingsDraft.value.divisionColors }
   };
   markScheduleSettingsDirty();
 }
@@ -576,7 +624,7 @@ async function saveScheduleSettings() {
     scheduleSettingsDraft.value = savedSettings;
     scheduleSettingsDirty.value = false;
     emit("schedule-settings-updated", savedSettings);
-    setStatus("Pengaturan jam shift dan hari libur outlet berhasil disimpan.", "success");
+    setStatus("Pengaturan jadwal outlet berhasil disimpan.", "success");
   } catch (error) {
     console.error("Gagal menyimpan pengaturan jadwal outlet:", error);
     errorMessage.value = `Pengaturan jadwal gagal disimpan: ${error.message || "Kesalahan tidak diketahui."}`;
@@ -1575,6 +1623,26 @@ onUnmounted(() => {
           {{ translate(dayName) }}
         </label>
       </fieldset>
+      <fieldset class="schedule-division-colors" :disabled="scheduleSettingsLoading || scheduleSettingsSaving">
+        <legend>{{ translate("Warna divisi") }}</legend>
+        <p class="muted schedule-settings-hint">
+          {{ translate("Warna diterapkan pada baris jadwal dan terlihat oleh semua akun di outlet ini.") }}
+        </p>
+        <label
+          v-for="division in divisionColorEntries"
+          :key="division.key"
+          class="schedule-division-color"
+        >
+          <span>{{ division.label }}</span>
+          <input
+            :value="division.color"
+            type="color"
+            :aria-label="`${translate('Warna divisi')} ${division.label}`"
+            @input="setDivisionColor(division.key, $event.target.value)"
+          />
+          <code>{{ division.color }}</code>
+        </label>
+      </fieldset>
       <div class="schedule-template-list">
         <article
           v-for="([code, template]) in shiftTemplateEntries"
@@ -2045,7 +2113,11 @@ onUnmounted(() => {
               <tr><th v-for="date in dates" :key="date">{{ dateLabel(date) }}</th></tr>
             </thead>
             <tbody>
-              <tr v-for="(employee, index) in employees" :key="`${employee.name}-${index}`">
+              <tr
+                v-for="(employee, index) in employees"
+                :key="`${employee.name}-${index}`"
+                :style="divisionRowStyle(employee.division)"
+              >
                 <td>
                   <div v-if="canManage && !isPendingPreview" class="schedule-account-picker">
                     <span class="schedule-account-display">{{ selectedAccountDisplayName(employee) }}</span>
@@ -2317,6 +2389,12 @@ onUnmounted(() => {
 .schedule-closed-days { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 12px; border: 1px solid #dfe8e5; border-radius: 12px; }
 .schedule-closed-days legend { padding: 0 6px; font-weight: 650; }
 .schedule-closed-days .schedule-day-chip { display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid #dce5e2; border-radius: 999px; background: #fff; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
+.schedule-division-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0; padding: 12px; border: 1px solid #dfe8e5; border-radius: 12px; }
+.schedule-division-colors legend { padding: 0 6px; font-weight: 650; }
+.schedule-division-colors > .schedule-settings-hint { flex-basis: 100%; }
+.schedule-division-color { display: inline-flex; align-items: center; gap: 7px; color: #52635f; font-size: 0.82rem; font-weight: 600; }
+.schedule-division-color input[type="color"] { box-sizing: border-box; width: 42px; min-height: 34px; padding: 3px; cursor: pointer; }
+.schedule-division-color code { color: #65756f; font-size: 0.72rem; }
 .schedule-day-chip-selected { border-color: #9dc8b9 !important; background: #edf6f2 !important; color: #264f43; }
 .schedule-template-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 12px; }
 .schedule-template-row { display: grid; align-content: start; gap: 14px; min-width: 0; padding: 16px; border: 1px solid #e1e9e9; border-radius: 14px; background: linear-gradient(160deg, #fff, #fbfdfc); box-shadow: 0 2px 8px rgb(22 46 39 / 4%); }
@@ -2367,6 +2445,7 @@ onUnmounted(() => {
 .schedule-table-frame { overflow: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
 .schedule-table { min-width: 965px; table-layout: fixed; }
 .schedule-table th, .schedule-table td { min-width: 0; }
+.schedule-table tbody td { background-color: var(--schedule-division-color-soft); }
 .schedule-table th:first-child, .schedule-table td:first-child { width: 230px; }
 .schedule-table th:nth-child(2), .schedule-table td:nth-child(2) { width: 78px; }
 .schedule-table th:nth-child(n + 3), .schedule-table td:nth-child(n + 3) { width: 94px; }

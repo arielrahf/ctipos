@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
+  isValidDivisionColor,
   getInventoryStagesForShift,
   getInventoryReminderWindow,
   getShiftWindow,
@@ -115,6 +116,26 @@ test("schedule settings validation rejects invalid times and allows no closed da
   assert.match(describeShiftHours(settings), /M \(Morning\)/);
 
   settings.shiftTemplates.M.sessions[0].end = settings.shiftTemplates.M.sessions[0].start;
+  assert.equal(validateOutletScheduleSettings(settings), null);
+});
+
+test("division colors are normalized, persisted, and validated as hex colors", () => {
+  assert.equal(isValidDivisionColor("#A1b2C3"), true);
+  assert.equal(isValidDivisionColor("red"), false);
+  assert.equal(isValidDivisionColor("#12345g"), false);
+
+  const settings = normalizeOutletScheduleSettings({
+    ...EMPTY_OUTLET_SCHEDULE_SETTINGS,
+    divisionColors: { Server: "#aabbcc", kitchen: "#123456", invalid: "red" }
+  });
+
+  assert.deepEqual(settings.divisionColors, {
+    server: "#AABBCC",
+    kitchen: "#123456"
+  });
+  assert.deepEqual(validateOutletScheduleSettings(settings).divisionColors, settings.divisionColors);
+
+  settings.divisionColors.server = "red";
   assert.equal(validateOutletScheduleSettings(settings), null);
 });
 
