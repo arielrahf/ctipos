@@ -59,6 +59,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function recipeImageUploadsAreEnabled(settings: Record<string, unknown>): boolean {
+  return !Object.hasOwn(settings, "recipeImageUploadsEnabled") ||
+    settings.recipeImageUploadsEnabled === true;
+}
+
 function validateReceiptLayouts(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value)) return null;
   const layouts: Record<string, unknown> = {};
@@ -335,6 +340,7 @@ Deno.serve(async (request: Request) => {
           logoUrl,
           activeUntil: outlet.active_until,
           activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
+          recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
         },
       });
     }
@@ -366,6 +372,12 @@ Deno.serve(async (request: Request) => {
       } else {
         return jsonResponse({ error: "Jam mulai nonaktif outlet tidak valid." }, 400);
       }
+    }
+    if (
+      Object.hasOwn(payload, "recipeImageUploadsEnabled") &&
+      typeof payload.recipeImageUploadsEnabled !== "boolean"
+    ) {
+      return jsonResponse({ error: "Status unggah gambar resep tidak valid." }, 400);
     }
 
     const previousLogoPath = typeof savedWebsiteBranding.logoPath === "string"
@@ -425,6 +437,9 @@ Deno.serve(async (request: Request) => {
       settings: {
         ...settings,
         websiteBranding: logoPath ? { logoPath } : {},
+        ...(Object.hasOwn(payload, "recipeImageUploadsEnabled")
+          ? { recipeImageUploadsEnabled: payload.recipeImageUploadsEnabled }
+          : {}),
       },
     };
     if (Object.hasOwn(payload, "activeUntil")) {
@@ -475,7 +490,50 @@ Deno.serve(async (request: Request) => {
         logoUrl,
         activeUntil: updatedOutlet.active_until,
         activeUntilTime: (updatedOutlet.active_until_time || "00:00:00").slice(0, 5),
+        recipeImageUploadsEnabled: Object.hasOwn(payload, "recipeImageUploadsEnabled")
+          ? payload.recipeImageUploadsEnabled
+          : recipeImageUploadsAreEnabled(settings),
       },
+    });
+  }
+
+  if (payload.action === "set_outlet_recipe_image_uploads") {
+    if (!callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah akses unggah gambar resep." }, 403);
+    }
+    if (!isUuid(payload.outletId) || typeof payload.enabled !== "boolean") {
+      return jsonResponse({ error: "Outlet atau status unggah gambar resep tidak valid." }, 400);
+    }
+
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id, settings")
+      .eq("id", payload.outletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to load outlet image upload setting:", outletError.message);
+      return jsonResponse({ error: "Gagal memuat pengaturan unggah gambar outlet." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet tidak ditemukan." }, 404);
+
+    const settings = isRecord(outlet.settings) ? outlet.settings : {};
+    const { data: updatedOutlet, error: updateError } = await adminClient
+      .from("outlets")
+      .update({
+        settings: { ...settings, recipeImageUploadsEnabled: payload.enabled },
+      })
+      .eq("id", outlet.id)
+      .select("id")
+      .maybeSingle();
+    if (updateError || !updatedOutlet) {
+      console.error("Failed to save outlet image upload setting:", updateError?.message || "No outlet updated.");
+      return jsonResponse({ error: "Gagal menyimpan pengaturan unggah gambar outlet." }, 500);
+    }
+
+    return jsonResponse({
+      success: true,
+      outletId: outlet.id,
+      recipeImageUploadsEnabled: payload.enabled,
     });
   }
 
@@ -544,6 +602,7 @@ Deno.serve(async (request: Request) => {
       delete branding.qrPath;
       return jsonResponse({
         outletName: outlet.name,
+        recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
         branding: { ...branding, logoUrl, receiptLayouts, qrMode, qrTargetUrl, qrImageUrl },
       });
     }
@@ -1039,6 +1098,7 @@ Deno.serve(async (request: Request) => {
         name: outlet.name,
         activeUntil: outlet.active_until,
         activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
+        recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
         logoUrl: logoPath
           ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
           : "",
@@ -1612,6 +1672,9 @@ Deno.serve(async (request: Request) => {
     if (role.toLowerCase() === "superadmin" && !callerIsSuperadmin) {
       return jsonResponse({ error: "Admin tidak dapat membuat akun Superadmin." }, 403);
     }
+    if (role.toLowerCase() === "tester" && !callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat memberikan role Testing." }, 403);
+    }
     const { data, error } = await adminClient.auth.admin.createUser({
       email,
       password,
@@ -1667,6 +1730,13 @@ Deno.serve(async (request: Request) => {
     }
 
     const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
+    if (
+      !callerIsSuperadmin &&
+      role.toLowerCase() === "tester" &&
+      targetRole !== "tester"
+    ) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat memberikan role Testing." }, 403);
+    }
     if (!callerIsSuperadmin && (targetRole === "superadmin" || role.toLowerCase() === "superadmin")) {
       return jsonResponse({ error: "Admin tidak dapat melihat atau mengubah akun Superadmin." }, 403);
     }
@@ -1861,6 +1931,9 @@ Deno.serve(async (request: Request) => {
     }
 
     const targetRole = String(targetData.user.app_metadata?.role || "").toLowerCase();
+    if (!callerIsSuperadmin && role.toLowerCase() === "tester" && targetRole !== "tester") {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat memberikan role Testing." }, 403);
+    }
     if (
       targetRole !== "superadmin" &&
       targetData.user.app_metadata?.outlet_id !== callerOutletId

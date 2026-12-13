@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
           {{ translate("Tambahkan beberapa tarif. Setiap persentase dihitung dari subtotal menu dan tarif nonaktif tidak diterapkan.") }}
         </p>
         <p v-else class="muted">
-          {{ translate("Preview tarif yang diatur Superadmin. Tarif nonaktif tidak diterapkan di Kasir.") }}
+          {{ translate("Pratinjau tarif outlet. Tarif nonaktif tidak diterapkan di Kasir.") }}
         </p>
       </div>
       <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadCharges">
@@ -248,7 +248,7 @@ onBeforeUnmount(() => {
 
     <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
     <p v-if="!editable" class="notice charge-readonly-notice" role="status">
-      {{ translate("Mode pratinjau. Pengaturan hanya dapat diubah oleh Superadmin.") }}
+      {{ translate("Mode pratinjau. Pengaturan tidak tersedia untuk diubah dari akun ini.") }}
     </p>
 
     <section v-if="editable" class="card charge-create-card">

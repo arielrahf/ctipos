@@ -123,7 +123,7 @@ const pages = [
   { id: "history", label: "History" },
   { id: "bookkeeping", label: "Pembukuan", roles: ["admin"] },
   { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
-  { id: "users", label: "Kelola akun", roles: ["admin", "superadmin"] },
+  { id: "users", label: "Kelola Akun", roles: ["admin", "superadmin"] },
   { id: "outletProfile", label: "Kelola Outlet", roles: ["superadmin"] },
   { id: "receiptSettings", label: "Pengaturan Struk", roles: ["superadmin"] },
   { id: "schedule", label: "Jadwal Shift" },
@@ -159,12 +159,14 @@ const outletScheduleSettings = ref(
 );
 const outletScheduleSettingsLoading = ref(false);
 const outletBranding = ref(normalizeOutletBranding());
+const recipeImageUploadsEnabled = ref(true);
 const outletProfile = ref({ name: "", logoUrl: "" });
 const outletBrandingLoading = ref(false);
 const outletBrandingSaving = ref(false);
 const outletBrandingError = ref("");
 const outletProfileLoading = ref(false);
 const outletProfileSaving = ref(false);
+const outletImageUploadSavingOutletId = ref("");
 const outletProfileError = ref("");
 const outletOptions = ref([]);
 const outletSelectionPending = ref(false);
@@ -1216,6 +1218,7 @@ async function loadOutletBranding(outletNameHint = activeOutletName.value) {
   try {
     const data = await callOutletAction("get_outlet_branding");
     if (requestVersion !== outletBrandingRequestVersion || activeOutletId.value !== outletId) return;
+    recipeImageUploadsEnabled.value = data.recipeImageUploadsEnabled !== false;
     const outletName = typeof data.outletName === "string" ? data.outletName : outletNameHint;
     if (outletName) activeOutletName.value = outletName;
     const normalizedBranding = normalizeOutletBranding(data.branding, outletName);
@@ -1234,6 +1237,7 @@ async function loadOutletBranding(outletNameHint = activeOutletName.value) {
     if (requestVersion !== outletBrandingRequestVersion || activeOutletId.value !== outletId) return;
     console.error("Gagal memuat branding outlet:", error);
     outletBranding.value = normalizeOutletBranding({}, outletNameHint);
+    recipeImageUploadsEnabled.value = true;
     outletBrandingError.value = `Branding outlet gagal dimuat: ${error.message}`;
     pageError.value = outletBrandingError.value;
   } finally {
@@ -1335,7 +1339,12 @@ async function saveOutletBranding(input) {
 }
 
 async function saveOutletProfile(input) {
-  if (role.value !== "superadmin" || !activeOutletId.value || outletProfileSaving.value) return;
+  if (
+    role.value !== "superadmin" ||
+    !activeOutletId.value ||
+    outletProfileSaving.value ||
+    outletImageUploadSavingOutletId.value
+  ) return;
   const outletId = activeOutletId.value;
   outletProfileSaving.value = true;
   pageError.value = "";
@@ -1372,13 +1381,15 @@ async function saveOutletProfile(input) {
             name: data.outlet.name,
             logoUrl: data.outlet.logoUrl,
             activeUntil: data.outlet.activeUntil,
-            activeUntilTime: data.outlet.activeUntilTime
+            activeUntilTime: data.outlet.activeUntilTime,
+            recipeImageUploadsEnabled: data.outlet.recipeImageUploadsEnabled
           }
         : outlet
     );
     if (input.outletId === activeOutletId.value) {
       outletProfile.value = data.outlet;
       activeOutletName.value = data.outlet.name;
+      recipeImageUploadsEnabled.value = data.outlet.recipeImageUploadsEnabled;
     }
     showToast("Profil outlet berhasil disimpan.", "success");
   } catch (error) {
@@ -1387,6 +1398,45 @@ async function saveOutletProfile(input) {
     pageError.value = outletProfileError.value;
   } finally {
     outletProfileSaving.value = false;
+  }
+}
+
+async function toggleOutletRecipeImageUploads({ outletId, enabled } = {}) {
+  if (
+    role.value !== "superadmin" ||
+    !outletId ||
+    typeof enabled !== "boolean" ||
+    outletProfileSaving.value ||
+    outletImageUploadSavingOutletId.value
+  ) return;
+
+  outletImageUploadSavingOutletId.value = outletId;
+  outletProfileError.value = "";
+  try {
+    const data = await callOutletAction("set_outlet_recipe_image_uploads", {
+      outletId,
+      enabled
+    });
+    if (
+      data.outletId !== outletId ||
+      data.recipeImageUploadsEnabled !== enabled
+    ) {
+      throw new Error("Respons pengaturan unggah gambar outlet tidak valid.");
+    }
+
+    const updatedOutlet = outletOptions.value.find(outlet => outlet.id === outletId);
+    if (updatedOutlet) updatedOutlet.recipeImageUploadsEnabled = enabled;
+    if (outletId === activeOutletId.value) {
+      recipeImageUploadsEnabled.value = enabled;
+    }
+    const outletName = updatedOutlet?.name || "outlet";
+    showToast(`Unggah gambar resep ${enabled ? "diaktifkan" : "dinonaktifkan"} untuk ${outletName}.`, "success");
+  } catch (error) {
+    console.error("Gagal mengubah akses unggah gambar resep outlet:", error);
+    outletProfileError.value = `Akses unggah gambar resep gagal diubah: ${error.message}`;
+    pageError.value = outletProfileError.value;
+  } finally {
+    outletImageUploadSavingOutletId.value = "";
   }
 }
 
@@ -1440,6 +1490,7 @@ function resetOutletData() {
   outletBrandingLoading.value = false;
   outletBrandingError.value = "";
   outletBranding.value = normalizeOutletBranding();
+  recipeImageUploadsEnabled.value = true;
   outletProfile.value = { name: "", logoUrl: "" };
   outletProfileLoading.value = false;
   outletProfileSaving.value = false;
@@ -1680,6 +1731,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     outletBrandingSaving.value = false;
     outletBrandingError.value = "";
     outletBranding.value = normalizeOutletBranding();
+    recipeImageUploadsEnabled.value = true;
     outletProfile.value = { name: "", logoUrl: "" };
     outletProfileLoading.value = false;
     outletProfileSaving.value = false;
@@ -1710,6 +1762,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
   const outletPickerRequested = getPageIdFromPath(window.location.pathname) === "outletSelection";
   outletBrandingRequestVersion += 1;
   outletBranding.value = normalizeOutletBranding();
+  recipeImageUploadsEnabled.value = true;
   outletProfile.value = { name: "", logoUrl: "" };
   outletProfileLoading.value = false;
   outletProfileError.value = "";
@@ -1729,7 +1782,7 @@ async function setAuthenticatedUser(nextUser, freshLogin = false) {
     activeOutletId.value = "";
     activeOutletName.value = "";
     outletOptions.value = [];
-    loginError.value = "Role akun belum dikenali. Hubungi admin untuk mengatur role akun.";
+    loginError.value = "Hak akses akun belum dapat ditentukan. Hubungi pengelola aplikasi untuk bantuan.";
     return;
   }
   if (!await configureLoginExpiry(nextUser, freshLogin)) return;
@@ -3102,7 +3155,7 @@ onUnmounted(() => {
       <p class="muted">{{ translate("Gunakan akun yang terdaftar untuk melanjutkan.") }}</p>
 
       <div v-if="supabaseConfigMissing" class="notice warning">
-        {{ translate("Layanan aplikasi belum tersedia. Hubungi administrator.") }}
+        {{ translate("Layanan aplikasi belum tersedia. Silakan coba kembali nanti.") }}
       </div>
 
       <form class="login-form" autocomplete="on" @submit.prevent="login">
@@ -3801,6 +3854,7 @@ onUnmounted(() => {
           v-else-if="activePage === 'recipes'"
           :user="user"
           :role="role"
+          :recipe-image-uploads-enabled="recipeImageUploadsEnabled"
           mode="recipes"
         />
 
@@ -3870,9 +3924,11 @@ onUnmounted(() => {
           :outlet-name="outletProfile.name || activeOutletName"
           :logo-url="outletProfile.logoUrl"
           :loading="outletProfileLoading"
-          :saving="outletProfileSaving"
+          :saving="outletProfileSaving || Boolean(outletImageUploadSavingOutletId)"
+          :image-upload-saving-outlet-id="outletImageUploadSavingOutletId"
           :error="outletProfileError"
           @save="saveOutletProfile"
+          @toggle-image-uploads="toggleOutletRecipeImageUploads"
         />
 
         <ReceiptSettingsPage
@@ -3923,7 +3979,7 @@ onUnmounted(() => {
               <p class="eyebrow">{{ translate("KATALOG INVENTORY") }}</p>
               <h1>{{ translate("Kelola Barang") }}</h1>
               <p class="muted">
-                {{ translate(isAdmin ? "Perubahan disimpan ke katalog bersama." : "Katalog mengikuti perubahan Admin dan bersifat hanya-baca.") }}
+                {{ translate(isAdmin ? "Perubahan disimpan ke katalog bersama." : "Katalog mengikuti pembaruan bersama dan bersifat hanya-baca.") }}
               </p>
             </div>
           </div>

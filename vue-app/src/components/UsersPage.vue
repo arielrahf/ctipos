@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
-import { ACCOUNT_ROLES } from "../domain/accountRoles.js";
+import { ACCOUNT_ROLES, getAccountRoleOptions } from "../domain/accountRoles.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 
@@ -15,6 +15,13 @@ const canManageAccounts = computed(() =>
 );
 const canManageSuperadmin = computed(() =>
   String(props.user.app_metadata?.role || "").toLowerCase() === "superadmin"
+);
+const accountRoleOptions = computed(() => getAccountRoleOptions({
+  isSuperadmin: canManageSuperadmin.value,
+  currentRole: accountForm.value.role
+}));
+const testingRoleManagedBySuperadmin = computed(() =>
+  !canManageSuperadmin.value && accountForm.value.role === "tester"
 );
 const users = ref([]);
 const pending = ref(false);
@@ -282,7 +289,7 @@ onMounted(loadUsers);
     <div class="section-heading">
       <div>
         <p class="eyebrow">{{ translate("AKSES TIM") }}</p>
-        <h1>{{ translate("Kelola akun") }}</h1>
+        <h1>{{ translate("Kelola Akun") }}</h1>
         <p class="muted">{{ translate("Tambah akun baru atau edit detail akun yang sudah terdaftar.") }}</p>
       </div>
       <div class="users-heading-actions">
@@ -392,17 +399,20 @@ onMounted(loadUsers);
               </label>
               <label>
                 <span>{{ translate("Role") }}</span>
-                <select v-model="accountForm.role" :disabled="Boolean(savingUserId) || !canManageAccounts">
+                <select
+                  v-if="!testingRoleManagedBySuperadmin"
+                  v-model="accountForm.role"
+                  :disabled="Boolean(savingUserId) || !canManageAccounts"
+                >
                   <option
-                    v-for="role in ACCOUNT_ROLES.filter(item =>
-                      item.value !== 'superadmin' || canManageSuperadmin || accountForm.role === 'superadmin'
-                    )"
+                    v-for="role in accountRoleOptions"
                     :key="role.value"
                     :value="role.value"
                   >
                     {{ role.label }}
                   </option>
                 </select>
+                <small v-else class="muted">{{ translate("Perubahan role ini tidak tersedia untuk akun saat ini.") }}</small>
               </label>
               <label v-if="accountDialogMode === 'edit'">
                 <span>{{ translate("Status") }}</span>

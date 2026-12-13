@@ -547,7 +547,7 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               :style="{ order: receiptLayouts.customer.sectionOrder.length }"
             >
               <p class="receipt-refund-note dependency-warning" role="note">
-                {{ translate("Refund membutuhkan pergerakan inventory pada tanggal transaksi. Jangan hapus History inventory sebelum semua refund selesai. Jika History sudah terhapus, hentikan dan minta admin memulihkan pergerakannya terlebih dahulu.") }}
+                {{ translate("Refund memerlukan pergerakan inventory pada tanggal transaksi. Pastikan riwayat inventory tidak dihapus sebelum seluruh refund selesai. Jika riwayat sudah terhapus, pemulihan pergerakannya diperlukan sebelum refund dapat diproses.") }}
               </p>
               <label class="receipt-refund-reason">
                 {{ translate("Alasan refund") }}

@@ -7,3 +7,12 @@ export const ACCOUNT_ROLES = [
   { value: "admin", label: "Admin" },
   { value: "superadmin", label: "Superadmin" }
 ];
+
+export function getAccountRoleOptions({ isSuperadmin, currentRole }) {
+  const normalizedRole = String(currentRole || "").toLowerCase();
+  return ACCOUNT_ROLES.filter(({ value }) => {
+    if (value === "superadmin") return isSuperadmin || normalizedRole === "superadmin";
+    if (value === "tester") return isSuperadmin;
+    return true;
+  });
+}

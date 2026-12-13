@@ -3401,7 +3401,7 @@ async function confirmPayment() {
     selectedPaymentMethod.value?.payment_type === "qr_static" &&
     !selectedPaymentMethod.value.qr_image_url
   ) {
-    errorMessage.value = "Gambar QR metode pembayaran belum tersedia. Minta Admin memperbaruinya.";
+    errorMessage.value = "Gambar QR untuk metode ini belum tersedia. Pilih metode lain atau perbarui gambar QR sebelum checkout.";
     return;
   }
   if (appliedPromotion.value && !promotionCalculation.value.valid) {
@@ -4685,7 +4685,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           {{ translate(bestSellerError) }}
         </p>
         <p v-else-if="!products.length" class="kasir-empty">
-          {{ translate("Menu belum tersedia. Minta Admin membuka halaman Resep, lalu muat ulang.") }}
+          {{ translate("Menu belum tersedia. Pastikan resep telah disinkronkan, lalu muat ulang.") }}
         </p>
         <p v-else-if="selectedMenuGroup === 'Best Seller' && !bestSellerProducts.length" class="kasir-empty">
           {{ translate("Belum ada data penjualan untuk periode ini.") }}

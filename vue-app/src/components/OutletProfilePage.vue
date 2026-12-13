@@ -11,9 +11,10 @@ const props = defineProps({
   logoUrl: { type: String, default: "" },
   loading: { type: Boolean, default: false },
   saving: { type: Boolean, default: false },
+  imageUploadSavingOutletId: { type: String, default: "" },
   error: { type: String, default: "" }
 });
-const emit = defineEmits(["save"]);
+const emit = defineEmits(["save", "toggle-image-uploads"]);
 
 const selectedOutletId = ref(props.activeOutletId);
 const selectedOutlet = computed(() =>
@@ -115,7 +116,7 @@ function saveProfile() {
       <div>
         <p class="eyebrow">{{ translate("PENGELOLAAN OUTLET") }}</p>
         <h1>{{ translate("Kelola Outlet") }}</h1>
-        <p class="muted">{{ translate("Pilih outlet untuk mengatur nama dan logo website-nya. Logo struk diatur terpisah.") }}</p>
+        <p class="muted">{{ translate("Pilih outlet untuk mengatur profilnya. Akses unggah gambar resep dapat diatur langsung di setiap outlet.") }}</p>
       </div>
       <strong class="outlet-profile-current">{{ selectedOutlet.name }}</strong>
     </div>
@@ -146,6 +147,31 @@ function saveProfile() {
       <form class="outlet-profile-layout" @submit.prevent="saveProfile">
         <section class="card outlet-profile-form">
           <h2>{{ translate("Identitas Website") }} · {{ selectedOutlet.name }}</h2>
+          <div class="outlet-image-upload-setting">
+            <div>
+              <strong>{{ translate("Unggah gambar resep") }}</strong>
+              <small>{{ translate("Atur akses unggah gambar resep untuk outlet yang dipilih.") }}</small>
+            </div>
+            <div class="outlet-image-upload-control">
+              <span>{{ translate(selectedOutlet.recipeImageUploadsEnabled === false ? "Nonaktif" : "Aktif") }}</span>
+              <button
+                class="outlet-image-upload-toggle"
+                :class="{ enabled: selectedOutlet.recipeImageUploadsEnabled !== false }"
+                type="button"
+                role="switch"
+                :aria-checked="selectedOutlet.recipeImageUploadsEnabled !== false"
+                :disabled="props.saving || !selectedOutlet.id || Boolean(props.imageUploadSavingOutletId)"
+                @click="emit('toggle-image-uploads', {
+                  outletId: selectedOutlet.id,
+                  enabled: selectedOutlet.recipeImageUploadsEnabled === false
+                })"
+              >
+                {{ props.imageUploadSavingOutletId === selectedOutlet.id
+                  ? translate("Menyimpan...")
+                  : translate(selectedOutlet.recipeImageUploadsEnabled === false ? "Aktifkan" : "Nonaktifkan") }}
+              </button>
+            </div>
+          </div>
           <label>
             {{ translate("Nama outlet") }}
             <input v-model="name" type="text" maxlength="100" required :disabled="props.saving" />
@@ -219,8 +245,17 @@ function saveProfile() {
 .outlet-profile-option span { display: grid; min-width: 0; gap: 3px; }
 .outlet-profile-option strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outlet-profile-option small { color: #6b7b82; font-size: 11px; }
+.outlet-image-upload-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid #d7e3e1; border-radius: 10px; background: #f7fbf9; }
+.outlet-image-upload-setting > div:first-child { display: grid; gap: 4px; }
+.outlet-image-upload-setting strong { color: #23332d; font-size: 13px; }
+.outlet-image-upload-setting small { color: #6b7b82; font-size: 12px; font-weight: 400; }
+.outlet-image-upload-control { display: flex; align-items: center; gap: 10px; }
+.outlet-image-upload-control > span { color: #52615e; font-size: 12px; font-weight: 700; }
 .outlet-profile-form, .outlet-profile-preview { display: grid; gap: 14px; }
 .outlet-profile-form h2, .outlet-profile-preview h2 { margin: 0; font-size: 16px; }
+.outlet-image-upload-toggle { min-width: 90px; min-height: 38px; padding: 7px 12px; border: 1px solid #b9c9c6; border-radius: 999px; background: #edf1f0; color: #52615e; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.outlet-image-upload-toggle.enabled { border-color: #16866f; background: #e6f5ef; color: #075b4c; }
+.outlet-image-upload-toggle:disabled { cursor: not-allowed; opacity: .6; }
 .outlet-profile-form > label { display: grid; gap: 6px; color: #42545b; font-size: 13px; font-weight: 650; }
 .outlet-profile-form input:not([type="file"]) { width: 100%; min-height: 40px; padding: 9px 11px; border: 1px solid #d7e3e1; border-radius: 9px; color: #172a33; }
 .outlet-profile-form input[type="file"] { width: 100%; padding: 8px; border: 1px dashed #b6cbc5; border-radius: 9px; background: #f7fbf9; }

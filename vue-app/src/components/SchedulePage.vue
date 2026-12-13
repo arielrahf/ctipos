@@ -250,7 +250,7 @@ function selectShiftActionCell(employee, date) {
 
   if (!isShiftActionSelectable(employee, date)) {
     if (!isSwappableShiftCode(employee.shifts?.[date])) {
-      setStatus("Pilih sel shift kerja kamu; shift OFF atau sel kosong tidak dapat dipilih.");
+      setStatus("Pilih sel shift kerja yang aktif; shift OFF atau sel kosong tidak dapat dipilih.");
     } else if (mode === "swap" && !hasAvailableSwapCandidate(date)) {
       setStatus("Tidak ada pegawai lain yang memenuhi syarat untuk tukar shift pada tanggal ini.");
     } else {
@@ -759,7 +759,7 @@ async function submitLeaveRequest() {
     if (error) throw error;
     leaveDialog.value = null;
     leaveReason.value = "";
-    setStatus("Pengajuan izin berhasil dikirim dan menunggu persetujuan Admin.", "success");
+    setStatus("Pengajuan izin berhasil dikirim dan menunggu persetujuan.", "success");
     await loadLeaveRequests(selectedWeekStart.value);
   } catch (error) {
     console.error("Gagal mengajukan izin:", error);
@@ -825,7 +825,7 @@ async function submitShiftSwapRequest() {
     const reason = message.includes(
       "Tukar shift hanya dapat diajukan kepada pegawai dalam divisi yang sama."
     )
-      ? "Role akun penerima tidak cocok dengan divisi pada jadwal. Minta Admin memeriksa pemetaan akun pegawai tersebut."
+      ? "Role akun penerima tidak cocok dengan divisi pada jadwal. Pemetaan akun pegawai perlu disesuaikan."
       : message || "Kesalahan tidak diketahui.";
     errorMessage.value = `Permintaan tukar shift gagal diajukan: ${reason}`;
   } finally {
@@ -1024,7 +1024,7 @@ async function readFile(file) {
   }
   pendingSchedule.value = null;
   if (!canManage.value) {
-    errorMessage.value = "Hanya Admin yang dapat mengunggah jadwal.";
+    errorMessage.value = "Akun ini tidak memiliki akses untuk mengunggah jadwal.";
     return;
   }
   if (!file) return;
@@ -1859,7 +1859,7 @@ onUnmounted(() => {
     <section v-if="myPendingLeaveRequests.length" class="card shift-swap-requests">
       <h2>{{ translate("Pengajuan izin kamu") }}</h2>
       <p v-for="request in myPendingLeaveRequests" :key="request.id" class="muted">
-        {{ dateLabel(request.leave_date) }} · {{ translate("Menunggu persetujuan Admin.") }}
+        {{ dateLabel(request.leave_date) }} · {{ translate("Menunggu persetujuan.") }}
         {{ translate("Alasan:") }} {{ request.reason }}
       </p>
     </section>

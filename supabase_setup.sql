@@ -131,6 +131,45 @@ create table if not exists public.attendance_records (
   constraint attendance_records_clock_out_after_in_check
     check (clock_out_at is null or clock_out_at >= clock_in_at)
 );
+
+do $$
+declare
+  enforcement_trigger_state text;
+begin
+  select trigger_row.tgenabled::text
+  into enforcement_trigger_state
+  from pg_trigger as trigger_row
+  where trigger_row.tgrelid = 'public.attendance_records'::regclass
+    and trigger_row.tgname = 'trg_enforce_current_outlet'
+    and not trigger_row.tgisinternal;
+
+  if enforcement_trigger_state is not null and enforcement_trigger_state <> 'D' then
+    alter table public.attendance_records disable trigger trg_enforce_current_outlet;
+  end if;
+
+  update public.attendance_records as attendance
+  set employee_name = coalesce(
+    nullif(trim(auth_user.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(auth_user.raw_user_meta_data ->> 'name'), '')
+  )
+  from auth.users as auth_user
+  where auth_user.id = attendance.user_id
+    and attendance.employee_name = 'Pengguna'
+    and coalesce(
+      nullif(trim(auth_user.raw_user_meta_data ->> 'full_name'), ''),
+      nullif(trim(auth_user.raw_user_meta_data ->> 'name'), '')
+    ) is not null;
+
+  if enforcement_trigger_state = 'O' then
+    alter table public.attendance_records enable trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'R' then
+    alter table public.attendance_records enable replica trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'A' then
+    alter table public.attendance_records enable always trigger trg_enforce_current_outlet;
+  end if;
+end;
+$$;
+
 create index if not exists attendance_records_date_time_idx
   on public.attendance_records(attendance_date desc, clock_in_at desc);
 
@@ -2933,7 +2972,7 @@ insert into storage.buckets (
   'kasir-menu-images',
   'kasir-menu-images',
   true,
-  5242880,
+  250000,
   array['image/jpeg', 'image/png', 'image/webp']
 )
 on conflict (id) do update
@@ -2949,7 +2988,7 @@ on storage.objects for insert to authenticated
 with check (
   bucket_id = 'kasir-menu-images'
   and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
-    = 'admin'
+    in ('admin', 'superadmin')
   and name ~ '^(barista|kitchen)/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
 );
 create policy "barista admin delete kasir menu images"
@@ -2957,7 +2996,7 @@ on storage.objects for delete to authenticated
 using (
   bucket_id = 'kasir-menu-images'
   and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
-    = 'admin'
+    in ('admin', 'superadmin')
   and name ~ '^(barista|kitchen)/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
 );
 
@@ -3297,6 +3336,7 @@ set search_path = public, pg_temp
 as $$
 declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  actor_outlet_id uuid := public.current_outlet_id();
   image_area text;
   image_filename text;
 begin
@@ -3305,6 +3345,14 @@ begin
   end if;
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk gambar tidak valid.';
+  end if;
+  if p_image_path is not null and not exists (
+    select 1
+    from public.outlets
+    where id = actor_outlet_id
+      and coalesce(settings -> 'recipeImageUploadsEnabled', 'true'::jsonb) = 'true'::jsonb
+  ) then
+    raise exception 'Unggah gambar resep saat ini tidak tersedia untuk outlet ini.';
   end if;
 
   if p_image_path is not null then
@@ -6851,7 +6899,7 @@ begin
     order by remaining.area, remaining.inventory_item_id
   loop
     if consumption.unit <> consumption.max_unit then
-      raise exception 'Satuan pemakaian bahan % tidak konsisten; hubungi admin.',
+      raise exception 'Satuan pemakaian bahan % tidak konsisten; periksa pemetaan resep dan inventory.',
         consumption.inventory_name;
     end if;
 
@@ -7983,7 +8031,7 @@ begin
       'schedule-leave:decision:' || new.id::text || ':' || new.status,
       new.requester_id,
       'Hasil pengajuan izin',
-      'Pengajuan izin kamu ' || decision_label || ' oleh Admin.',
+      'Pengajuan izin kamu ' || decision_label || '.',
       jsonb_build_object(
         'page', 'schedule',
         'request_type', 'leave',
@@ -9181,6 +9229,21 @@ using (
     lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) <> 'superadmin'
     and id = nullif(auth.jwt() -> 'app_metadata' ->> 'outlet_id', '')::uuid
   )
+);
+
+drop policy if exists "barista admin insert kasir menu images" on storage.objects;
+create policy "barista admin insert kasir menu images"
+on storage.objects for insert to authenticated
+with check (
+  bucket_id = 'kasir-menu-images'
+  and lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  and exists (
+    select 1
+    from public.outlets
+    where id = public.current_outlet_id()
+      and coalesce(settings -> 'recipeImageUploadsEnabled', 'true'::jsonb) = 'true'::jsonb
+  )
+  and name ~ '^(barista|kitchen)/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|png|webp)$'
 );
 
 drop policy if exists "attendance users can read own photos and admin all" on storage.objects;

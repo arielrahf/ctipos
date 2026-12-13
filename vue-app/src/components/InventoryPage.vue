@@ -132,7 +132,7 @@ async function loadColumnLayout() {
 
 async function saveColumnLayout(nextLayout) {
   if (!canManageColumns.value) {
-    loadError.value = "Testing membaca tata kolom bersama; hanya Admin dan role operasional yang dapat mengubahnya.";
+    loadError.value = "Mode Testing hanya dapat melihat tata kolom bersama.";
     return false;
   }
   columnSaving.value = true;
@@ -960,7 +960,7 @@ onUnmounted(() => {
         </form>
       </div>
       <p v-else class="muted">
-        {{ translate("Tata kolom dibagikan oleh Admin dan role operasional. Mode Testing hanya membaca konfigurasi ini.") }}
+        {{ translate("Tata kolom ini digunakan bersama. Mode Testing hanya dapat melihat konfigurasinya.") }}
       </p>
       <p class="muted">
         {{ translate("Isi Out (Unpredicted) untuk pemakaian tambahan yang tidak tercatat dari Kasir. Nilainya terpisah dari Out otomatis.") }}

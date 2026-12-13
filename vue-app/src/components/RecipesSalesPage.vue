@@ -28,6 +28,7 @@ import {
   resolveRecipeInventoryItem
 } from "../domain/recipes.js";
 import { parseRecipeEditorDraft } from "../domain/recipeEditorDraft.js";
+import { compressRecipeMenuImage } from "../domain/recipeImageCompression.js";
 import {
   canCreateSharedPrepRecipe,
   canEditSharedRecipe,
@@ -37,6 +38,7 @@ import {
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
+  recipeImageUploadsEnabled: { type: Boolean, default: true },
   mode: {
     type: String,
     required: true,
@@ -688,7 +690,7 @@ async function loadSharedRecipes() {
   }
   if (recipeArea !== sharedRecipeArea.value) return;
   if (recipeArea === "kitchen" && !sharedRecipes.value.length) {
-    setStatus("Belum ada resep Kitchen. Resep akan muncul setelah Admin menambahkannya.", "notice");
+    setStatus("Belum ada resep Kitchen. Resep akan muncul setelah ditambahkan.", "notice");
     return;
   }
   if (duplicates.length) {
@@ -939,7 +941,7 @@ watch(
 
 function startEditingRecipe(recipe) {
   if (!canEditRecipe(recipe)) {
-    return reportError("Resep hanya dapat diedit oleh Admin atau role area resep terkait.");
+    return reportError("Akun ini tidak memiliki akses untuk mengedit resep pada area ini.");
   }
   recipeEditError.value = "";
   isCreatingRecipe.value = false;
@@ -990,7 +992,7 @@ function startEditingRecipe(recipe) {
 
 function startCreatingRecipe() {
   if (!isTester() && !isAdmin() && !canCreateSharedPrepRecipe(props.role)) {
-    return reportError("Hanya Admin yang dapat menambah menu; Barista dan Kitchen hanya dapat menambah racikan.");
+    return reportError("Akun ini tidak memiliki akses untuk menambahkan menu utama. Resep racikan tetap dapat ditambahkan.");
   }
   if (applying.value) return;
   isCreatingRecipe.value = true;
@@ -1153,7 +1155,7 @@ function recipeModifierAreas(recipe) {
 
 function openRecipeModifierEditor(recipe) {
   if (!canManageRecipeModifiers(recipe)) {
-    return reportError("Opsi Kasir hanya dapat diatur oleh Admin atau role area resep terkait.");
+    return reportError("Akun ini tidak memiliki akses untuk mengubah Opsi Kasir pada resep ini.");
   }
   modifierEditorRecipe.value = recipe;
   recipeModifierDraft.value = (recipe.kasir_modifiers || []).map(modifier => ({
@@ -1364,7 +1366,7 @@ async function saveRecipeEdit() {
       (canCreateSharedPrepRecipe(props.role) && recipeDraft.value.is_prep_recipe)
     : isTester() || canEditSharedRecipe(props.role, editingRecipe.value);
   if (!canSave || (!isCreatingRecipe.value && !editingRecipe.value)) {
-    return reportError("Edit resep hanya tersedia untuk Admin atau role area terkait; Barista/Kitchen hanya dapat menambah racikan.");
+    return reportError("Akun ini tidak memiliki akses untuk mengedit resep pada area ini. Resep racikan tetap dapat ditambahkan.");
   }
   if (applying.value) return;
   recipeEditError.value = "";
@@ -1676,7 +1678,7 @@ async function persistSharedRecipe(recipe) {
   const recipeArea = isAdmin() ? sharedRecipeArea.value : recipe.recipe_area;
   if (!props.user?.id || !supabase ||
       !canEditSharedRecipe(props.role, { ...recipe, recipe_area: recipeArea })) {
-    throw new Error("Perubahan resep hanya dapat disimpan oleh Admin atau role area resep terkait.");
+    throw new Error("Akun ini tidak memiliki akses untuk menyimpan perubahan resep pada area ini.");
   }
   const { id, ...recipeFields } = recipe;
   const recipeValues = {
@@ -1991,13 +1993,7 @@ async function uploadBaristaMenuImage(recipe, event) {
   input.value = "";
   if (!file) return;
 
-  const extensionByType = {
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp"
-  };
-  const extension = extensionByType[file.type];
-  if (!extension) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     reportError("Format gambar harus JPG, PNG, atau WebP.");
     return;
   }
@@ -2009,22 +2005,23 @@ async function uploadBaristaMenuImage(recipe, event) {
   const product = kasirProductForRecipe(recipe);
   if (!isAdmin() || !product || applying.value || !supabase) return;
 
-  const imagePath = `${sharedRecipeArea.value}/${product.id}/${crypto.randomUUID()}.${extension}`;
+  const imagePath = `${sharedRecipeArea.value}/${product.id}/${crypto.randomUUID()}.webp`;
   const previousImagePath = String(product.image_url || "");
   let uploaded = false;
   applying.value = true;
   try {
+    const compressedImage = await compressRecipeMenuImage(file);
     const storage = supabase.storage.from(KASIR_MENU_IMAGE_BUCKET);
-    const { error: uploadError } = await storage.upload(imagePath, file, {
+    const { error: uploadError } = await storage.upload(imagePath, compressedImage, {
       cacheControl: "3600",
-      contentType: file.type,
+      contentType: "image/webp",
       upsert: false
     });
     if (uploadError) {
       const message = describeError(uploadError);
       if (message.toLowerCase().includes("row-level security")) {
         throw new Error(
-          `${message} Unggah gambar hanya tersedia untuk Admin. Pastikan policy bucket kasir-menu-images sudah diterapkan dari supabase_setup.sql.`
+          `${message} Pastikan policy bucket kasir-menu-images dari supabase_setup.sql versi terbaru sudah diterapkan.`
         );
       }
       throw uploadError;
@@ -2048,7 +2045,7 @@ async function uploadBaristaMenuImage(recipe, event) {
 
     uploaded = false;
     product.image_url = imagePath;
-    let status = `Gambar ${recipe.name} berhasil disimpan.`;
+    let status = `Gambar ${recipe.name} berhasil disimpan sebagai WebP (${Math.round(compressedImage.size / 1024)} KB).`;
     let statusType = "good";
     if (previousImagePath.startsWith(`${sharedRecipeArea.value}/${product.id}/`) &&
         previousImagePath !== imagePath) {
@@ -2839,6 +2836,9 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </section>
+      <p v-if="isAdmin() && !props.recipeImageUploadsEnabled" class="notice warning">
+        {{ translate("Unggah gambar resep saat ini tidak tersedia untuk outlet ini. Gambar yang sudah ada tetap tampil dan dapat dihapus.") }}
+      </p>
       <div class="toolbar card" :class="{ 'toolbar-barista': isSharedRecipeUser(), 'toolbar-admin': isAdmin() }">
         <label v-if="isTester()">
           {{ translate("Tanggal simulasi") }}
@@ -3069,16 +3069,21 @@ onBeforeUnmount(() => {
                       :src="getKasirProductImageUrl(kasirProductForRecipe(recipe).image_url)"
                       alt=""
                     />
-                    <label v-if="isAdmin()" class="secondary-button recipe-image-upload">
-                      <span>{{ translate(kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar") }}</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        :aria-label="`${translate('Unggah gambar')} ${recipe.name}`"
-                        :disabled="applying"
-                        @change="uploadBaristaMenuImage(recipe, $event)"
-                      />
-                    </label>
+                    <div v-if="isAdmin() && props.recipeImageUploadsEnabled" class="recipe-image-upload-group">
+                      <label class="secondary-button recipe-image-upload">
+                        <span>{{ translate(kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar") }}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          :aria-label="`${translate('Unggah gambar')} ${recipe.name}`"
+                          :disabled="applying"
+                          @change="uploadBaristaMenuImage(recipe, $event)"
+                        />
+                      </label>
+                      <small class="recipe-image-limit">
+                        {{ translate("Maks. 250 KB setelah kompresi.") }}
+                      </small>
+                    </div>
                     <button
                       v-if="isAdmin() && kasirProductForRecipe(recipe).image_url"
                       class="recipe-image-delete"
@@ -3087,7 +3092,7 @@ onBeforeUnmount(() => {
                       @click="removeBaristaMenuImage(recipe)"
                     >{{ translate("Hapus Gambar") }}</button>
                   </div>
-                  <span v-else class="muted">{{ translate("Produk belum tersinkron oleh Admin") }}</span>
+                  <span v-else class="muted">{{ translate("Produk belum tersedia karena belum disinkronkan.") }}</span>
                 </td>
                 <td v-if="isAdmin() || isTester() || isBarista() || isKitchen()">
                   <div class="recipe-actions">
@@ -3865,6 +3870,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-image-preview { width: 100%; height: 88px; border-radius: 8px; object-fit: cover; background: #e8f4f0; }
 .recipe-image-upload { position: relative; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; overflow: hidden; padding: 6px 10px; white-space: nowrap; }
 .recipe-image-upload input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
+.recipe-image-upload-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.recipe-image-limit { max-width: 180px; color: #64748b; font-size: .75rem; line-height: 1.35; }
 .recipe-image-delete { min-height: 36px; padding: 6px 10px; border: 1px solid #e8caca; border-radius: 8px; background: #fff6f6; color: #a33; font: inherit; font-size: .86rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .recipe-image-delete:hover:not(:disabled) { background: #f7e5e5; }
 .recipe-image-delete:disabled { cursor: not-allowed; opacity: .55; }

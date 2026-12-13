@@ -269,7 +269,7 @@ function receiptSectionStyle(sectionId) {
             : translate("Diskon/Promo menutup seluruh transaksi. Konfirmasi untuk menyimpan pesanan.") }}
         </div>
         <div v-else-if="!paymentMethods.length" class="kasir-payment-state">
-          {{ translate("Belum ada metode pembayaran aktif. Minta Admin menambahkan metode pembayaran.") }}
+          {{ translate("Belum ada metode pembayaran aktif. Pengaturan metode pembayaran perlu dilengkapi sebelum transaksi dapat diproses.") }}
         </div>
         <div v-else class="kasir-payment-methods" role="group" :aria-label="translate('Metode pembayaran')">
           <button
@@ -335,7 +335,7 @@ function receiptSectionStyle(sectionId) {
             <p>{{ translate("Minta pelanggan memindai QR ini, lalu pastikan pembayaran berhasil sebelum mengonfirmasi pesanan.") }}</p>
           </template>
           <p v-else class="kasir-payment-error" role="alert">
-            {{ translate("Gambar QR metode ini belum tersedia. Minta Admin memperbaruinya sebelum checkout.") }}
+            {{ translate("Gambar QR untuk metode ini belum tersedia. Pilih metode lain atau perbarui gambar QR sebelum checkout.") }}
           </p>
         </section>
 
