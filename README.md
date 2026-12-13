@@ -1,6 +1,40 @@
-# KoPinisi Hub v0.4 · Ruang Kerja Tim KoPinisi
+# CTI POS - Connected Transactions & Inventory Point Of Sales
 
-## Perubahan pada versi ini
+CTI POS menghubungkan Point of Sales, inventory, resep, jadwal, absensi, dan laporan dalam satu aplikasi. Data operasional tersimpan di Supabase; draft inventory dan simulasi Testing tetap lokal di browser.
+
+## Tutorial penggunaan aplikasi
+
+### 1. Login dan masuk ke outlet
+- Login memakai email dan password akun yang sudah dibuat oleh Admin atau Superadmin.
+- Superadmin memilih outlet yang akan dikelola. Role lain masuk ke outlet yang ditetapkan untuk akunnya.
+- Setelah login, role Kasir langsung membuka halaman Kasir; role lain masuk ke Dashboard.
+
+### 2. Persiapan operasional oleh Admin/Superadmin
+1. Buka **Kelola Akun** untuk membuat akun dan menetapkan role. Admin dapat mengelola akun operasional; hanya Superadmin yang dapat memberi role Testing/Superadmin atau mengelola outlet.
+2. Buka **Jadwal Shift** untuk mengunggah atau menyesuaikan jadwal mingguan. Jadwal menentukan tahap inventory yang dapat diisi oleh Waiter, Barista, dan Kitchen.
+3. Buka **Kelola Barang** untuk memeriksa katalog per area. Waiter, Barista, dan Kitchen juga dapat menambah atau menghapus barang di area masing-masing. Perubahan nama dan satuan barang yang sudah ada hanya untuk Admin/Superadmin.
+4. Buka **Resep** untuk menyiapkan resep serta pemakaian bahan. Admin/Superadmin mengelola resep; Barista dan Kitchen melihat resep sesuai areanya.
+5. Atur kategori, metode pembayaran, dan pengaturan POS lain sebelum transaksi pertama. Pengaturan Tax dan Additional Fee hanya dapat diubah Superadmin.
+
+### 3. Alur harian Waiter, Barista, dan Kitchen
+1. Buka **Absensi** untuk Clock In/Clock Out sesuai kebutuhan. Aplikasi menggunakan kamera dan lokasi perangkat saat proses absensi.
+2. Periksa shift di **Jadwal Shift**, lalu buka **Daily Inventory**. Akun staf bekerja pada area masing-masing dan hanya dapat mengisi tahap yang diizinkan jadwal.
+3. Isi nilai stok/pergerakan pada kolom yang tersedia. Draft tersimpan otomatis di browser; tekan **Submit** agar inventory disimpan ke Supabase dan dibagikan ke aplikasi.
+4. Di Daily Inventory Barista, gunakan pencarian untuk menemukan barang atau menambahkan nama barang baru. Penghapusan barang tetap dilakukan lewat **Kelola Barang**.
+5. Gunakan **Request Order** untuk membuat pesan pemesanan dari katalog. Aplikasi menyiapkan draft WhatsApp; pengguna memilih tujuan dan mengirimkannya sendiri.
+6. Barista dan Kitchen dapat memproses **Pesanan** yang masuk. Periksa **History** untuk melihat catatan inventory yang sudah tersimpan.
+
+### 4. Alur transaksi Kasir
+1. Login dengan akun ber-role Kasir untuk membuka halaman POS.
+2. Ketuk produk untuk memasukkannya ke keranjang, periksa jumlah dan total, lalu pilih metode pembayaran.
+3. Untuk pembayaran tunai, catat uang yang diterima; untuk QR statis, periksa pembayaran secara manual sebelum mengonfirmasi pesanan.
+4. Reservasi, Open Bill, refund, dan penutupan shift tersedia dari halaman Kasir sesuai kontrol yang ditampilkan. Akun Kasir tidak mengelola katalog inventory.
+
+### 5. History, laporan, dan Testing
+- **History** menampilkan catatan yang tersimpan. Admin/Superadmin dan Testing dapat memilih area serta menggunakan fitur ekspor yang tersedia.
+- Akun Testing dipakai untuk simulasi. Perubahan inventory, resep, dan penjualan simulasi disimpan lokal di browser dan tidak mengubah data operasional Supabase.
+
+## Fitur dan aturan aplikasi
 - Timestamp submit dirancang menggunakan waktu server PostgreSQL (`now()`), melalui kolom `submitted_at` dan trigger.
 - UI menampilkan sumber timestamp: server atau perangkat demo.
 - Sesi login Supabase dipulihkan otomatis saat halaman dimuat ulang; role selain Kasir berakhir otomatis 2 jam setelah login, sedangkan sesi Kasir tidak memiliki batas waktu aplikasi. Tombol Keluar tetap mengakhiri sesi.
@@ -16,10 +50,10 @@
 - Saat berpindah menu, aplikasi menampilkan status memuat lalu mengambil ulang katalog dan inventory dari Supabase; draft inventory yang belum disubmit tetap dipertahankan secara lokal.
 - Request Order memasukkan satuan barang ke template WhatsApp; aplikasi membuka draft agar pengguna memilih tujuan chat dan mengirimkannya sendiri.
 - Tanggal inventory dikunci ke hari berjalan zona waktu Asia/Jakarta; database juga menolak tanggal lain.
-- Supabase Edge Function mengelola bootstrap admin pertama dan perubahan role akun; halaman Kelola Akun hanya untuk Superadmin.
+- Supabase Edge Function mengelola bootstrap Admin pertama dan perubahan role akun. Admin dan Superadmin dapat membuka Kelola Akun; hanya Superadmin yang dapat memberi atau mengubah role Superadmin/Testing.
 - Superadmin mendapat akses Admin dan dapat mengelola role Superadmin. Admin tidak dapat menaikkan akun menjadi Superadmin atau mengubah akun Superadmin; akun istimewa terakhir tidak dapat diturunkan.
 - Admin dapat melihat preview tarif Tax dan Additional Fee dalam mode abu-abu; hanya Superadmin yang dapat mengubahnya. RLS Supabase juga menolak perubahan dari Admin.
-- Menu Diskon/Promo dikelola Superadmin dan tampil sebagai preview untuk Admin. Kasir memasukkan satu kode per transaksi; jenis promo mencakup diskon persentase, Beli X Dapat Y, dan hadiah bertingkat minimal belanja. Checkout memvalidasi kode serta produk hadiah di Supabase, menghitung Tax/Additional Fee setelah diskon, dan menyimpan snapshot untuk nota, riwayat, pembukuan, serta refund.
+- Admin dan Superadmin dapat mengelola Diskon/Promo. Kasir memasukkan satu kode per transaksi; jenis promo mencakup diskon persentase, Beli X Dapat Y, dan hadiah bertingkat minimal belanja. Checkout memvalidasi kode serta produk hadiah di Supabase, menghitung Tax/Additional Fee setelah diskon, dan menyimpan snapshot untuk nota, riwayat, pembukuan, serta refund.
 - Role Kasir membuka POS Kasir secara otomatis setelah login; data POS memakai PostgreSQL Supabase dengan RLS dan fungsi checkout transaksional.
 - Pengaturan Metode Pembayaran dapat memilih tanpa perilaku tambahan, tunai dengan numpad/kembalian, atau QR statis dengan gambar per metode. Kasir menampilkan QR dan nominal tagihan; kasir tetap harus memeriksa pembayaran sebelum mengonfirmasi pesanan. QRIS dinamis/webhook belum diaktifkan sampai provider dipilih. Fitur gambar QR memerlukan `supabase_setup.sql` dan Edge Function `manage-users` versi terbaru.
 - POS Kasir memiliki tab Reservasi untuk mencatat nama, waktu, jumlah orang, tempat/ruangan, minimal order, DP, kontak opsional, dan mode Close Bill/Open Bill. Close Bill mencatat progres setiap checkout; Open Bill menyimpan beberapa keranjang secara persisten tanpa membuat penjualan atau mengurangi stok, lalu menggabungkannya ke satu checkout akhir. Pesanan yang checkout dari keranjang terhubung ke reservasi yang sama dijumlahkan untuk target minimal order, termasuk transaksi terpisah/split bill. Progres target menghitung DP yang diterima, pesanan tersimpan, dan pembayaran pesanan setelah refund tanpa menghitung DP dua kali. DP dicatat ke metode pembayaran dan shift, lalu otomatis mengurangi checkout berikutnya; sisa tagihan dibayar dengan metode biasa.
