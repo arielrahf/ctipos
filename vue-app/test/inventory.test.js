@@ -11,6 +11,7 @@ import {
   buildInventoryStockTrend,
   calcStockEnding,
   createInventoryItems,
+  filterInventoryItemEntries,
   formatSignedVariance,
   getInventoryShiftAccess,
   inventoryExportColumnDescriptors,
@@ -607,6 +608,30 @@ test("Barista physical closing variance and middle columns match inventory rules
   assert.deepEqual(
     inventoryColumns("barista", "Middle").map(column => column.key),
     ["name", "in", "out", "unpredicted_out", "waste", "test_product"]
+  );
+});
+
+test("inventory item search matches partial names without losing source row indexes", () => {
+  const items = [
+    { name: "Susu Oat" },
+    { name: "Air Mineral" },
+    { name: "Air Mineral 330 ML" }
+  ];
+
+  assert.deepEqual(
+    filterInventoryItemEntries(items, " air mineral ").map(({ item, index }) => ({
+      name: item.name,
+      index
+    })),
+    [
+      { name: "Air Mineral", index: 1 },
+      { name: "Air Mineral 330 ML", index: 2 }
+    ]
+  );
+  assert.deepEqual(filterInventoryItemEntries(items, "tidak ada"), []);
+  assert.deepEqual(
+    filterInventoryItemEntries(items, "").map(entry => entry.index),
+    [0, 1, 2]
   );
 });
 

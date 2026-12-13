@@ -1580,10 +1580,17 @@ before update on public.barista_recipes_shared
 for each row execute function public.guard_shared_recipe_area_updates();
 
 drop policy if exists "admin users can insert inventory catalog" on public.inventory_catalog_items;
-create policy "admin users can insert inventory catalog"
+drop policy if exists "catalog roles can insert inventory catalog" on public.inventory_catalog_items;
+create policy "catalog roles can insert inventory catalog"
 on public.inventory_catalog_items for insert
 to authenticated with check (
-  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+    or (
+      lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('waiter', 'kitchen', 'barista')
+      and area = lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
+    )
+  )
   and updated_by = auth.uid()
 );
 
@@ -1599,10 +1606,15 @@ with check (
 );
 
 drop policy if exists "admin users can delete inventory catalog" on public.inventory_catalog_items;
-create policy "admin users can delete inventory catalog"
+drop policy if exists "catalog roles can delete inventory catalog" on public.inventory_catalog_items;
+create policy "catalog roles can delete inventory catalog"
 on public.inventory_catalog_items for delete
 to authenticated using (
   lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  or (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('waiter', 'kitchen', 'barista')
+    and area = lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''))
+  )
 );
 
 drop policy if exists "admin users can read inventory catalog source state" on public.inventory_catalog_source_state;

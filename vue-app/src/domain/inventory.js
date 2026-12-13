@@ -45,6 +45,17 @@ export function sortInventoryItemsByName(items) {
   );
 }
 
+export function filterInventoryItemEntries(items, searchTerm) {
+  const entries = Array.isArray(items)
+    ? items.map((item, index) => ({ item, index }))
+    : [];
+  const query = String(searchTerm || "").trim().toLocaleLowerCase("id-ID");
+  if (!query) return entries;
+  return entries.filter(({ item }) =>
+    String(item?.name || "").toLocaleLowerCase("id-ID").includes(query)
+  );
+}
+
 export function getInventoryShiftAccess({
   role,
   date,

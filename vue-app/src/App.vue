@@ -21,6 +21,8 @@ import {
 import { getPageIdFromPath, getPagePath } from "./domain/pageNavigation.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
 import { claimPreparationOrderNotice } from "./domain/preparationOrders.js";
+import { getInventoryCatalogManagedAreas } from "./domain/inventoryCatalogPermissions.js";
+import { filterInventoryItemEntries } from "./domain/inventory.js";
 import {
   createInventoryRecipeUsageSet,
   isInventoryRecipeUsed
@@ -122,7 +124,7 @@ const pages = [
   { id: "salesUpload", label: "Upload Penjualan", roles: ["tester"] },
   { id: "history", label: "History" },
   { id: "bookkeeping", label: "Pembukuan", roles: ["admin"] },
-  { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester"] },
+  { id: "catalog", label: "Kelola Barang", roles: ["admin", "tester", "waiter", "kitchen", "barista"] },
   { id: "users", label: "Kelola Akun", roles: ["admin", "superadmin"] },
   { id: "outletProfile", label: "Kelola Outlet", roles: ["superadmin"] },
   { id: "receiptSettings", label: "Pengaturan Struk", roles: ["superadmin"] },
@@ -186,6 +188,7 @@ const selectedArea = ref("waiter");
 const catalogArea = ref("waiter");
 const catalogRows = ref([]);
 const catalogOriginalRows = ref([]);
+const catalogSearchQuery = ref("");
 const catalogRecipeUsedItems = ref(new Set());
 const catalogRecipeUsageError = ref("");
 const newItemName = ref("");
@@ -406,6 +409,19 @@ const managementPages = computed(() =>
 );
 const isAdmin = computed(() => role.value === "admin" || role.value === "superadmin");
 const isTester = computed(() => role.value === "tester");
+const manageableCatalogAreas = computed(() =>
+  getInventoryCatalogManagedAreas(role.value, areas)
+);
+const canManageCatalog = computed(() => manageableCatalogAreas.value.length > 0);
+const canManageSelectedCatalogArea = computed(() =>
+  manageableCatalogAreas.value.includes(catalogArea.value)
+);
+const visibleCatalogAreas = computed(() =>
+  canManageCatalog.value ? manageableCatalogAreas.value : areas
+);
+const visibleCatalogRows = computed(() =>
+  filterInventoryItemEntries(catalogRows.value, catalogSearchQuery.value)
+);
 const canSelectArea = computed(() => isAdmin.value || isTester.value);
 const dashboardAveragePerMenu = computed(() => {
   const itemsSold = dashboardSales.value.items_sold;
@@ -908,6 +924,9 @@ async function loadActivePage() {
     outletAccessError.value
   ) return;
   if (activePage.value === "catalog") {
+    if (manageableCatalogAreas.value.length === 1) {
+      catalogArea.value = manageableCatalogAreas.value[0];
+    }
     await loadCatalog();
   } else if (activePage.value === "dashboard") {
     await loadDashboard();
@@ -2260,8 +2279,9 @@ async function bootstrapAdmin() {
 }
 
 async function changeCatalogArea(area) {
-  if (!areas.includes(area)) return;
+  if (!visibleCatalogAreas.value.includes(area)) return;
   catalogArea.value = area;
+  catalogSearchQuery.value = "";
   await loadCatalog(area);
 }
 
@@ -2783,7 +2803,7 @@ function stopRealtime() {
 }
 
 function addCatalogItem() {
-  if (!isAdmin.value) return;
+  if (!canManageSelectedCatalogArea.value) return;
   const name = newItemName.value.trim();
   const normalizedName = name.toLocaleLowerCase("id-ID");
   if (!name) {
@@ -2812,7 +2832,7 @@ function addCatalogItem() {
 }
 
 function removeCatalogItem(index) {
-  if (!isAdmin.value) return;
+  if (!canManageSelectedCatalogArea.value) return;
   const removedItem = catalogRows.value[index];
   if (removedItem?.id) {
     const deletedIds = new Set(deletedCatalogIds.value.get(catalogArea.value) || []);
@@ -2870,7 +2890,7 @@ function syncBaristaDraftNames(previousItems, updatedItems, testing) {
 }
 
 async function saveCatalog() {
-  if (!isAdmin.value || !user.value || catalogPending.value) return;
+  if (!canManageSelectedCatalogArea.value || !user.value || catalogPending.value) return;
   catalogPending.value = true;
   pageError.value = "";
   const normalizedNames = catalogRows.value.map(item =>
@@ -2891,7 +2911,7 @@ async function saveCatalog() {
   const previousItems = catalogOriginalRows.value.map(item => ({ ...item }));
 
   try {
-    const updates = items.filter(item => item.id);
+    const updates = isAdmin.value ? items.filter(item => item.id) : [];
     const additions = items.filter(item => !item.id).map(item => ({
       area: item.area,
       name: item.name,
@@ -3979,7 +3999,7 @@ onUnmounted(() => {
               <p class="eyebrow">{{ translate("KATALOG INVENTORY") }}</p>
               <h1>{{ translate("Kelola Barang") }}</h1>
               <p class="muted">
-                {{ translate(isAdmin ? "Perubahan disimpan ke katalog bersama." : "Katalog mengikuti pembaruan bersama dan bersifat hanya-baca.") }}
+                {{ translate(canManageCatalog ? "Perubahan disimpan ke katalog bersama." : "Katalog mengikuti pembaruan bersama dan bersifat hanya-baca.") }}
               </p>
             </div>
           </div>
@@ -3991,7 +4011,7 @@ onUnmounted(() => {
           </p>
           <div class="area-tabs" role="group" aria-label="Pilih area katalog">
             <button
-              v-for="area in areas"
+              v-for="area in visibleCatalogAreas"
               :key="area"
               type="button"
               :class="{ active: catalogArea === area }"
@@ -4001,41 +4021,53 @@ onUnmounted(() => {
             </button>
           </div>
           <section class="card catalog-card">
-            <form v-if="isAdmin" class="catalog-add" @submit.prevent="addCatalogItem">
+            <form v-if="canManageSelectedCatalogArea" class="catalog-add" @submit.prevent="addCatalogItem">
               <input v-model="newItemName" aria-label="Nama barang baru" placeholder="Nama barang baru" maxlength="120" />
               <input v-model="newItemUnit" aria-label="Satuan barang baru" placeholder="Satuan (boleh kosong)" maxlength="40" />
               <button class="secondary-button" type="submit">Tambah barang</button>
             </form>
+            <label class="catalog-search">
+              <span>{{ translate("Cari nama barang") }}</span>
+              <input
+                v-model="catalogSearchQuery"
+                type="search"
+                :aria-label="translate('Cari nama barang')"
+                :placeholder="translate('Cari nama barang...')"
+                :disabled="pagePending"
+              />
+            </label>
             <p v-if="pagePending" class="muted">Memuat katalog...</p>
             <div v-else class="table-scroll">
               <table>
                 <thead>
-                  <tr><th>Nama Barang</th><th>Satuan</th><th v-if="isAdmin">Aksi</th></tr>
+                  <tr><th>Nama Barang</th><th>Satuan</th><th v-if="canManageSelectedCatalogArea">Aksi</th></tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(item, index) in catalogRows" :key="item.id || `new-${index}`">
+                  <tr v-for="entry in visibleCatalogRows" :key="entry.item.id || `new-${entry.index}`">
                     <td>
                       <input
-                        v-model="item.name"
-                        :aria-label="`Nama barang ${index + 1}`"
-                        :class="{ 'catalog-recipe-used': isCatalogRecipeUsed(item.name) }"
-                        :title="isCatalogRecipeUsed(item.name) ? 'Digunakan dalam resep' : undefined"
+                        v-model="entry.item.name"
+                        :aria-label="`Nama barang ${entry.index + 1}`"
+                        :class="{ 'catalog-recipe-used': isCatalogRecipeUsed(entry.item.name) }"
+                        :title="isCatalogRecipeUsed(entry.item.name) ? 'Digunakan dalam resep' : undefined"
                         maxlength="120"
                         :disabled="!isAdmin"
                       />
                     </td>
-                    <td><input v-model="item.unit" :aria-label="`Satuan barang ${index + 1}`" maxlength="40" :disabled="!isAdmin" /></td>
-                    <td v-if="isAdmin"><button class="text-button" type="button" @click="removeCatalogItem(index)">Hapus</button></td>
+                    <td><input v-model="entry.item.unit" :aria-label="`Satuan barang ${entry.index + 1}`" maxlength="40" :disabled="!isAdmin" /></td>
+                    <td v-if="canManageSelectedCatalogArea"><button class="text-button" type="button" @click="removeCatalogItem(entry.index)">Hapus</button></td>
                   </tr>
-                  <tr v-if="!catalogRows.length">
-                    <td :colspan="isAdmin ? 3 : 2" class="empty-cell">Belum ada barang di katalog area ini.</td>
+                  <tr v-if="!visibleCatalogRows.length">
+                    <td :colspan="canManageSelectedCatalogArea ? 3 : 2" class="empty-cell">
+                      {{ catalogRows.length ? translate("Tidak ada barang yang cocok dengan pencarian.") : translate("Katalog area ini belum memiliki barang.") }}
+                    </td>
                   </tr>
                 </tbody>
               </table>
             </div>
             <div class="save-row">
-              <span class="muted">{{ catalogRows.length }} barang</span>
-              <button v-if="isAdmin" class="primary-button" type="button" :disabled="catalogPending" @click="saveCatalog">
+              <span class="muted">{{ visibleCatalogRows.length }} / {{ catalogRows.length }} {{ translate("barang ditampilkan") }}</span>
+              <button v-if="canManageSelectedCatalogArea" class="primary-button" type="button" :disabled="catalogPending" @click="saveCatalog">
                 {{ catalogPending ? "Menyimpan..." : "Simpan perubahan" }}
               </button>
             </div>
@@ -4061,6 +4093,16 @@ onUnmounted(() => {
   background: #e2f5e8 !important;
   color: #17613a !important;
 }
+.catalog-search {
+  display: grid;
+  width: min(360px, 100%);
+  gap: 6px;
+  margin-bottom: 14px;
+  color: #53656c;
+  font-size: 12px;
+  font-weight: 650;
+}
+.catalog-search input { min-height: 38px; }
 .language-control {
   position: relative;
   display: inline-flex;

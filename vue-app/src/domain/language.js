@@ -65,6 +65,16 @@ const translations = {
     "zona waktu Asia/Jakarta": "Asia/Jakarta time zone",
     "Pilih area inventory": "Select inventory area",
     "Atur kolom": "Manage columns",
+    "Cari nama barang": "Search item name",
+    "Cari nama barang...": "Search item name...",
+    "Untuk menghapus barang, buka Kelola Barang.": "To delete an item, open Manage Inventory.",
+    "Tambah barang baru:": "Add new item:",
+    "Tidak ada barang yang cocok dengan pencarian.": "No items match this search.",
+    "barang ditampilkan": "items shown",
+    "Satuan (boleh kosong)": "Unit (optional)",
+    "Tambah barang": "Add item",
+    "Nama barang maksimal 120 karakter.": "Item name must be 120 characters or fewer.",
+    "Barang tersebut sudah ada di katalog Barista.": "That item already exists in the Barista catalog.",
     "Perubahan berlaku untuk semua akun di area ini. Nama Barang tetap di posisi pertama.": "Changes apply to all accounts in this area. Item Name stays in the first position.",
     "Tipe kolom baru": "New column type",
     "Tata kolom ini digunakan bersama. Mode Testing hanya dapat melihat konfigurasinya.": "This column layout is shared. Testing mode can only view its configuration.",
@@ -1650,6 +1660,7 @@ export function translate(value) {
   const exactTranslation = translations.en[text];
   if (exactTranslation) return exactTranslation;
   const errorPrefixes = [
+    ["Gagal menambahkan barang: ", "Failed to add item: "],
     ["Pembukuan gagal dimuat: ", "Failed to load bookkeeping: "],
     ["Grafik tahunan gagal dimuat: ", "Failed to load annual chart: "],
     ["Ekspor laporan bulanan gagal: ", "Failed to export monthly report: "],
@@ -1778,6 +1789,7 @@ export function translate(value) {
     return `Failed to ${verbs[simpleFailedAction[1]]} ${translate(simpleFailedAction[2])}: ${simpleFailedAction[3]}`;
   }
   const simpleErrors = [
+    [/^Barang "(.+)" ditambahkan ke katalog Barista\.$/, 'Item "$1" added to the Barista catalog.'],
     [/^Orientasi landscape gagal diterapkan: (.+)$/, "Failed to apply landscape orientation: $1"],
     [/^Outlet "(.+)" berhasil dihapus\.$/, 'Outlet "$1" deleted successfully.'],
     [/^Lokasi perangkat ditampilkan/, "Your device location is shown on the map."],

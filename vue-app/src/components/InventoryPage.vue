@@ -6,6 +6,7 @@ import {
   buildInventoryHistoryRecords,
   calcStockEnding,
   createInventoryItems,
+  filterInventoryItemEntries,
   formatSignedVariance,
   getInventoryShiftAccess,
   inventoryColumns,
@@ -31,6 +32,7 @@ import {
 import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
+import { getInventoryCatalogManagedAreas } from "../domain/inventoryCatalogPermissions.js";
 
 const props = defineProps({
   user: { type: Object, required: true },
@@ -61,6 +63,9 @@ const recipeOutApplied = ref({});
 const newColumnLabel = ref("");
 const newColumnType = ref("text");
 const columnSaving = ref(false);
+const baristaSearchQuery = ref("");
+const baristaNewItemUnit = ref("");
+const baristaItemSaving = ref(false);
 const scheduleByDate = ref({});
 const closingSubmitted = ref(false);
 const submittedAt = ref("");
@@ -84,7 +89,28 @@ const shiftsAccess = computed(() => getInventoryShiftAccess({
   scheduleSettings: props.scheduleSettings
 }));
 const customColumns = computed(() => columnLayout.value.filter(column => column.custom));
-const canManageColumns = computed(() => props.role !== "tester");
+const canManageColumns = computed(() => props.role !== "tester" && props.selectedArea !== "barista");
+const canAddBaristaCatalogItem = computed(() =>
+  !props.isTester &&
+  props.selectedArea === "barista" &&
+  getInventoryCatalogManagedAreas(props.role, [props.selectedArea]).includes(props.selectedArea)
+);
+const baristaSearchName = computed(() => baristaSearchQuery.value.trim());
+const baristaSearchHasExactMatch = computed(() => {
+  const searchName = baristaSearchName.value.toLocaleLowerCase("id-ID");
+  return Boolean(searchName) && catalog.value.some(item =>
+    String(item.name || "").trim().toLocaleLowerCase("id-ID") === searchName
+  );
+});
+const showBaristaAddItem = computed(() =>
+  canAddBaristaCatalogItem.value &&
+  Boolean(baristaSearchName.value) &&
+  !baristaSearchHasExactMatch.value
+);
+const visibleItemEntries = computed(() => filterInventoryItemEntries(
+  items.value,
+  props.selectedArea === "barista" ? baristaSearchQuery.value : ""
+));
 const columns = computed(() => {
   const builtIn = inventoryColumns(props.selectedArea, selectedShift.value);
   return orderInventoryColumns(
@@ -583,6 +609,48 @@ function editItem(index, field, value) {
   persistDraft();
 }
 
+async function addBaristaCatalogItem() {
+  if (!showBaristaAddItem.value || baristaItemSaving.value) return;
+  const name = baristaSearchName.value;
+  if (name.length > 120) {
+    loadError.value = "Nama barang maksimal 120 karakter.";
+    return;
+  }
+  if (baristaSearchHasExactMatch.value) {
+    loadError.value = "Barang tersebut sudah ada di katalog Barista.";
+    return;
+  }
+
+  baristaItemSaving.value = true;
+  loadError.value = "";
+  try {
+    const sortOrder = catalog.value.reduce(
+      (maximum, item) => Math.max(maximum, Number(item.sort_order) || 0),
+      -1
+    ) + 1;
+    const { error } = await supabase
+      .from("inventory_catalog_items")
+      .insert({
+        area: "barista",
+        name,
+        unit: baristaNewItemUnit.value.trim(),
+        sort_order: sortOrder,
+        updated_by: props.user.id
+      });
+    if (error) throw error;
+
+    baristaNewItemUnit.value = "";
+    await loadInventory();
+    if (loadError.value) return;
+    statusMessage.value = `Barang "${name}" ditambahkan ke katalog Barista.`;
+  } catch (error) {
+    console.error("Gagal menambahkan barang Barista:", error);
+    loadError.value = `Gagal menambahkan barang: ${error.message}`;
+  } finally {
+    baristaItemSaving.value = false;
+  }
+}
+
 function autoFill() {
   if (selectedShift.value !== "Closing") {
     statusMessage.value = "Auto Fill Stock Akhir hanya tersedia di Closing.";
@@ -640,7 +708,8 @@ async function addCustomColumn() {
 }
 
 function moveColumn(draggedKey, targetKey) {
-  if (!draggedKey || draggedKey === "name" || draggedKey === targetKey || columnSaving.value) return;
+  if (!canManageColumns.value || !draggedKey || draggedKey === "name" ||
+    draggedKey === targetKey || columnSaving.value) return;
   const keys = columnLayout.value.map(column => column.key);
   const from = keys.indexOf(draggedKey);
   const to = keys.indexOf(targetKey);
@@ -842,6 +911,11 @@ watch(
   () => [props.selectedArea, props.role, props.user.id],
   () => void loadInventory()
 );
+watch(() => props.selectedArea, area => {
+  if (area === "barista") return;
+  baristaSearchQuery.value = "";
+  baristaNewItemUnit.value = "";
+});
 watch(selectedDate, date => {
   if (props.isTester) localStorage.setItem("diw_v02_inventory_operational_date", date);
 });
@@ -936,7 +1010,34 @@ onUnmounted(() => {
     <p v-if="pending" class="muted">{{ translate("Memuat inventory...") }}</p>
 
     <section v-else class="card inventory-card">
-      <div v-if="canManageColumns" class="column-controls">
+      <div v-if="selectedArea === 'barista'" class="barista-inventory-tools">
+        <label class="barista-search-field">
+          <span>{{ translate("Cari nama barang") }}</span>
+          <input
+            v-model="baristaSearchQuery"
+            type="search"
+            maxlength="120"
+            :aria-label="translate('Cari nama barang')"
+            :placeholder="translate('Cari nama barang...')"
+            :disabled="pending"
+          />
+          <small class="muted">{{ translate("Untuk menghapus barang, buka Kelola Barang.") }}</small>
+        </label>
+        <form v-if="showBaristaAddItem" class="barista-add-item-form" @submit.prevent="addBaristaCatalogItem">
+          <span class="muted">{{ translate("Tambah barang baru:") }} {{ baristaSearchName }}</span>
+          <input
+            v-model="baristaNewItemUnit"
+            :aria-label="translate('Satuan (boleh kosong)')"
+            :placeholder="translate('Satuan (boleh kosong)')"
+            maxlength="40"
+            :disabled="baristaItemSaving"
+          />
+          <button class="secondary-button" type="submit" :disabled="baristaItemSaving">
+            {{ baristaItemSaving ? translate("Menyimpan...") : translate("Tambah barang") }}
+          </button>
+        </form>
+      </div>
+      <div v-else-if="canManageColumns" class="column-controls">
         <div>
           <strong>{{ translate("Atur kolom") }} {{ translate(areaLabels[selectedArea]) }}</strong>
           <p class="muted">{{ translate("Perubahan berlaku untuk semua akun di area ini. Nama Barang tetap di posisi pertama.") }}</p>
@@ -972,15 +1073,15 @@ onUnmounted(() => {
               <th
                 v-for="(column, columnIndex) in columns"
                 :key="column.key"
-                :draggable="column.key !== 'name' && !columnSaving"
-                :class="{ 'column-dragging': column.key !== 'name' }"
+                :draggable="selectedArea !== 'barista' && column.key !== 'name' && !columnSaving"
+                :class="{ 'column-dragging': selectedArea !== 'barista' && column.key !== 'name' }"
                 @dragstart="handleColumnDragStart($event, column)"
                 @dragover.prevent
                 @drop="handleColumnDrop($event, column)"
               >
                 <div class="inventory-column-heading">
                   <span>{{ translate(column.label) }}</span>
-                  <span v-if="column.key !== 'name'" class="column-actions">
+                  <span v-if="column.key !== 'name' && selectedArea !== 'barista'" class="column-actions">
                     <button
                       type="button"
                       :aria-label="translate(`Geser ${column.label} ke kiri`)"
@@ -1010,55 +1111,55 @@ onUnmounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(item, index) in items" :key="item.name">
+            <tr v-for="entry in visibleItemEntries" :key="entry.item.name">
               <td v-for="column in columns" :key="column.key">
                 <span v-if="column.key === 'name'">
                   <span
                     class="inventory-item-name"
-                    :class="{ 'inventory-item-name--recipe': isRecipeUsedItem(item.name) }"
-                    :title="isRecipeUsedItem(item.name) ? translate('Digunakan dalam resep') : undefined"
+                    :class="{ 'inventory-item-name--recipe': isRecipeUsedItem(entry.item.name) }"
+                    :title="isRecipeUsedItem(entry.item.name) ? translate('Digunakan dalam resep') : undefined"
                   >
-                    {{ item.name }}
+                    {{ entry.item.name }}
                   </span>
-                  <small v-if="catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit" class="unit-label">
-                    {{ catalog.find(row => row.name === item.name)?.unit || item.recipe_out_unit }}
+                  <small v-if="catalog.find(row => row.name === entry.item.name)?.unit || entry.item.recipe_out_unit" class="unit-label">
+                    {{ catalog.find(row => row.name === entry.item.name)?.unit || entry.item.recipe_out_unit }}
                   </small>
                 </span>
                 <span v-else-if="selectedShift === 'Closing' && column.key === 'spoiled'">
-                  {{ formatSignedVariance(item.spoiled) || "—" }}
+                  {{ formatSignedVariance(entry.item.spoiled) || "—" }}
                 </span>
                 <input
                   v-else-if="column.type === 'text' || column.key === 'note' || column.key === 'order'"
-                  :value="item[column.key]"
-                  :aria-label="translate(`${column.label} ${item.name}`)"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (isToken(item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
-                  @input="editItem(index, column.key, $event.target.value)"
+                  :value="entry.item[column.key]"
+                  :aria-label="translate(`${column.label} ${entry.item.name}`)"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(entry.item)) || (isToken(entry.item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
+                  @input="editItem(entry.index, column.key, $event.target.value)"
                 />
                 <input
                   v-else
-                  :value="Number(item[column.key]) === 0 ? '' : item[column.key]"
+                  :value="Number(entry.item[column.key]) === 0 ? '' : entry.item[column.key]"
                   type="number"
                   min="0"
                   step="any"
-                  :aria-label="translate(`${column.label} ${item.name}`)"
-                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
-                  @input="editItem(index, column.key, $event.target.value)"
+                  :aria-label="translate(`${column.label} ${entry.item.name}`)"
+                  :disabled="isReadOnly || (column.key === 'out' && isRecipeOutLocked(entry.item)) || (selectedShift === 'Closing' && column.key === 'opening') || (selectedShift === 'Opening' && column.key === 'ending') || (selectedShift === 'Closing' && column.key === 'spoiled') || (isToken(entry.item) && ['in', 'out', 'unpredicted_out', 'waste', 'test_product', 'spoiled'].includes(column.key))"
+                  @input="editItem(entry.index, column.key, $event.target.value)"
                 />
-                <small v-if="column.key === 'out' && isRecipeOutLocked(item)" class="recipe-out-lock">
+                <small v-if="column.key === 'out' && isRecipeOutLocked(entry.item)" class="recipe-out-lock">
                   {{ translate("Otomatis dari resep") }}
                 </small>
               </td>
             </tr>
             <tr v-if="!items.length">
               <td :colspan="columns.length" class="empty-cell">
-                {{ translate("Katalog area ini belum memiliki barang.") }}
+                {{ items.length ? translate("Tidak ada barang yang cocok dengan pencarian.") : translate("Katalog area ini belum memiliki barang.") }}
               </td>
             </tr>
           </tbody>
         </table>
       </div>
       <p class="muted inventory-footnote">
-        {{ items.length }} {{ translate("barang") }} · {{ translate("draft tersimpan otomatis di browser sebelum disubmit.") }}
+        {{ visibleItemEntries.length }} / {{ items.length }} {{ translate("barang ditampilkan") }} · {{ translate("draft tersimpan otomatis di browser sebelum disubmit.") }}
       </p>
     </section>
   </section>
@@ -1072,5 +1173,35 @@ onUnmounted(() => {
   background: #e2f5e8;
   color: #17613a;
   font-weight: 700;
+}
+
+.barista-inventory-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.barista-search-field {
+  display: grid;
+  min-width: min(320px, 100%);
+  gap: 6px;
+  color: #53656c;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.barista-search-field input,
+.barista-add-item-form input {
+  min-height: 38px;
+}
+
+.barista-add-item-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 7px;
 }
 </style>
