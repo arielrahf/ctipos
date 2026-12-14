@@ -356,6 +356,11 @@ export function isValidDivisionColor(value) {
   return typeof value === "string" && /^#[0-9A-Fa-f]{6}$/.test(value);
 }
 
+export function haveSameDivisionColors(requested, saved) {
+  if (!isRecord(requested) || !isRecord(saved)) return false;
+  return Object.entries(requested).every(([division, color]) => saved[division] === color);
+}
+
 function normalizeVariants(value, legacyRoleTimes) {
   if (Array.isArray(value)) {
     return value.filter(isRecord)

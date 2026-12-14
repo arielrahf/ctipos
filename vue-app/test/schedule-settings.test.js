@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
+  haveSameDivisionColors,
   isValidDivisionColor,
   getInventoryStagesForShift,
   getInventoryReminderWindow,
@@ -137,6 +138,14 @@ test("division colors are normalized, persisted, and validated as hex colors", (
 
   settings.divisionColors.server = "red";
   assert.equal(validateOutletScheduleSettings(settings), null);
+});
+
+test("division color save detects when the server drops custom colors", () => {
+  assert.equal(haveSameDivisionColors({ server: "#AABBCC" }, {}), false);
+  assert.equal(
+    haveSameDivisionColors({ server: "#AABBCC" }, { server: "#AABBCC" }),
+    true
+  );
 });
 
 test("split shifts retain a break in their time windows and inventory reminders", () => {

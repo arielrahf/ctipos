@@ -9,6 +9,7 @@ import { findScheduleEmployee, scheduleIdentity } from "../domain/scheduleIdenti
 import { getScheduleSwapForCell, isSwappableShiftCode } from "../domain/scheduleSwap.js";
 import {
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
+  haveSameDivisionColors,
   isValidDivisionColor,
   isValidShiftCode,
   isOutletClosedDate,
@@ -602,6 +603,28 @@ function removeShiftSession(sessions, index) {
   markScheduleSettingsDirty();
 }
 
+async function getFunctionErrorMessage(error) {
+  const context = error?.context;
+  if (!context || typeof context.clone !== "function") {
+    return error?.message || "Kesalahan tidak diketahui.";
+  }
+
+  let responseText = "";
+  try {
+    responseText = await context.clone().text();
+  } catch {
+    return error?.message || "Kesalahan tidak diketahui.";
+  }
+  if (!responseText.trim()) return error?.message || "Kesalahan tidak diketahui.";
+
+  try {
+    const responseBody = JSON.parse(responseText);
+    return responseBody.error || responseBody.message || responseText;
+  } catch {
+    return responseText;
+  }
+}
+
 async function saveScheduleSettings() {
   if (!canManage.value || scheduleSettingsBlocked.value || !scheduleSettingsDirty.value) return;
   scheduleSettingsSaving.value = true;
@@ -615,12 +638,17 @@ async function saveScheduleSettings() {
         scheduleSettings: draft
       }
     });
-    if (error) throw new Error(data?.error || error.message);
+    if (error) throw new Error(data?.error || await getFunctionErrorMessage(error));
     if (!data?.success || !data.scheduleSettings) {
       throw new Error(data?.error || "Pengaturan jadwal tidak tersimpan.");
     }
 
     const savedSettings = normalizeOutletScheduleSettings(data.scheduleSettings);
+    if (!haveSameDivisionColors(draft.divisionColors, savedSettings.divisionColors)) {
+      throw new Error(
+        "Warna divisi belum didukung oleh Edge Function manage-users yang aktif. Deploy ulang fungsi tersebut, lalu simpan pengaturan lagi."
+      );
+    }
     scheduleSettingsDraft.value = savedSettings;
     scheduleSettingsDirty.value = false;
     emit("schedule-settings-updated", savedSettings);

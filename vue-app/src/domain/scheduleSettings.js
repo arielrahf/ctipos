@@ -1,6 +1,7 @@
 import {
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
+  haveSameDivisionColors,
   isValidDivisionColor,
   getInventoryStagesForShift,
   isValidShiftCode,
@@ -27,6 +28,7 @@ export async function loadOutletScheduleSettings(client, outletId) {
 export {
   EMPTY_OUTLET_SCHEDULE_SETTINGS,
   describeShiftHours,
+  haveSameDivisionColors,
   isValidDivisionColor,
   getInventoryStagesForShift,
   isValidShiftCode,
