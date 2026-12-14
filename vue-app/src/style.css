@@ -100,9 +100,9 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
   width: 34px;
   height: 34px;
   place-items: center;
-  border: 1px solid #d7e3e1;
-  border-radius: 9px;
-  background: #fff;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   color: #263a40;
   cursor: pointer;
   font: inherit;
@@ -111,8 +111,7 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
 }
 
 .outlet-picker-actions-trigger:hover:not(:disabled) {
-  border-color: #9bbdb4;
-  background: #f3fbf7;
+  background: rgb(243 251 247 / 85%);
 }
 
 .outlet-picker-actions-trigger:focus-visible,
@@ -348,10 +347,28 @@ button:disabled, input:disabled { cursor: not-allowed; opacity: 0.65; }
     gap: 10px;
   }
 
+  .outlet-picker-card {
+    aspect-ratio: auto;
+  }
+
   .outlet-picker-option,
   .outlet-add-tile {
-    min-height: 140px;
+    min-height: 168px;
     padding: 12px;
+    aspect-ratio: auto;
+  }
+
+  .outlet-picker-mark {
+    width: 56px;
+    height: 56px;
+  }
+
+  .outlet-picker-option-info {
+    min-width: 0;
+  }
+
+  .outlet-picker-option-info strong {
+    overflow-wrap: anywhere;
   }
 
   .outlet-create-dialog {
