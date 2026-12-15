@@ -50,3 +50,28 @@ export function filterKasirProducts(products, menuGroup, subcategory, searchQuer
     return matchesMenuGroup && matchesSubcategory && matchesSearch;
   });
 }
+
+export function sortKasirMenuProducts(products, menuGroup) {
+  if (!Array.isArray(products)) {
+    throw new Error("Format daftar produk Kasir tidak valid.");
+  }
+  if (menuGroup === "Best Seller") return [...products];
+
+  const menuGroupOrder = new Map([
+    ["Minuman", 0],
+    ["Makanan", 1]
+  ]);
+  return [...products].sort((left, right) => {
+    if (menuGroup === "Semua") {
+      const groupDifference =
+        (menuGroupOrder.get(left.menu_group) ?? 2) -
+        (menuGroupOrder.get(right.menu_group) ?? 2);
+      if (groupDifference) return groupDifference;
+    }
+    return String(left.name || "").localeCompare(
+      String(right.name || ""),
+      "id",
+      { sensitivity: "base", numeric: true }
+    );
+  });
+}

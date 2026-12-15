@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   getKasirStockLimitExceeded,
-  isKasirProductAvailable
+  isKasirProductAvailable,
+  sortKasirMenuProducts
 } from "../src/domain/kasir.js";
 import {
   applyInventoryEdit,
@@ -1535,6 +1536,30 @@ test("Kasir group Sold Out blocks each variant without changing its own stock ca
     ...variant,
     variant_group_is_sold_out: false
   }), true);
+});
+
+test("Kasir menu cards sort alphabetically with drinks before food in All", () => {
+  const products = [
+    { name: "Ziti", menu_group: "Makanan" },
+    { name: "Teh", menu_group: "Minuman" },
+    { name: "Americano", menu_group: "Minuman" },
+    { name: "Bakso", menu_group: "Makanan" }
+  ];
+  assert.deepEqual(
+    sortKasirMenuProducts(products, "Semua").map(product => product.name),
+    ["Americano", "Teh", "Bakso", "Ziti"]
+  );
+  assert.deepEqual(
+    sortKasirMenuProducts(
+      products.filter(product => product.menu_group === "Makanan"),
+      "Makanan"
+    ).map(product => product.name),
+    ["Bakso", "Ziti"]
+  );
+  assert.deepEqual(
+    sortKasirMenuProducts(products, "Best Seller").map(product => product.name),
+    ["Ziti", "Teh", "Americano", "Bakso"]
+  );
 });
 
 test("recipe editor only accepts positive amounts for existing inventory ingredients", () => {

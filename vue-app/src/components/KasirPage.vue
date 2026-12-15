@@ -7,7 +7,8 @@ import { isCashPaymentMethod, resolvePaymentMethodType } from "../domain/payment
 import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
 import {
   getKasirStockLimitExceeded,
-  isKasirProductAvailable
+  isKasirProductAvailable,
+  sortKasirMenuProducts
 } from "../domain/kasir.js";
 import {
   buildShiftReport,
@@ -532,7 +533,7 @@ const displayedMenuProducts = computed(() => {
       )
     });
   }
-  return result;
+  return sortKasirMenuProducts(result, selectedMenuGroup.value);
 });
 const stockManagementEntries = computed(() => {
   const groupedProducts = new Map();
