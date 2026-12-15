@@ -3020,7 +3020,7 @@ insert into storage.buckets (
   'attendance-photos',
   'attendance-photos',
   false,
-  5242880,
+  250000,
   array['image/jpeg', 'image/png', 'image/webp']
 )
 on conflict (id) do update

@@ -21,7 +21,9 @@ import { watchForToast } from "../domain/toast.js";
 import DateRangePicker from "./DateRangePicker.vue";
 
 const ATTENDANCE_PHOTO_BUCKET = "attendance-photos";
-const MAX_PHOTO_SIZE = 5 * 1024 * 1024;
+const MAX_PHOTO_SIZE = 250_000;
+const ATTENDANCE_PHOTO_MAX_DIMENSIONS = [1280, 1024, 800, 640];
+const ATTENDANCE_PHOTO_QUALITIES = [0.86, 0.76, 0.66, 0.56];
 const ATTENDANCE_GEOFENCE_RADIUS_METERS = 100;
 const ATTENDANCE_GEOFENCE_RADIUS_OPTIONS = [50, 100, 150, 200, 300];
 
@@ -739,17 +741,36 @@ async function captureAttendancePhoto() {
 
   let photoBlob;
   try {
-    const scale = Math.min(1, 1280 / video.videoWidth);
+    const originalMaxDimension = Math.max(video.videoWidth, video.videoHeight);
+    const maxDimensions = [...new Set(
+      ATTENDANCE_PHOTO_MAX_DIMENSIONS.map(maxDimension =>
+        Math.min(maxDimension, originalMaxDimension)
+      )
+    )];
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Perangkat tidak dapat memproses foto kamera.");
-    context.translate(canvas.width, 0);
-    context.scale(-1, 1);
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    photoBlob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.86));
-    if (!photoBlob) throw new Error("Foto kamera gagal dibuat.");
+
+    for (const maxDimension of maxDimensions) {
+      const scale = maxDimension / originalMaxDimension;
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      context.translate(canvas.width, 0);
+      context.scale(-1, 1);
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      context.setTransform(1, 0, 0, 1, 0, 0);
+
+      for (const quality of ATTENDANCE_PHOTO_QUALITIES) {
+        photoBlob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+        if (!photoBlob) throw new Error("Foto kamera gagal dibuat.");
+        if (photoBlob.size <= MAX_PHOTO_SIZE) break;
+      }
+      if (photoBlob.size <= MAX_PHOTO_SIZE) break;
+    }
+
+    if (!photoBlob || photoBlob.size > MAX_PHOTO_SIZE) {
+      throw new Error("Foto absensi masih lebih dari 250 KB setelah dikompres. Coba ambil ulang dengan pencahayaan lebih baik.");
+    }
   } catch (error) {
     console.error("Gagal mengambil foto kamera absensi:", error);
     errorMessage.value = error.message;
@@ -785,7 +806,7 @@ async function retakeAttendancePhoto() {
 async function saveAttendancePhoto(photoBlob, action) {
   const actionLabel = action === "clock_in" ? "Clock In" : "Clock Out";
   if (photoBlob.size > MAX_PHOTO_SIZE) {
-    errorMessage.value = "Ukuran foto maksimal 5 MB.";
+    errorMessage.value = "Ukuran foto harus maksimal 250 KB setelah kompresi.";
     return false;
   }
   if (action === "clock_in" && !canClockIn.value) {
