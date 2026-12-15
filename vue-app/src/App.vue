@@ -151,9 +151,39 @@ const activePreparationNotice = ref(null);
 const seenPreparationNotificationIds = new Set();
 const loginPending = ref(false);
 const sessionPending = ref(true);
+const loginIntroStage = ref("preparing");
+const loginSplashLogo = ref(null);
+const loginLogoStartOffset = ref(0);
+let loginIntroTimer = null;
 const pagePending = ref(false);
 const loginError = ref("");
 const pageError = ref("");
+
+watch([sessionPending, user], async ([isPending, activeUser]) => {
+  if (isPending || activeUser || loginIntroStage.value !== "preparing" || loginIntroTimer !== null) return;
+  await nextTick();
+  if (sessionPending.value || user.value || loginIntroStage.value !== "preparing") return;
+  const logoRect = loginSplashLogo.value?.getBoundingClientRect();
+  if (!logoRect) {
+    loginIntroStage.value = "complete";
+    return;
+  }
+  loginLogoStartOffset.value = Math.round(
+    window.innerHeight / 2 - (logoRect.top + logoRect.height / 2)
+  );
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    loginIntroStage.value = "complete";
+    return;
+  }
+  loginIntroStage.value = "splash";
+  loginIntroTimer = window.setTimeout(() => {
+    loginIntroStage.value = "entering";
+    loginIntroTimer = window.setTimeout(() => {
+      loginIntroStage.value = "complete";
+      loginIntroTimer = null;
+    }, 700);
+  }, 1500);
+}, { flush: "post" });
 const activeOutletId = ref("");
 const activeOutletName = ref("");
 const outletScheduleSettings = ref(
@@ -3044,6 +3074,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  if (loginIntroTimer !== null) window.clearTimeout(loginIntroTimer);
   window.removeEventListener("kopinisihub:push-open", onPushNotificationOpen);
   window.removeEventListener("kopinisihub:push-received", onPushNotificationReceived);
   window.removeEventListener("kopinisihub:push-error", onPushNotificationError);
@@ -3162,76 +3193,83 @@ onUnmounted(() => {
     </section>
   </div>
 
-  <main v-if="!user" class="login-page">
-    <section class="login-card">
-      <header class="brand">
-        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
-        <div>
-          <strong>CTI POS</strong>
-          <small>Connected Transactions &amp; Inventory Point Of Sales</small>
+  <main v-if="!user" class="login-page" :class="`login-page--${loginIntroStage}`">
+    <div class="login-stack">
+      <img
+        :src="logoUrl"
+        class="login-splash-logo"
+        :style="{ '--login-logo-start-offset': `${loginLogoStartOffset}px` }"
+        ref="loginSplashLogo"
+        alt=""
+        aria-hidden="true"
+      />
+      <section
+        class="login-card"
+        :inert="loginIntroStage !== 'complete'"
+        :aria-hidden="loginIntroStage !== 'complete'"
+      >
+        <h1>{{ translate("Masuk") }}</h1>
+        <p class="muted">{{ translate("Gunakan akun yang terdaftar untuk melanjutkan.") }}</p>
+
+        <div v-if="supabaseConfigMissing" class="notice warning">
+          {{ translate("Layanan aplikasi belum tersedia. Silakan coba kembali nanti.") }}
         </div>
-      </header>
-      <h1>{{ translate("Masuk") }}</h1>
-      <p class="muted">{{ translate("Gunakan akun yang terdaftar untuk melanjutkan.") }}</p>
 
-      <div v-if="supabaseConfigMissing" class="notice warning">
-        {{ translate("Layanan aplikasi belum tersedia. Silakan coba kembali nanti.") }}
-      </div>
-
-      <form class="login-form" autocomplete="on" @submit.prevent="login">
-        <label>
-          {{ translate("Email akun") }}
-          <input
-            v-model="email"
-            name="username"
-            type="email"
-            autocomplete="username"
-            :placeholder="translate('nama@restoran.com')"
-            required
-            :disabled="!supabase || sessionPending"
-          />
-        </label>
-        <div class="login-password-field">
-          <label for="login-password">Password</label>
-          <div class="login-password-control">
+        <form class="login-form" autocomplete="on" @submit.prevent="login">
+          <label>
+            {{ translate("Email akun") }}
             <input
-              id="login-password"
-              v-model="password"
-              name="password"
-              :type="showPassword ? 'text' : 'password'"
-              autocomplete="current-password"
-              :placeholder="translate('Password akun')"
+              v-model="email"
+              name="username"
+              type="email"
+              autocomplete="username"
+              :placeholder="translate('nama@restoran.com')"
               required
               :disabled="!supabase || sessionPending"
             />
-            <button
-              type="button"
-              class="login-password-toggle"
-              :aria-label="showPassword ? translate('Sembunyikan password') : translate('Tampilkan password')"
-              :aria-pressed="showPassword"
-              :disabled="!supabase || sessionPending"
-              @click="showPassword = !showPassword"
-            >
-              <svg v-if="showPassword" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8" />
-                <path d="M9.9 5.2A10.8 10.8 0 0112 5c6.4 0 10 7 10 7a15.7 15.7 0 01-3 3.7M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1 0 2-.2 2.9-.5" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            </button>
+          </label>
+          <div class="login-password-field">
+            <label for="login-password">Password</label>
+            <div class="login-password-control">
+              <input
+                id="login-password"
+                v-model="password"
+                name="password"
+                :type="showPassword ? 'text' : 'password'"
+                autocomplete="current-password"
+                :placeholder="translate('Password akun')"
+                required
+                :disabled="!supabase || sessionPending"
+              />
+              <button
+                type="button"
+                class="login-password-toggle"
+                :aria-label="showPassword ? translate('Sembunyikan password') : translate('Tampilkan password')"
+                :aria-pressed="showPassword"
+                :disabled="!supabase || sessionPending"
+                @click="showPassword = !showPassword"
+              >
+                <svg v-if="showPassword" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8" />
+                  <path d="M9.9 5.2A10.8 10.8 0 0112 5c6.4 0 10 7 10 7a15.7 15.7 0 01-3 3.7M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1 0 2-.2 2.9-.5" />
+                </svg>
+                <svg v-else viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            </div>
           </div>
-        </div>
-        <label class="login-remember">
-          <input v-model="rememberMe" type="checkbox" @change="updateRememberMe" />
-          <span>{{ translate("Ingat email di perangkat ini") }}</span>
-        </label>
-        <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
-          {{ sessionPending ? translate("Memeriksa sesi...") : loginPending ? translate("Memproses...") : translate("Masuk") }}
-        </button>
-      </form>
-    </section>
+          <label class="login-remember">
+            <input v-model="rememberMe" type="checkbox" @change="updateRememberMe" />
+            <span>{{ translate("Ingat email di perangkat ini") }}</span>
+          </label>
+          <button class="primary-button" type="submit" :disabled="!supabase || loginPending || sessionPending">
+            {{ sessionPending ? translate("Memeriksa sesi...") : loginPending ? translate("Memproses...") : translate("Masuk") }}
+          </button>
+        </form>
+      </section>
+    </div>
   </main>
 
   <main
