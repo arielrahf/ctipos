@@ -159,6 +159,14 @@ const pagePending = ref(false);
 const loginError = ref("");
 const pageError = ref("");
 
+watch(user, (activeUser, previousUser) => {
+  if (!previousUser || activeUser) return;
+  if (loginIntroTimer !== null) window.clearTimeout(loginIntroTimer);
+  loginIntroTimer = null;
+  loginIntroStage.value = "preparing";
+  loginLogoStartOffset.value = 0;
+}, { flush: "sync" });
+
 watch([sessionPending, user], async ([isPending, activeUser]) => {
   if (isPending || activeUser || loginIntroStage.value !== "preparing" || loginIntroTimer !== null) return;
   await nextTick();
