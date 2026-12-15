@@ -150,14 +150,16 @@ begin
   update public.attendance_records as attendance
   set employee_name = coalesce(
     nullif(trim(auth_user.raw_user_meta_data ->> 'full_name'), ''),
-    nullif(trim(auth_user.raw_user_meta_data ->> 'name'), '')
+    nullif(trim(auth_user.raw_user_meta_data ->> 'name'), ''),
+    nullif(trim(split_part(auth_user.email, '@', 1)), '')
   )
   from auth.users as auth_user
   where auth_user.id = attendance.user_id
     and attendance.employee_name = 'Pengguna'
     and coalesce(
       nullif(trim(auth_user.raw_user_meta_data ->> 'full_name'), ''),
-      nullif(trim(auth_user.raw_user_meta_data ->> 'name'), '')
+      nullif(trim(auth_user.raw_user_meta_data ->> 'name'), ''),
+      nullif(trim(split_part(auth_user.email, '@', 1)), '')
     ) is not null;
 
   if enforcement_trigger_state = 'O' then

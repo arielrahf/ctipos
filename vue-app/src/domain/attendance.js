@@ -22,6 +22,20 @@ export function formatAttendanceTime(value) {
   }).format(date);
 }
 
+export function getAttendanceDisplayName(record, accountsById) {
+  const savedName = String(record?.employee_name || "").trim();
+  if (savedName && savedName.toLocaleLowerCase("id-ID") !== "pengguna") {
+    return savedName;
+  }
+
+  const account = accountsById?.get(String(record?.user_id || ""));
+  const displayName = String(account?.display_name || "").trim();
+  if (displayName) return displayName;
+
+  const emailName = String(account?.email || "").trim().split("@")[0];
+  return emailName || savedName || "Pengguna";
+}
+
 export function getAttendanceCompletion(record) {
   return {
     clockIn: Boolean(record?.clock_in_at),

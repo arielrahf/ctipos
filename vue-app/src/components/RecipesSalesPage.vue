@@ -54,7 +54,7 @@ const RECIPE_EDITOR_DRAFT_KEY_PREFIX = "kopinisihub.recipeEditorDraft.v1";
 const TESTING_INVENTORY_KEY = "diw_v02_testing";
 const MAX_KASIR_PRICE = 9999999999.99;
 const MAX_KASIR_MENU_STOCK = 2147483647;
-const MAX_KASIR_MENU_IMAGE_SIZE = 5 * 1024 * 1024;
+const MAX_KASIR_MENU_IMAGE_SIZE = 10 * 1024 * 1024;
 const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const RECIPE_EDITOR_DRAFT_SAVE_DELAY_MS = 300;
 const RECIPE_AREA_LABELS = {
@@ -139,6 +139,7 @@ let recipeEditorDraftSaveTimer = null;
 const pendingImport = ref(null);
 const loading = ref(false);
 const applying = ref(false);
+const draggedRecipeImageProductId = ref("");
 const statusMessage = ref("");
 const statusType = ref("notice");
 const detectedFilenameDate = ref(false);
@@ -1987,10 +1988,33 @@ async function setVariantGroupSoldOut(recipe, soldOut) {
   }
 }
 
-async function uploadBaristaMenuImage(recipe, event) {
+function onRecipeMenuImageFileChange(recipe, event) {
   const input = event.target;
   const file = input.files?.[0];
   input.value = "";
+  if (file) void uploadBaristaMenuImage(recipe, file);
+}
+
+function onRecipeMenuImageDragOver(recipe) {
+  if (!applying.value) {
+    draggedRecipeImageProductId.value = String(kasirProductForRecipe(recipe)?.id || "");
+  }
+}
+
+function onRecipeMenuImageDragLeave(recipe, event) {
+  if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+  const productId = String(kasirProductForRecipe(recipe)?.id || "");
+  if (draggedRecipeImageProductId.value === productId) draggedRecipeImageProductId.value = "";
+}
+
+function onRecipeMenuImageDrop(recipe, event) {
+  draggedRecipeImageProductId.value = "";
+  if (applying.value) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (file) void uploadBaristaMenuImage(recipe, file);
+}
+
+async function uploadBaristaMenuImage(recipe, file) {
   if (!file) return;
 
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
@@ -1998,7 +2022,7 @@ async function uploadBaristaMenuImage(recipe, event) {
     return;
   }
   if (file.size <= 0 || file.size > MAX_KASIR_MENU_IMAGE_SIZE) {
-    reportError("Ukuran gambar harus lebih dari 0 dan maksimal 5 MB.");
+    reportError("Ukuran gambar harus lebih dari 0 dan maksimal 10 MB.");
     return;
   }
 
@@ -3070,18 +3094,25 @@ onBeforeUnmount(() => {
                       alt=""
                     />
                     <div v-if="isAdmin() && props.recipeImageUploadsEnabled" class="recipe-image-upload-group">
-                      <label class="secondary-button recipe-image-upload">
+                      <label
+                        class="secondary-button recipe-image-upload"
+                        :class="{ 'is-drag-over': draggedRecipeImageProductId === String(kasirProductForRecipe(recipe).id) }"
+                        @dragenter.prevent="onRecipeMenuImageDragOver(recipe)"
+                        @dragover.prevent="onRecipeMenuImageDragOver(recipe)"
+                        @dragleave.prevent="onRecipeMenuImageDragLeave(recipe, $event)"
+                        @drop.prevent="onRecipeMenuImageDrop(recipe, $event)"
+                      >
                         <span>{{ translate(kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar") }}</span>
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
                           :aria-label="`${translate('Unggah gambar')} ${recipe.name}`"
                           :disabled="applying"
-                          @change="uploadBaristaMenuImage(recipe, $event)"
+                          @change="onRecipeMenuImageFileChange(recipe, $event)"
                         />
                       </label>
                       <small class="recipe-image-limit">
-                        {{ translate("Maks. 250 KB setelah kompresi.") }}
+                        {{ translate("Maks. 250 KB setelah kompresi.") }} {{ translate("atau jatuhkan gambar ke tombol.") }}
                       </small>
                     </div>
                     <button
@@ -3869,6 +3900,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .recipe-availability-stock button, .recipe-availability-editor > button { min-height: 36px; padding: 6px 9px; white-space: nowrap; }
 .recipe-image-preview { width: 100%; height: 88px; border-radius: 8px; object-fit: cover; background: #e8f4f0; }
 .recipe-image-upload { position: relative; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; overflow: hidden; padding: 6px 10px; white-space: nowrap; }
+.recipe-image-upload.is-drag-over { outline: 2px dashed #24755c; outline-offset: 2px; background: #e8f5ef; }
 .recipe-image-upload input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
 .recipe-image-upload-group { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .recipe-image-limit { max-width: 180px; color: #64748b; font-size: .75rem; line-height: 1.35; }

@@ -7,7 +7,11 @@ import markerIconRetinaUrl from "leaflet/dist/images/marker-icon-2x.png";
 import markerShadowUrl from "leaflet/dist/images/marker-shadow.png";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
-import { formatAttendanceTime, getJakartaDate } from "../domain/attendance.js";
+import {
+  formatAttendanceTime,
+  getAttendanceDisplayName,
+  getJakartaDate
+} from "../domain/attendance.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import {
   getDistanceBetweenCoordinatesMeters,
@@ -32,6 +36,7 @@ const today = ref(getJakartaDate());
 const startDate = ref(`${today.value.slice(0, 7)}-01`);
 const endDate = ref(today.value);
 const records = ref([]);
+const recordsWarning = ref("");
 const attendanceLocation = ref(null);
 const attendanceRadiusDraft = ref(ATTENDANCE_GEOFENCE_RADIUS_METERS);
 const attendanceMapElement = ref(null);
@@ -425,6 +430,7 @@ function formatTimestamp(value) {
 
 async function loadRecords() {
   recordsError.value = "";
+  recordsWarning.value = "";
   if (!startDate.value || !endDate.value || startDate.value > endDate.value) {
     recordsError.value = "Rentang tanggal tidak valid.";
     records.value = [];
@@ -434,6 +440,26 @@ async function loadRecords() {
   loadingRecords.value = true;
   try {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
+    const accountsById = new Map();
+    if (isAdmin.value) {
+      try {
+        const { data: accountData, error: accountError } = await supabase.functions.invoke(
+          "manage-users",
+          { body: { action: "list_users" } }
+        );
+        if (accountError) throw accountError;
+        if (!Array.isArray(accountData?.users)) {
+          throw new Error(accountData?.error || "Respons daftar akun tidak valid.");
+        }
+        for (const account of accountData.users) {
+          if (account?.id) accountsById.set(String(account.id), account);
+        }
+      } catch (error) {
+        console.error("Gagal memuat nama akun untuk riwayat absensi:", error);
+        recordsWarning.value = "Nama akun terbaru tidak dapat dimuat. Sebagian nama lama mungkin belum diperbarui.";
+      }
+    }
+
     let request = supabase
       .from("attendance_records")
       .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
@@ -451,7 +477,10 @@ async function loadRecords() {
       loadedRecords.push(...page);
       if (page.length < 500) break;
     }
-    records.value = loadedRecords;
+    records.value = loadedRecords.map(record => ({
+      ...record,
+      employee_name: getAttendanceDisplayName(record, accountsById)
+    }));
   } catch (error) {
     console.error("Gagal memuat absensi:", error);
     recordsError.value = `Riwayat absensi gagal dimuat: ${error.message}`;
@@ -1137,6 +1166,7 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <p v-if="recordsWarning" class="notice warning" role="status">{{ translate(recordsWarning) }}</p>
       <p v-if="recordsError" class="attendance-error" role="alert">{{ translate(recordsError) }}</p>
       <p v-else-if="loadingRecords" class="muted">{{ translate("Memuat riwayat absensi...") }}</p>
       <div

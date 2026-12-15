@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  getAttendanceDisplayName,
   getAttendanceCompletion,
   getJakartaDate,
   isAttendanceActive
@@ -24,6 +25,25 @@ test("attendance completion tracks clock-in and clock-out independently", () => 
     { clockIn: true, clockOut: true }
   );
   assert.deepEqual(getAttendanceCompletion(null), { clockIn: false, clockOut: false });
+});
+
+test("attendance history resolves generic names from the linked account", () => {
+  const accounts = new Map([
+    ["user-1", { display_name: "Hanif", email: "hanif@example.com" }],
+    ["user-2", { display_name: "", email: "riki@example.com" }]
+  ]);
+  assert.equal(getAttendanceDisplayName({
+    user_id: "user-1",
+    employee_name: "Pengguna"
+  }, accounts), "Hanif");
+  assert.equal(getAttendanceDisplayName({
+    user_id: "user-2",
+    employee_name: "PENGGUNA"
+  }, accounts), "riki");
+  assert.equal(getAttendanceDisplayName({
+    user_id: "user-3",
+    employee_name: "Hani"
+  }, accounts), "Hani");
 });
 
 test("attendance is active only after Clock In and before Clock Out", () => {

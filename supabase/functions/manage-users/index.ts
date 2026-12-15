@@ -1631,7 +1631,13 @@ Deno.serve(async (request: Request) => {
           : user.app_metadata?.outlet_id === callerOutletId;
       });
       users.push(...visibleUsers.map((user) => {
-        const metadataName = user.user_metadata?.full_name ?? user.user_metadata?.name;
+        const fullName = user.user_metadata?.full_name;
+        const name = user.user_metadata?.name;
+        const metadataName = typeof fullName === "string" && fullName.trim()
+          ? fullName.trim()
+          : typeof name === "string"
+            ? name.trim()
+            : "";
         const metadataPhone = user.user_metadata?.phone;
         return {
           id: user.id,
@@ -1639,7 +1645,7 @@ Deno.serve(async (request: Request) => {
           phone: typeof metadataPhone === "string" && metadataPhone.trim()
             ? metadataPhone.trim()
             : user.phone || "",
-          display_name: typeof metadataName === "string" ? metadataName.trim() : "",
+          display_name: metadataName,
           role: validRoles.includes(user.app_metadata?.role)
             ? user.app_metadata.role
             : "waiter",
