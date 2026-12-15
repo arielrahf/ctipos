@@ -5805,31 +5805,47 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <button
                 v-for="variant in variantGroupDialog.variant_products"
                 :key="variant.id"
-                class="kasir-customization-option kasir-variant-option"
+                class="kasir-product kasir-variant-product"
                 type="button"
                 :disabled="!isKasirProductAvailable(variant)"
                 @click="selectVariantProduct(variant)"
               >
-                <span>{{ variant.name }}</span>
-                <strong>
-                  {{ Number(variant.price) > 0 ? formatRupiah(variant.price) : translate("Harga belum diatur") }}
-                </strong>
-                <small v-if="variant.variant_group_is_sold_out">
-                  {{ translate("Stok bersama Sold Out") }}
-                </small>
-                <small v-else-if="variant.is_sold_out">{{ translate("Sold Out") }}</small>
-                <small v-if="variant.variant_stock_limit > 0" class="kasir-variant-stock">
-                  {{ translate("Stok:") }} {{ variant.variant_stock_remaining }}
-                </small>
-                <small v-if="variant.menu_stock_limit > 0" class="kasir-variant-stock">
-                  {{ translate("Stok bersama:") }} {{ variant.menu_stock_remaining }}
-                </small>
-                <small v-if="variant.variant_stock_limit > 0 && variant.variant_stock_remaining <= 0">
-                  {{ translate("Stok varian habis") }}
-                </small>
-                <small v-if="variant.menu_stock_limit > 0 && variant.menu_stock_remaining <= 0">
-                  {{ translate("Stok bersama habis") }}
-                </small>
+                <img
+                  v-if="variant.image_url"
+                  class="kasir-product-image"
+                  :src="variant.image_url"
+                  :alt="variant.name"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <div v-else class="kasir-product-image kasir-product-placeholder">
+                  {{ variant.menu_group === "Makanan" ? "🍽️" : "☕" }}
+                </div>
+                <span
+                  v-if="variant.variant_group_is_sold_out || variant.is_sold_out ||
+                    (variant.variant_stock_limit > 0 && variant.variant_stock_remaining <= 0) ||
+                    (variant.menu_stock_limit > 0 && variant.menu_stock_remaining <= 0)"
+                  class="kasir-product-stock-status"
+                >
+                  {{ variant.variant_group_is_sold_out
+                    ? translate("Stok bersama Sold Out")
+                    : variant.is_sold_out
+                      ? translate("Sold Out")
+                      : translate("Stok habis") }}
+                </span>
+                <div class="kasir-product-info">
+                  <h3>{{ variant.name }}</h3>
+                  <p>{{ variant.description || variant.category_name || "-" }}</p>
+                  <strong>
+                    {{ Number(variant.price) > 0 ? formatRupiah(variant.price) : translate("Harga belum diatur") }}
+                  </strong>
+                  <small v-if="variant.variant_stock_limit > 0" class="kasir-variant-stock">
+                    {{ translate("Stok:") }} {{ variant.variant_stock_remaining }}
+                  </small>
+                  <small v-if="variant.menu_stock_limit > 0" class="kasir-variant-stock">
+                    {{ translate("Stok bersama:") }} {{ variant.menu_stock_remaining }}
+                  </small>
+                </div>
               </button>
             </div>
             <button
@@ -6762,12 +6778,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 .kasir-crew-print-custom-text { margin-top: 8px !important; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); }
 .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); }
-.kasir-variant-list { display: grid; max-height: min(55vh, 420px); gap: 8px; overflow-y: auto; }
-.kasir-variant-group-dialog { max-height: 90vh; overflow-y: auto; }
-.kasir-variant-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; text-align: left; }
-.kasir-variant-option small { grid-column: 1 / -1; color: var(--kasir-muted); }
-.kasir-variant-option .kasir-variant-stock { font-size: 11px; line-height: 1.2; }
-.kasir-variant-option:disabled { cursor: not-allowed; opacity: .55; }
+.kasir-variant-list { display: grid; width: 100%; min-width: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); max-height: min(62vh, 520px); gap: 12px; overflow-x: hidden; overflow-y: auto; padding: 3px; }
+.kasir-variant-group-dialog { width: min(100%, 760px); max-height: 90vh; overflow-y: auto; }
+.kasir-variant-product { width: 100%; min-width: 0; min-height: 180px; aspect-ratio: auto; }
+.kasir-variant-product .kasir-product-info { min-width: 0; gap: 5px; padding: 10px; overflow-wrap: anywhere; }
+.kasir-variant-product .kasir-product-info h3 { font-size: 13px; }
+.kasir-variant-product .kasir-product-info p,
+.kasir-variant-product .kasir-product-info small { font-size: 11px; }
+.kasir-variant-product .kasir-variant-stock { font-size: 11px; line-height: 1.2; }
+.kasir-variant-product .kasir-product-stock-status { max-width: calc(100% - 16px); white-space: normal; text-align: center; }
+.kasir-variant-product:disabled { cursor: not-allowed; opacity: .65; }
 .kasir-variant-group-cancel { width: 100%; min-height: 42px; padding: 10px 14px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f8faf9; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; transition: background .15s ease, border-color .15s ease; }
 .kasir-variant-group-cancel:hover { border-color: var(--kasir-primary); background: #edf6f3; }
 .kasir-variant-group-cancel:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; }
