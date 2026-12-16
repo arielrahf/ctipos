@@ -438,6 +438,10 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
                 <p v-if="formatOrderItemNote(item.notes)" class="receipt-item-notes">
                   {{ formatOrderItemNote(item.notes) }}
                 </p>
+                <p v-if="item.bundle_components?.length" class="receipt-item-notes">
+                  {{ translate("Isi paket:") }}
+                  {{ item.bundle_components.map(component => `${component.quantity || 1}× ${component.name}`).join(" + ") }}
+                </p>
                 <div
                   v-if="canRefund && Math.max(0, item.quantity - refundedQuantity(item))"
                   class="receipt-refund-controls"

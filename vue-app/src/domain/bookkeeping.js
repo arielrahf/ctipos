@@ -769,15 +769,22 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       ? { ...totals, taxAmounts: sumTaxAmounts(groupItems, taxColumns) }
       : totals;
   };
-  const categorySalesRows = ["Makanan", "Minuman"].map(menuGroup =>
+  const knownMenuGroups = [...new Set([
+    "Makanan",
+    "Minuman",
+    ...categoryItems.map(item => String(item.menuGroup || "").trim()).filter(Boolean)
+  ])];
+  const categorySalesRows = knownMenuGroups.map(menuGroup =>
     buildCategorySalesRow(
       menuGroup,
       categoryItems.filter(item => item.menuGroup === menuGroup)
     )
-  );
-  const unknownGroupItems = categoryItems.filter(item =>
-    item.menuGroup !== "Makanan" && item.menuGroup !== "Minuman"
-  );
+  ).sort((left, right) => {
+    const defaultOrder = new Map([["Makanan", 0], ["Minuman", 1]]);
+    return (defaultOrder.get(left.menuGroup) ?? 2) - (defaultOrder.get(right.menuGroup) ?? 2) ||
+      left.menuGroup.localeCompare(right.menuGroup, "id");
+  });
+  const unknownGroupItems = categoryItems.filter(item => !item.menuGroup);
   if (unknownGroupItems.length) {
     categorySalesRows.push(
       buildCategorySalesRow("Tidak diketahui", unknownGroupItems)

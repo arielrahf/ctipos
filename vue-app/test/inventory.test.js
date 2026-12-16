@@ -17,6 +17,11 @@ import {
   getInventoryShiftAccess,
   inventoryExportColumnDescriptors,
   inventoryColumns,
+  inventoryMonthEnd,
+  inventoryMonthStart,
+  previousInventoryMonthStart,
+  resolveInventoryPeriodMode,
+  aggregateMonthlyInventoryItems,
   mergeInventoryOpeningStock,
   mergeInventoryRecipeOutAfterClosing,
   mergeInventoryDraftItems,
@@ -92,6 +97,63 @@ const inventoryScheduleSettings = normalizeOutletScheduleSettings({
       inventoryStagesByRole: { waiter: [], barista: [], kitchen: [] }
     }
   }
+});
+
+test("monthly inventory period boundaries follow calendar months", () => {
+  assert.equal(inventoryMonthStart("2026-12-17"), "2026-12-01");
+  assert.equal(inventoryMonthEnd("2026-12-17"), "2026-12-31");
+  assert.equal(previousInventoryMonthStart("2026-01-17"), "2025-12-01");
+  assert.equal(inventoryMonthEnd("2024-02-10"), "2024-02-29");
+});
+
+test("scheduled inventory mode changes only on its effective date", () => {
+  const options = {
+    inventoryMode: "Daily",
+    pendingInventoryMode: "Monthly",
+    inventoryModeEffectiveDate: "2027-01-01"
+  };
+  assert.equal(resolveInventoryPeriodMode({ ...options, date: "2026-12-31" }), "Daily");
+  assert.equal(resolveInventoryPeriodMode({ ...options, date: "2027-01-01" }), "Monthly");
+  assert.equal(resolveInventoryPeriodMode({
+    ...options,
+    pendingInventoryMode: null,
+    date: "2027-01-01"
+  }), "Daily");
+});
+
+test("monthly inventory aggregates movement rows against carried opening stock", () => {
+  const items = aggregateMonthlyInventoryItems(
+    [{ name: "Milk", unit: "ml" }, { name: "Tea", unit: "g" }],
+    [
+      { items: [{ name: "Milk", in: 200, out: 30, unpredicted_out: 5 }] },
+      { items: [{ name: "Milk", out: 15, waste: 10 }] }
+    ],
+    [{ name: "Milk", ending: 100 }, { name: "Tea", ending: 50 }]
+  );
+  assert.deepEqual(items, [
+    {
+      name: "Milk",
+      opening: 100,
+      in: 200,
+      out: 45,
+      unpredicted_out: 5,
+      waste: 10,
+      test_product: 0,
+      ending: 240,
+      unit: "ml"
+    },
+    {
+      name: "Tea",
+      opening: 50,
+      in: 0,
+      out: 0,
+      unpredicted_out: 0,
+      waste: 0,
+      test_product: 0,
+      ending: 50,
+      unit: "g"
+    }
+  ]);
 });
 
 test("current inventory keeps submitted opening stock when movement snapshots omit it", () => {
@@ -1461,6 +1523,22 @@ test("Kasir menu rows preserve explicit food groups without inferring from categ
   );
 });
 
+test("Kasir menu rows preserve custom top-level groups", () => {
+  assert.deepEqual(
+    normalizeKasirMenuRows([{
+      name: "Paket Kopi Roti",
+      category: "",
+      menu_group: "Bundling"
+    }]),
+    [{
+      name: "Paket Kopi Roti",
+      category: "",
+      recipe_area: "barista",
+      menu_group: "Bundling"
+    }]
+  );
+});
+
 test("Kasir menu rows preserve shared variant groups and reject mixed menu groups", () => {
   const rows = normalizeKasirMenuRows([
     {
@@ -1560,6 +1638,42 @@ test("Kasir menu cards sort alphabetically with drinks before food in All", () =
     sortKasirMenuProducts(products, "Best Seller").map(product => product.name),
     ["Ziti", "Teh", "Americano", "Bakso"]
   );
+});
+
+test("Kasir menu cards include custom groups after default groups in All", () => {
+  const products = [
+    { name: "Ziti", menu_group: "Makanan" },
+    { name: "Bundle B", menu_group: "Bundling" },
+    { name: "Teh", menu_group: "Minuman" },
+    { name: "Bundle A", menu_group: "Bundling" }
+  ];
+  assert.deepEqual(
+    sortKasirMenuProducts(products, "Semua").map(product => product.name),
+    ["Teh", "Ziti", "Bundle A", "Bundle B"]
+  );
+});
+
+test("Kasir bundles are unavailable when a component menu is unavailable", () => {
+  const bundle = {
+    price: 25000,
+    is_bundle: true,
+    is_sold_out: false,
+    menu_stock_limit: 0,
+    menu_stock_remaining: 0,
+    bundle_components_available: false
+  };
+  assert.equal(isKasirProductAvailable(bundle), false);
+  assert.equal(isKasirProductAvailable({
+    ...bundle,
+    bundle_components_available: true
+  }), true);
+  assert.equal(isKasirProductAvailable({
+    ...bundle,
+    is_sold_out: true,
+    menu_stock_limit: 1,
+    menu_stock_remaining: 0,
+    bundle_components_available: true
+  }), true);
 });
 
 test("recipe editor only accepts positive amounts for existing inventory ingredients", () => {

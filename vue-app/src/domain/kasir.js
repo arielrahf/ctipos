@@ -15,9 +15,14 @@ export function getKasirStockLimitExceeded(product, requestedVariantQuantity, re
 }
 
 export function isKasirProductAvailable(product) {
+  if (product.is_bundle === true) {
+    return Number(product.price) > 0 &&
+      product.bundle_components_available !== false;
+  }
   return Number(product.price) > 0 &&
     !product.variant_group_is_sold_out &&
     !product.is_sold_out &&
+    product.bundle_components_available !== false &&
     !getKasirStockLimitExceeded(product, 1, 1);
 }
 
@@ -25,8 +30,6 @@ export function getKasirSubcategories(products, menuGroup) {
   if (!Array.isArray(products)) {
     throw new Error("Format daftar produk Kasir tidak valid.");
   }
-  if (!["Makanan", "Minuman"].includes(menuGroup)) return [];
-
   return [...new Set(products
     .filter(product => product.menu_group === menuGroup)
     .map(product => String(product.category_name || "").trim())
@@ -67,6 +70,14 @@ export function sortKasirMenuProducts(products, menuGroup) {
         (menuGroupOrder.get(left.menu_group) ?? 2) -
         (menuGroupOrder.get(right.menu_group) ?? 2);
       if (groupDifference) return groupDifference;
+      if (!menuGroupOrder.has(left.menu_group) && !menuGroupOrder.has(right.menu_group)) {
+        const groupNameOrder = String(left.menu_group || "").localeCompare(
+          String(right.menu_group || ""),
+          "id",
+          { sensitivity: "base" }
+        );
+        if (groupNameOrder) return groupNameOrder;
+      }
     }
     return String(left.name || "").localeCompare(
       String(right.name || ""),

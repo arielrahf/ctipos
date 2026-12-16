@@ -4,13 +4,20 @@ import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { formatRupiah } from "../domain/currency.js";
 import { getBookkeepingDateRange } from "../domain/bookkeeping.js";
+import { reservationOrderNetSalesCents } from "../domain/reservationSales.js";
 import { watchForToast } from "../domain/toast.js";
 import {
   baristaClosingVariance,
+  aggregateMonthlyInventoryItems,
   buildInventoryHistoryRecords,
   formatSignedVariance,
+  inventoryMonthEnd,
+  inventoryMonthStart,
   inventoryExportColumnDescriptors,
-  normalizeInventoryColumnLayout
+  normalizeInventoryColumnLayout,
+  previousInventoryMonthStart,
+  resolveInventoryPeriodMode,
+  todayJakarta
 } from "../domain/inventory.js";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
 import DateRangePicker from "./DateRangePicker.vue";
@@ -18,6 +25,9 @@ import DateRangePicker from "./DateRangePicker.vue";
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
+  inventoryMode: { type: String, default: "Daily" },
+  pendingInventoryMode: { type: String, default: null },
+  inventoryModeEffectiveDate: { type: String, default: "" },
   selectedArea: { type: String, required: true },
   areas: { type: Array, required: true },
   areaLabels: { type: Object, required: true },
@@ -27,6 +37,8 @@ const props = defineProps({
 const emit = defineEmits(["area-change"]);
 
 const records = ref([]);
+const monthlyClosings = ref([]);
+const currentDate = ref(todayJakarta());
 const pending = ref(false);
 const loadError = ref("");
 const cashierOrders = ref([]);
@@ -60,6 +72,7 @@ const deletingCashierReservation = ref(null);
 const cashierReservationDeletePending = ref(false);
 const cashierReservationDeleteError = ref("");
 const pageIndex = ref(0);
+const monthlyPageIndex = ref(0);
 const selectedDetailDay = ref(null);
 const historyDetailDialog = ref(null);
 const historyDetailTrigger = ref(null);
@@ -75,6 +88,7 @@ let cashierRequestVersion = 0;
 let cashierShiftRequestVersion = 0;
 let cashierRefundRequestVersion = 0;
 let cashierReservationRequestVersion = 0;
+let historyDateTimer;
 
 watchForToast(loadError);
 watchForToast(cashierOrdersError);
@@ -113,6 +127,107 @@ const weeks = computed(() => {
       days: days.sort((a, b) => b.date.localeCompare(a.date))
     }));
 });
+const isMonthlyMode = computed(() => {
+  const date = currentDate.value;
+  return !props.isTester && resolveInventoryPeriodMode({
+    inventoryMode: props.inventoryMode,
+    pendingInventoryMode: props.pendingInventoryMode,
+    inventoryModeEffectiveDate: props.inventoryModeEffectiveDate,
+    date
+  }) === "Monthly";
+});
+const monthlyPeriods = computed(() => {
+  const starts = new Set();
+  if (isMonthlyMode.value) starts.add(inventoryMonthStart(currentDate.value));
+  for (const day of records.value) {
+    if (
+      day.date &&
+      (day.openingSubmittedAt || day.closingSubmittedAt || day.dailySubmittedAt || day.hasMovement) &&
+      (day.area || "waiter") === area.value
+    ) {
+      starts.add(inventoryMonthStart(day.date));
+    }
+  }
+  for (const closing of monthlyClosings.value) {
+    if (closing.period_start) starts.add(String(closing.period_start).slice(0, 10));
+  }
+
+  return [...starts]
+    .filter(Boolean)
+    .sort((left, right) => right.localeCompare(left))
+    .map(periodStart => {
+      const periodDays = records.value.filter(day =>
+        (day.area || "waiter") === area.value &&
+        day.date >= periodStart &&
+        day.date <= inventoryMonthEnd(periodStart)
+      );
+      const closing = monthlyClosings.value.find(row =>
+        String(row.period_start).slice(0, 10) === periodStart
+      ) || null;
+      const previousMonth = previousInventoryMonthStart(periodStart);
+      const previousMonthlyClosing = monthlyClosings.value.find(row =>
+        String(row.period_start).slice(0, 10) === previousMonth
+      );
+      const previousDailyClosing = records.value
+        .filter(day =>
+          (day.area || "waiter") === area.value &&
+          day.date < periodStart &&
+          day.closingSubmittedAt
+        )
+        .sort((left, right) => right.date.localeCompare(left.date))[0];
+      const openingItems = previousMonthlyClosing?.items ||
+        previousDailyClosing?.closingItems || [];
+      const openingSnapshotItems = openingItems.map(item => ({
+        ...item,
+        opening: item.ending ?? item.opening ?? "",
+        ending: ""
+      }));
+      const movements = periodDays.map(day => ({ items: day.movementItems || [] }));
+      const names = new Set([
+        ...openingItems.map(item => item.name),
+        ...(closing?.items || []).map(item => item.name),
+        ...movements.flatMap(row => row.items.map(item => item.name))
+      ].filter(Boolean));
+      const summaryItems = aggregateMonthlyInventoryItems(
+        [...names].map(name => ({ name })),
+        movements,
+        openingItems
+      );
+      const detailItems = summaryItems;
+      const previousClosingDate = previousMonthlyClosing?.period_start ||
+        previousDailyClosing?.date || "";
+      const openingLabel = previousClosingDate
+        ? `${translate("Otomatis dari closing")} ${previousClosingDate.slice(0, 7)}`
+        : "";
+      const latestMovement = periodDays
+        .filter(day => day.movementUpdatedAt)
+        .sort((left, right) => right.date.localeCompare(left.date))[0];
+      const periodLabel = new Intl.DateTimeFormat(
+        language.value === "en" ? "en-US" : "id-ID",
+        { month: "long", year: "numeric", timeZone: "UTC" }
+      ).format(new Date(`${periodStart}T00:00:00Z`));
+      return {
+        date: periodStart,
+        periodLabel,
+        periodStart,
+        periodEnd: inventoryMonthEnd(periodStart),
+        periodLabel,
+        openingBy: openingLabel,
+        openingSubmittedAt: previousMonthlyClosing?.submitted_at ||
+          previousDailyClosing?.closingSubmittedAt || "",
+        openingItems: openingSnapshotItems,
+        closingBy: closing?.submitted_by_name || "",
+        closingSubmittedAt: closing?.submitted_at || "",
+        closingItems: closing?.items || [],
+        monthlyMovementItems: detailItems,
+        monthlyMovementAt: latestMovement?.movementUpdatedAt || "",
+        days: periodDays
+      };
+    });
+});
+const currentMonthlyPeriod = computed(() =>
+  monthlyPeriods.value[monthlyPageIndex.value] || null
+);
 const currentWeek = computed(() => weeks.value[pageIndex.value] || null);
 const days = computed(() => currentWeek.value?.days || []);
 const showLegacyDaily = computed(() =>
@@ -280,6 +395,14 @@ function valueForCell(item, column, shift) {
 
 function shiftSnapshots(day) {
   const shifts = [];
+  if (day.monthlyMovementItems?.length) {
+    shifts.push({
+      label: "Pergerakan bulan ini",
+      by: translate("Kasir dan inventory"),
+      submittedAt: day.monthlyMovementAt,
+      items: day.monthlyMovementItems
+    });
+  }
   if (day.openingSubmittedAt) {
     shifts.push({
       label: "Opening",
@@ -338,9 +461,10 @@ async function loadHistory() {
   try {
     if (props.isTester) {
       records.value = localTestingRecords();
+      monthlyClosings.value = [];
     } else {
       if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
-      const [sessionResult, movementResult] = await Promise.all([
+      const queries = [
         supabase
           .from("inventory_sessions")
           .select("operational_date, area, shift, submitted_by_name, items, submitted_at, is_submitted")
@@ -353,20 +477,38 @@ async function loadHistory() {
           .select("operational_date, area, items, updated_at, updated_by_name")
           .eq("area", area.value)
           .order("operational_date", { ascending: true })
-      ]);
+      ];
+      if (isMonthlyMode.value) {
+        queries.push(
+          supabase
+            .from("inventory_monthly_closings")
+            .select("period_start, area, items, submitted_by_name, submitted_at")
+            .eq("area", area.value)
+            .order("period_start", { ascending: true })
+        );
+      }
+      const [sessionResult, movementResult, monthlyResult] = await Promise.all(queries);
       if (sessionResult.error) throw sessionResult.error;
       if (movementResult.error) throw movementResult.error;
+      if (monthlyResult?.error) throw monthlyResult.error;
       const history = buildInventoryHistoryRecords(
         sessionResult.data || [],
         movementResult.data || []
       );
-      if (request === requestVersion.value) records.value = history;
+      if (request === requestVersion.value) {
+        records.value = history;
+        monthlyClosings.value = monthlyResult?.data || [];
+      }
     }
-    if (request === requestVersion.value) pageIndex.value = 0;
+    if (request === requestVersion.value) {
+      pageIndex.value = 0;
+      monthlyPageIndex.value = 0;
+    }
   } catch (error) {
     console.error("Gagal memuat History:", error);
     if (request === requestVersion.value) {
       records.value = [];
+      monthlyClosings.value = [];
       loadError.value = `History gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
     }
   } finally {
@@ -410,7 +552,7 @@ async function loadCashierOrders() {
     const buildQuery = () => {
       let query = supabase
         .from("orders")
-        .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)");
+        .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)");
       if (dateRange) {
         query = query
           .gte("created_at", dateRange.start)
@@ -530,7 +672,12 @@ async function loadCashierReservations() {
     };
     const reservations = await fetchCashierHistoryRows(buildQuery, dateRange);
     if (request === cashierReservationRequestVersion) {
-      cashierReservations.value = reservations;
+      const reservationOrderTotals = await loadReservationOrderTotals(reservations);
+      if (request !== cashierReservationRequestVersion) return;
+      cashierReservations.value = reservations.map(reservation => ({
+        ...reservation,
+        total_sales: reservationOrderTotals.get(reservation.id) || 0
+      }));
     }
   } catch (error) {
     console.error("Gagal memuat History Reservasi di Admin:", error);
@@ -544,6 +691,46 @@ async function loadCashierReservations() {
       cashierReservationsPending.value = false;
     }
   }
+}
+
+async function loadReservationOrderTotals(reservations) {
+  const totalsByReservation = new Map();
+  const reservationIds = reservations.map(reservation => reservation.id).filter(Boolean);
+  const reservationBatchSize = 100;
+  const pageSize = 500;
+
+  for (let reservationOffset = 0; reservationOffset < reservationIds.length; reservationOffset += reservationBatchSize) {
+    const reservationBatch = reservationIds.slice(
+      reservationOffset,
+      reservationOffset + reservationBatchSize
+    );
+    for (let orderOffset = 0; ; orderOffset += pageSize) {
+      const { data, error } = await supabase
+        .from("orders")
+        .select("id, reservation_id, total, order_items(order_item_refunds(amount))")
+        .in("reservation_id", reservationBatch)
+        .order("id", { ascending: true })
+        .range(orderOffset, orderOffset + pageSize - 1);
+      if (error) throw error;
+
+      for (const order of data || []) {
+        totalsByReservation.set(
+          order.reservation_id,
+          (totalsByReservation.get(order.reservation_id) || 0) +
+            reservationOrderNetSalesCents(order)
+        );
+      }
+
+      if ((data || []).length < pageSize) break;
+    }
+  }
+
+  return new Map(
+    [...totalsByReservation].map(([reservationId, totalCents]) => [
+      reservationId,
+      totalCents / 100
+    ])
+  );
 }
 
 function loadActiveCashierHistory() {
@@ -960,6 +1147,75 @@ async function exportCurrentWeek() {
   }
 }
 
+async function exportMonthlyPeriod(period) {
+  exportError.value = "";
+  exportMessage.value = "";
+  if (!canExportDay.value || !period || exporting.value) return;
+
+  exporting.value = true;
+  try {
+    const ExcelJS = (await import("exceljs")).default;
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Monthly Inventory");
+    const headers = [
+      "Nama Barang",
+      "Satuan",
+      "Stock Awal",
+      "In",
+      "Out",
+      "Out (Unpredicted)",
+      "Waste",
+      "Test Product",
+      "Perkiraan Stock Akhir",
+      "Stock Fisik Closing",
+      "Selisih"
+    ];
+    const title = sheet.addRow([
+      `${areaLabel.value.toLocaleUpperCase("id-ID")} - ${period.periodLabel.toLocaleUpperCase("id-ID")}`
+    ]);
+    sheet.mergeCells(title.number, 1, title.number, headers.length);
+    styleExportTitle(title, headers.length);
+    const header = sheet.addRow(headers);
+    styleExportHeader(header, headers.length);
+    const closingByName = new Map((period.closingItems || []).map(item => [item.name, item]));
+    for (const item of period.monthlyMovementItems || []) {
+      const actual = closingByName.get(item.name)?.ending;
+      sheet.addRow([
+        item.name,
+        item.unit || "",
+        item.opening ?? 0,
+        item.in ?? 0,
+        item.out ?? 0,
+        item.unpredicted_out ?? 0,
+        item.waste ?? 0,
+        item.test_product ?? 0,
+        item.ending ?? 0,
+        actual ?? "",
+        actual === undefined ? "" : formatSignedVariance(Number(actual) - Number(item.ending)) || 0
+      ]);
+    }
+    sheet.columns = headers.map((headerText, index) => ({
+      width: index === 0 ? 30 : index === 1 ? 14 : 18
+    }));
+    const buffer = await workbook.xlsx.writeBuffer();
+    const url = URL.createObjectURL(new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `Monthly_Inventory_${area.value}_${period.periodStart}.xlsx`;
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportMessage.value = `Excel ${areaLabel.value} ${period.periodLabel} berhasil diunduh.`;
+  } catch (error) {
+    console.error("Gagal export Monthly Inventory:", error);
+    exportError.value = `Export gagal: ${error?.message || "Kesalahan tidak diketahui."}`;
+  } finally {
+    exporting.value = false;
+  }
+}
+
 async function exportHistoryDay(day) {
   exportError.value = "";
   exportMessage.value = "";
@@ -1033,7 +1289,11 @@ function onSharedDataUpdated(event) {
     }
   }
   if (
-    (!props.isTester && ["inventory_sessions", "inventory_daily_movements"].includes(table)) ||
+    (!props.isTester && [
+      "inventory_sessions",
+      "inventory_daily_movements",
+      "inventory_monthly_closings"
+    ].includes(table)) ||
     ["inventory_catalog_items", "inventory_area_columns"].includes(table)
   ) {
     if (deletingHistory.value) return;
@@ -1044,6 +1304,14 @@ function onSharedDataUpdated(event) {
 function changeWeek(direction) {
   closeDetails();
   pageIndex.value = Math.max(0, Math.min(weeks.value.length - 1, pageIndex.value + direction));
+}
+
+function changeMonthlyPeriod(direction) {
+  closeDetails();
+  monthlyPageIndex.value = Math.max(
+    0,
+    Math.min(monthlyPeriods.value.length - 1, monthlyPageIndex.value + direction)
+  );
 }
 
 function toggleDetails(day, event) {
@@ -1248,6 +1516,7 @@ async function confirmDelete() {
 
 watch(area, () => {
   pageIndex.value = 0;
+  monthlyPageIndex.value = 0;
   closeDetails();
   void loadHistory();
 });
@@ -1256,11 +1525,27 @@ watch([area, currentWeek], () => {
   exportError.value = "";
   exportMessage.value = "";
 });
+watch([area, currentMonthlyPeriod], () => {
+  exportError.value = "";
+  exportMessage.value = "";
+});
+watch(isMonthlyMode, () => {
+  monthlyPageIndex.value = 0;
+  void loadHistory();
+});
 
 onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   void loadHistory();
   void loadCashierOrders();
+  const timer = window.setInterval(() => {
+    const nextDate = todayJakarta();
+    if (nextDate !== currentDate.value) {
+      currentDate.value = nextDate;
+      if (isMonthlyMode.value) void loadHistory();
+    }
+  }, 30_000);
+  historyDateTimer = timer;
 });
 
 let previousBodyOverflow = "";
@@ -1285,6 +1570,7 @@ watch(selectedDetailDay, async day => {
 onUnmounted(() => {
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   window.removeEventListener("keydown", handleHistoryDetailKeydown);
+  if (historyDateTimer) window.clearInterval(historyDateTimer);
   if (detailScrollLocked) document.body.style.overflow = previousBodyOverflow;
 });
 </script>
@@ -1295,7 +1581,7 @@ onUnmounted(() => {
       <div>
         <p class="eyebrow">{{ translate("RIWAYAT INVENTORY") }}</p>
         <h1>History</h1>
-        <p class="intro">{{ translate("Riwayat submit beserta pengisi dan timestamp, dikelompokkan per minggu.") }}</p>
+        <p class="intro">{{ translate(isMonthlyMode ? "Riwayat stok opname dan pergerakan, dikelompokkan per bulan." : "Riwayat submit beserta pengisi dan timestamp, dikelompokkan per minggu.") }}</p>
       </div>
       <div class="heading-actions">
         <label v-if="canSelectArea" class="area-picker">
@@ -1310,10 +1596,10 @@ onUnmounted(() => {
           v-if="canExport"
           type="button"
           class="export-button"
-          :disabled="!currentWeek || exporting"
-          @click="exportCurrentWeek"
+          :disabled="(isMonthlyMode ? !currentMonthlyPeriod : !currentWeek) || exporting"
+          @click="isMonthlyMode ? exportMonthlyPeriod(currentMonthlyPeriod) : exportCurrentWeek()"
         >
-          {{ exporting ? translate("Menyiapkan Excel…") : translate("Export halaman ini") }}
+          {{ exporting ? translate("Menyiapkan Excel…") : translate(isMonthlyMode ? "Export bulan ini" : "Export halaman ini") }}
         </button>
       </div>
     </header>
@@ -1326,11 +1612,83 @@ onUnmounted(() => {
     <div v-if="pending && !records.length" class="panel state-message" role="status">
       {{ translate("Memuat History") }} {{ areaLabel }}…
     </div>
-    <div v-else-if="!pending && !loadError && !weeks.length" class="panel state-message">
+    <div v-else-if="!pending && !loadError && !(isMonthlyMode ? monthlyPeriods.length : weeks.length)" class="panel state-message">
       {{ translate("Belum ada riwayat.") }}
     </div>
 
-    <div v-if="currentWeek" class="panel history-panel">
+    <div v-if="isMonthlyMode && currentMonthlyPeriod" class="panel history-panel">
+      <div class="week-toolbar">
+        <strong>{{ currentMonthlyPeriod.periodLabel }} · {{ currentMonthlyPeriod.periodStart }} – {{ currentMonthlyPeriod.periodEnd }}</strong>
+        <div class="pagination">
+          <button
+            type="button"
+            class="secondary"
+            :disabled="monthlyPageIndex === 0 || exporting"
+            @click="changeMonthlyPeriod(-1)"
+          >
+            {{ translate("Bulan lebih baru") }}
+          </button>
+          <span>{{ translate("Halaman") }} {{ monthlyPageIndex + 1 }} {{ translate("dari") }} {{ monthlyPeriods.length }}</span>
+          <button
+            type="button"
+            class="secondary"
+            :disabled="monthlyPageIndex >= monthlyPeriods.length - 1 || exporting"
+            @click="changeMonthlyPeriod(1)"
+          >
+            {{ translate("Bulan sebelumnya") }}
+          </button>
+        </div>
+      </div>
+
+      <div class="table-scroll">
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th>{{ translate("Periode") }}</th>
+              <th>{{ translate("Opening") }}</th>
+              <th>{{ translate("Waktu Opening") }}</th>
+              <th>{{ translate("Closing") }}</th>
+              <th>{{ translate("Waktu Closing") }}</th>
+              <th v-if="canExportDay">{{ translate("Export") }}</th>
+              <th>{{ translate("Lihat") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>{{ currentMonthlyPeriod.periodLabel }}</td>
+              <td>{{ currentMonthlyPeriod.openingBy || translate("Belum") }}</td>
+              <td>{{ formatTimestamp(currentMonthlyPeriod.openingSubmittedAt) }}</td>
+              <td>{{ currentMonthlyPeriod.closingBy ? displayName(currentMonthlyPeriod.closingBy) : translate("Belum") }}</td>
+              <td>{{ formatTimestamp(currentMonthlyPeriod.closingSubmittedAt) }}</td>
+              <td v-if="canExportDay">
+                <button
+                  type="button"
+                  class="export-button"
+                  :disabled="exporting"
+                  :aria-label="`${translate('Export Excel inventory')} ${currentMonthlyPeriod.periodLabel}`"
+                  @click="exportMonthlyPeriod(currentMonthlyPeriod)"
+                >
+                  {{ exporting ? translate("Menyiapkan…") : translate("Excel") }}
+                </button>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  class="view-button"
+                  :aria-label="`${translate('Lihat detail inventory')} ${currentMonthlyPeriod.periodLabel}`"
+                  :aria-expanded="selectedDetailDay?.date === currentMonthlyPeriod.date"
+                  @click="toggleDetails(currentMonthlyPeriod, $event)"
+                >
+                  <span aria-hidden="true">◉</span>
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div v-else-if="!isMonthlyMode && currentWeek" class="panel history-panel">
       <div class="week-toolbar">
         <strong>{{ language === "en" ? translate("Minggu (periode)") : "Minggu" }} {{ weekLabel(currentWeek.monday) }} · {{ translate("Senin–Minggu") }}</strong>
         <div class="pagination">
@@ -1442,7 +1800,7 @@ onUnmounted(() => {
             <header class="history-detail-heading">
               <div>
                 <p class="eyebrow">{{ translate("DETAIL HISTORY INVENTORY") }}</p>
-                <h2 id="history-detail-title">{{ translate("Tanggal") }} {{ selectedDetailDay.date }}</h2>
+                <h2 id="history-detail-title">{{ translate(selectedDetailDay.periodLabel ? "Periode" : "Tanggal") }} {{ selectedDetailDay.periodLabel || selectedDetailDay.date }}</h2>
               </div>
               <button
                 type="button"
@@ -1713,6 +2071,7 @@ onUnmounted(() => {
                 <th>{{ translate("Jumlah") }}</th>
                 <th>{{ translate("Area") }}</th>
                 <th>{{ translate("Minimal Order") }}</th>
+                <th>{{ translate("Total Pesanan") }}</th>
                 <th>{{ translate("DP Diterima") }}</th>
                 <th>{{ translate("Status") }}</th>
                 <th>{{ translate("Aksi") }}</th>
@@ -1725,13 +2084,22 @@ onUnmounted(() => {
                 <td>{{ reservation.party_size }} {{ translate("orang") }}</td>
                 <td>{{ reservation.room_name }}</td>
                 <td>{{ formatRupiah(reservation.minimum_order) }}</td>
+                <td>{{ formatRupiah(reservation.total_sales) }}</td>
                 <td>
                   {{ formatRupiah(reservation.deposit_received_total) }}
                   <small v-if="Number(reservation.deposit_balance) > 0">
                     ({{ translate("sisa") }} {{ formatRupiah(reservation.deposit_balance) }})
                   </small>
                 </td>
-                <td>{{ reservationStatusTitle(reservation.status) }}</td>
+                <td>
+                  <span
+                    v-if="reservation.status === 'completed'"
+                    class="cashier-shift-status completed"
+                  >
+                    {{ reservationStatusTitle(reservation.status) }}
+                  </span>
+                  <template v-else>{{ reservationStatusTitle(reservation.status) }}</template>
+                </td>
                 <td>
                   <button
                     type="button"

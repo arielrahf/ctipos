@@ -31,6 +31,45 @@ export function previousISODate(date) {
   return previous.toISOString().slice(0, 10);
 }
 
+export function inventoryMonthStart(date) {
+  const value = String(date || "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(0, 7)}-01` : "";
+}
+
+export function previousInventoryMonthStart(date) {
+  const monthStart = inventoryMonthStart(date);
+  if (!monthStart) return "";
+  const previous = new Date(`${monthStart}T00:00:00Z`);
+  previous.setUTCMonth(previous.getUTCMonth() - 1);
+  return previous.toISOString().slice(0, 10);
+}
+
+export function inventoryMonthEnd(date) {
+  const monthStart = inventoryMonthStart(date);
+  if (!monthStart) return "";
+  const next = new Date(`${monthStart}T00:00:00Z`);
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  next.setUTCDate(next.getUTCDate() - 1);
+  return next.toISOString().slice(0, 10);
+}
+
+export function resolveInventoryPeriodMode({
+  inventoryMode = "Daily",
+  pendingInventoryMode = null,
+  inventoryModeEffectiveDate = "",
+  date = todayJakarta()
+} = {}) {
+  const activeMode = inventoryMode === "Monthly" ? "Monthly" : "Daily";
+  if (
+    ["Daily", "Monthly"].includes(pendingInventoryMode) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(inventoryModeEffectiveDate) &&
+    date >= inventoryModeEffectiveDate
+  ) {
+    return pendingInventoryMode;
+  }
+  return activeMode;
+}
+
 export function isSundayDate(date) {
   return Boolean(date) && new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
 }
@@ -274,6 +313,54 @@ function inventoryNumber(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : 0;
   const parsed = Number(String(value ?? "").trim().replace(/\s/g, "").replace(",", "."));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function aggregateMonthlyInventoryItems(catalog, movementRecords, openingItems = []) {
+  const openingByName = new Map(
+    (Array.isArray(openingItems) ? openingItems : [])
+      .filter(item => item?.name)
+      .map(item => [
+        item.name,
+        inventoryValueOrNull(item.ending ?? item.closing_stock ?? item.opening) ?? 0
+      ])
+  );
+  const totalsByName = new Map();
+  for (const movement of Array.isArray(movementRecords) ? movementRecords : []) {
+    for (const item of Array.isArray(movement?.items) ? movement.items : []) {
+      if (!item?.name) continue;
+      const totals = totalsByName.get(item.name) || {
+        in: 0,
+        out: 0,
+        unpredicted_out: 0,
+        waste: 0,
+        test_product: 0
+      };
+      for (const key of ["in", "out", "unpredicted_out", "waste", "test_product"]) {
+        totals[key] += inventoryNumber(item[key]);
+      }
+      totalsByName.set(item.name, totals);
+    }
+  }
+
+  return sortInventoryItemsByName(catalog).map(({ name, unit }) => {
+    const opening = openingByName.get(name) ?? 0;
+    const movement = totalsByName.get(name) || {
+      in: 0,
+      out: 0,
+      unpredicted_out: 0,
+      waste: 0,
+      test_product: 0
+    };
+    const item = {
+      name,
+      opening,
+      ...movement,
+      ending: ""
+    };
+    item.ending = calcStockEnding(item);
+    if (unit) item.unit = unit;
+    return item;
+  });
 }
 
 function inventoryNameKey(name) {

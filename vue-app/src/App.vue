@@ -22,7 +22,11 @@ import { getPageIdFromPath, getPagePath } from "./domain/pageNavigation.js";
 import { findScheduleEmployee } from "./domain/scheduleIdentity.js";
 import { claimPreparationOrderNotice } from "./domain/preparationOrders.js";
 import { getInventoryCatalogManagedAreas } from "./domain/inventoryCatalogPermissions.js";
-import { filterInventoryItemEntries } from "./domain/inventory.js";
+import {
+  filterInventoryItemEntries,
+  inventoryMonthStart,
+  resolveInventoryPeriodMode
+} from "./domain/inventory.js";
 import {
   createInventoryRecipeUsageSet,
   isInventoryRecipeUsed
@@ -207,6 +211,7 @@ const outletBrandingError = ref("");
 const outletProfileLoading = ref(false);
 const outletProfileSaving = ref(false);
 const outletImageUploadSavingOutletId = ref("");
+const outletInventoryModeSavingOutletId = ref("");
 const outletProfileError = ref("");
 const outletOptions = ref([]);
 const outletSelectionPending = ref(false);
@@ -237,6 +242,7 @@ const dashboardRows = ref([]);
 const dashboardDate = ref(todayJakarta());
 const dashboardOpeningSubmitted = ref(false);
 const dashboardClosingSubmitted = ref(false);
+const dashboardMonthlyStocktakeSubmitted = ref(false);
 const dashboardCatalogCount = ref(0);
 const dashboardShift = ref("");
 const dashboardShiftError = ref("");
@@ -447,6 +453,14 @@ const managementPages = computed(() =>
 );
 const isAdmin = computed(() => role.value === "admin" || role.value === "superadmin");
 const isTester = computed(() => role.value === "tester");
+const isMonthlyInventoryMode = computed(() =>
+  !isTester.value && resolveInventoryPeriodMode({
+    inventoryMode: outletProfile.value.inventoryMode,
+    pendingInventoryMode: outletProfile.value.pendingInventoryMode,
+    inventoryModeEffectiveDate: outletProfile.value.inventoryModeEffectiveDate,
+    date: dashboardDate.value
+  }) === "Monthly"
+);
 const manageableCatalogAreas = computed(() =>
   getInventoryCatalogManagedAreas(role.value, areas)
 );
@@ -796,11 +810,13 @@ async function loadDashboardAttendance() {
       .select("clock_in_at, clock_out_at")
       .eq("user_id", user.value.id)
       .eq("attendance_date", todayJakarta())
-      .maybeSingle();
+      .order("clock_in_at", { ascending: true });
     if (error) throw error;
-    const completion = getAttendanceCompletion(data);
-    dashboardClockInDone.value = completion.clockIn;
-    dashboardClockOutDone.value = completion.clockOut;
+    const latestRecord = data?.[data.length - 1] || null;
+    dashboardClockInDone.value = Boolean(data?.some(record =>
+      getAttendanceCompletion(record).clockIn
+    ));
+    dashboardClockOutDone.value = getAttendanceCompletion(latestRecord).clockOut;
     dashboardAttendanceStatus.value = "loaded";
   } catch (error) {
     console.error("Gagal memuat status absensi dashboard:", error);
@@ -821,6 +837,7 @@ async function loadDashboard() {
   dashboardRows.value = [];
   dashboardOpeningSubmitted.value = false;
   dashboardClosingSubmitted.value = false;
+  dashboardMonthlyStocktakeSubmitted.value = false;
   dashboardCatalogCount.value = 0;
   dashboardShift.value = "";
   dashboardShiftError.value = "";
@@ -831,6 +848,7 @@ async function loadDashboard() {
       ? localStorage.getItem("diw_v02_inventory_operational_date") || todayJakarta()
       : todayJakarta();
     dashboardDate.value = date;
+    const monthlyInventory = isMonthlyInventoryMode.value;
     const area = selectedArea.value;
     const dashboardDetailLoads = Promise.all([
       loadDashboardShift(date),
@@ -872,6 +890,31 @@ async function loadDashboard() {
         .eq("area", area);
       if (catalogError) throw catalogError;
       dashboardCatalogCount.value = catalog?.length || 0;
+    } else if (monthlyInventory) {
+      const monthStart = inventoryMonthStart(date);
+      const [stocktakeResult, catalogResult] = await Promise.all([
+        supabase
+          .from("inventory_monthly_closings")
+          .select("area, submitted_by_name, submitted_at")
+          .eq("period_start", monthStart)
+          .eq("area", area)
+          .maybeSingle(),
+        supabase
+          .from("inventory_catalog_items")
+          .select("name")
+          .eq("area", area)
+      ]);
+      if (stocktakeResult.error) throw stocktakeResult.error;
+      if (catalogResult.error) throw catalogResult.error;
+      dashboardMonthlyStocktakeSubmitted.value = Boolean(stocktakeResult.data);
+      dashboardRows.value = stocktakeResult.data
+        ? [{
+            ...stocktakeResult.data,
+            shift: "Monthly Stocktake",
+            submitted_by_role: null
+          }]
+        : [];
+      dashboardCatalogCount.value = catalogResult.data?.length || 0;
     } else {
       let sessionsQuery = supabase
         .from("inventory_sessions")
@@ -1494,6 +1537,64 @@ async function toggleOutletRecipeImageUploads({ outletId, enabled } = {}) {
     pageError.value = outletProfileError.value;
   } finally {
     outletImageUploadSavingOutletId.value = "";
+  }
+}
+
+async function setOutletInventoryMode({ outletId, inventoryMode } = {}) {
+  if (
+    role.value !== "superadmin" ||
+    !outletId ||
+    !["Daily", "Monthly"].includes(inventoryMode) ||
+    outletProfileSaving.value ||
+    outletInventoryModeSavingOutletId.value
+  ) return;
+
+  outletInventoryModeSavingOutletId.value = outletId;
+  outletProfileError.value = "";
+  try {
+    const data = await callOutletAction("set_inventory_mode", {
+      outletId,
+      inventoryMode
+    });
+    if (
+      data.success !== true ||
+      !["Daily", "Monthly"].includes(data.inventoryMode) ||
+      (data.pendingInventoryMode !== null &&
+        !["Daily", "Monthly"].includes(data.pendingInventoryMode))
+    ) {
+      throw new Error("Respons pengaturan periode inventory tidak valid.");
+    }
+
+    const previousOutlet = outletOptions.value.find(outlet => outlet.id === outletId);
+    const cancelledPendingMode = Boolean(previousOutlet?.pendingInventoryMode) &&
+      !data.pendingInventoryMode;
+    const updateInventoryMode = outlet => ({
+      ...outlet,
+      inventoryMode: data.inventoryMode,
+      pendingInventoryMode: data.pendingInventoryMode,
+      inventoryModeEffectiveDate: data.inventoryModeEffectiveDate || null
+    });
+    outletOptions.value = outletOptions.value.map(outlet =>
+      outlet.id === outletId ? updateInventoryMode(outlet) : outlet
+    );
+    if (outletId === activeOutletId.value) {
+      outletProfile.value = updateInventoryMode(outletProfile.value);
+    }
+    const outletName = outletOptions.value.find(outlet => outlet.id === outletId)?.name || "outlet";
+    showToast(
+      data.pendingInventoryMode
+        ? `Mode inventory ${data.pendingInventoryMode} untuk ${outletName} dijadwalkan mulai ${data.inventoryModeEffectiveDate}.`
+        : cancelledPendingMode
+          ? `Perubahan mode inventory untuk ${outletName} dibatalkan.`
+          : `Mode inventory ${data.inventoryMode} untuk ${outletName} tetap digunakan.`,
+      "success"
+    );
+  } catch (error) {
+    console.error("Gagal mengubah periode inventory outlet:", error);
+    outletProfileError.value = `Periode inventory gagal diubah: ${error.message}`;
+    pageError.value = outletProfileError.value;
+  } finally {
+    outletInventoryModeSavingOutletId.value = "";
   }
 }
 
@@ -2520,7 +2621,11 @@ function refreshAfterRealtimeReconnect() {
     "schedule_leave_requests"
   ];
   if (role.value !== "Kasir") {
-    tables.push("inventory_sessions", "inventory_daily_movements");
+    tables.push(
+      "inventory_sessions",
+      "inventory_daily_movements",
+      "inventory_monthly_closings"
+    );
   }
   if (isAdmin.value || role.value === "barista" ||
       role.value === "kitchen" || role.value === "tester") {
@@ -2655,6 +2760,16 @@ function startRealtime() {
         window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
           detail: { table: "inventory_daily_movements" }
         }));
+      })
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "inventory_monthly_closings"
+      }, () => {
+        window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+          detail: { table: "inventory_monthly_closings" }
+        }));
+        if (activePage.value === "dashboard") void loadDashboard();
       });
   }
 
@@ -3843,14 +3958,20 @@ onUnmounted(() => {
               </small>
             </section>
             <div class="dashboard-stats">
-              <section class="card dashboard-stat">
-                <small>{{ translate("Opening") }} {{ isTester ? formatDashboardDate(dashboardDate) : translate("hari ini") }}</small>
-                <strong>{{ translate(dashboardOpeningSubmitted ? "Submitted" : "Belum") }}</strong>
+              <section v-if="isMonthlyInventoryMode" class="card dashboard-stat">
+                <small>{{ translate("Stok Opname Bulanan") }} · {{ dashboardDate.slice(0, 7) }}</small>
+                <strong>{{ translate(dashboardMonthlyStocktakeSubmitted ? "Submitted" : "Belum") }}</strong>
               </section>
-              <section class="card dashboard-stat">
-                <small>{{ translate("Closing") }} {{ isTester ? formatDashboardDate(dashboardDate) : translate("hari ini") }}</small>
-                <strong>{{ translate(dashboardClosingSubmitted ? "Submitted" : "Belum") }}</strong>
-              </section>
+              <template v-else>
+                <section class="card dashboard-stat">
+                  <small>{{ translate("Opening") }} {{ isTester ? formatDashboardDate(dashboardDate) : translate("hari ini") }}</small>
+                  <strong>{{ translate(dashboardOpeningSubmitted ? "Submitted" : "Belum") }}</strong>
+                </section>
+                <section class="card dashboard-stat">
+                  <small>{{ translate("Closing") }} {{ isTester ? formatDashboardDate(dashboardDate) : translate("hari ini") }}</small>
+                  <strong>{{ translate(dashboardClosingSubmitted ? "Submitted" : "Belum") }}</strong>
+                </section>
+              </template>
               <section class="card dashboard-stat">
                 <small>{{ translate("Total barang") }} · {{ translate(areaLabels[selectedArea]) }}</small>
                 <strong>{{ dashboardCatalogCount }}</strong>
@@ -3887,6 +4008,9 @@ onUnmounted(() => {
           :user="user"
           :role="role"
           :schedule-settings="outletScheduleSettings"
+          :inventory-mode="outletProfile.inventoryMode || 'Daily'"
+          :pending-inventory-mode="outletProfile.pendingInventoryMode || null"
+          :inventory-mode-effective-date="outletProfile.inventoryModeEffectiveDate || ''"
           :selected-area="selectedArea"
           :areas="areas"
           :area-labels="areaLabels"
@@ -3970,6 +4094,9 @@ onUnmounted(() => {
           v-else-if="activePage === 'history'"
           :user="user"
           :role="role"
+          :inventory-mode="outletProfile.inventoryMode || 'Daily'"
+          :pending-inventory-mode="outletProfile.pendingInventoryMode || null"
+          :inventory-mode-effective-date="outletProfile.inventoryModeEffectiveDate || ''"
           :selected-area="selectedArea"
           :areas="areas"
           :area-labels="areaLabels"
@@ -3990,11 +4117,13 @@ onUnmounted(() => {
           :outlet-name="outletProfile.name || activeOutletName"
           :logo-url="outletProfile.logoUrl"
           :loading="outletProfileLoading"
-          :saving="outletProfileSaving || Boolean(outletImageUploadSavingOutletId)"
+          :saving="outletProfileSaving || Boolean(outletImageUploadSavingOutletId) || Boolean(outletInventoryModeSavingOutletId)"
           :image-upload-saving-outlet-id="outletImageUploadSavingOutletId"
+          :inventory-mode-saving-outlet-id="outletInventoryModeSavingOutletId"
           :error="outletProfileError"
           @save="saveOutletProfile"
           @toggle-image-uploads="toggleOutletRecipeImageUploads"
+          @set-inventory-mode="setOutletInventoryMode"
         />
 
         <ReceiptSettingsPage

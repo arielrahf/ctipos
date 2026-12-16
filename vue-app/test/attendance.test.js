@@ -4,6 +4,7 @@ import {
   getAttendanceDisplayName,
   getAttendanceCompletion,
   getJakartaDate,
+  getNextAttendanceSession,
   isAttendanceActive
 } from "../src/domain/attendance.js";
 import {
@@ -57,6 +58,61 @@ test("attendance is active only after Clock In and before Clock Out", () => {
     clock_in_at: "2026-11-22T01:00:00.000Z",
     clock_out_at: "2026-11-22T09:00:00.000Z"
   }), false);
+});
+
+test("attendance selects the scheduled session from its clock time", () => {
+  const sessions = [
+    { number: 1, start_at: "2026-11-22T02:30:00.000Z", end_at: "2026-11-22T06:30:00.000Z" },
+    { number: 2, start_at: "2026-11-22T13:00:00.000Z", end_at: "2026-11-22T17:00:00.000Z" }
+  ];
+  assert.equal(
+    getNextAttendanceSession(sessions, [], Date.parse("2026-11-22T01:00:00.000Z")).number,
+    1
+  );
+  assert.equal(
+    getNextAttendanceSession(
+      sessions,
+      [{ session_number: 1, clock_out_at: "2026-11-22T06:30:00.000Z" }],
+      Date.parse("2026-11-22T07:00:00.000Z")
+    ).number,
+    2
+  );
+  assert.equal(
+    getNextAttendanceSession(
+      sessions,
+      [
+        { session_number: 1, clock_out_at: "2026-11-22T06:30:00.000Z" },
+        { session_number: 2, clock_out_at: "2026-11-22T17:00:00.000Z" }
+      ],
+      Date.parse("2026-11-22T17:00:00.000Z")
+    ),
+    null
+  );
+});
+
+test("attendance without a scheduled split keeps one clock-in and clock-out pair per day", () => {
+  const session = { number: 1, start_at: null, end_at: null };
+  assert.equal(getNextAttendanceSession([session], []), session);
+  assert.equal(getNextAttendanceSession([session], [{
+    session_number: 1,
+    clock_out_at: "2026-11-22T09:00:00.000Z"
+  }]), null);
+});
+
+test("attendance keeps an overnight session open past midnight", () => {
+  const session = {
+    number: 2,
+    start_at: "2026-11-22T13:00:00.000Z",
+    end_at: "2026-11-22T17:00:00.000Z"
+  };
+  assert.equal(
+    getNextAttendanceSession([session], [], Date.parse("2026-11-22T16:59:00.000Z")),
+    session
+  );
+  assert.equal(
+    getNextAttendanceSession([session], [], Date.parse("2026-11-22T17:00:00.000Z")),
+    session
+  );
 });
 
 test("attendance geofence accepts coordinates inside 100 meters and rejects those outside", () => {

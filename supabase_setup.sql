@@ -124,13 +124,23 @@ create table if not exists public.attendance_records (
   clock_in_photo_path text not null,
   clock_out_at timestamptz,
   clock_out_photo_path text,
+  session_number integer not null default 1 check (session_number between 1 and 2),
+  shift_code text,
   created_at timestamptz not null default now(),
-  constraint attendance_records_user_date_key unique (user_id, attendance_date),
   constraint attendance_records_clock_out_pair_check
     check ((clock_out_at is null) = (clock_out_photo_path is null)),
   constraint attendance_records_clock_out_after_in_check
     check (clock_out_at is null or clock_out_at >= clock_in_at)
 );
+alter table public.attendance_records
+  add column if not exists session_number integer not null default 1
+  check (session_number between 1 and 2);
+alter table public.attendance_records
+  add column if not exists shift_code text;
+alter table public.attendance_records
+  drop constraint if exists attendance_records_user_date_key;
+create unique index if not exists attendance_records_user_date_session_uidx
+  on public.attendance_records(user_id, attendance_date, session_number);
 
 do $$
 declare
@@ -197,6 +207,113 @@ create table if not exists public.inventory_daily_movements (
 alter table public.inventory_daily_movements
   drop constraint if exists inventory_daily_movements_updated_by_fkey;
 
+create table if not exists public.inventory_monthly_closings (
+  id uuid primary key default gen_random_uuid(),
+  period_start date not null check (period_start = date_trunc('month', period_start)::date),
+  area text not null check (area in ('waiter', 'kitchen', 'barista')),
+  items jsonb not null check (jsonb_typeof(items) = 'array'),
+  submitted_by uuid not null,
+  submitted_by_name text not null,
+  submitted_at timestamptz not null default now()
+);
+
+alter table public.inventory_monthly_closings
+  add column if not exists period_start date;
+drop trigger if exists trg_inventory_monthly_closing_period
+  on public.inventory_monthly_closings;
+drop trigger if exists trg_inventory_monthly_closing_timestamp
+  on public.inventory_monthly_closings;
+do $$
+begin
+  if exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'inventory_monthly_closings'
+      and column_name = 'month_start'
+  ) then
+    alter table public.inventory_monthly_closings disable trigger user;
+    update public.inventory_monthly_closings
+    set period_start = month_start
+    where period_start is null;
+    alter table public.inventory_monthly_closings
+      alter column period_start set not null;
+    alter table public.inventory_monthly_closings
+      drop column month_start cascade;
+    alter table public.inventory_monthly_closings enable trigger user;
+  end if;
+end;
+$$;
+alter table public.inventory_monthly_closings
+  alter column period_start set not null;
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conrelid = 'public.inventory_monthly_closings'::regclass
+      and conname = 'inventory_monthly_closings_period_start_check'
+  ) then
+    alter table public.inventory_monthly_closings
+      add constraint inventory_monthly_closings_period_start_check
+      check (period_start = date_trunc('month', period_start)::date);
+  end if;
+end;
+$$;
+
+create or replace function public.set_inventory_monthly_closing_timestamp()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  new.submitted_at := now();
+  return new;
+end;
+$$;
+drop trigger if exists trg_inventory_monthly_closing_timestamp
+  on public.inventory_monthly_closings;
+create trigger trg_inventory_monthly_closing_timestamp
+before insert on public.inventory_monthly_closings
+for each row execute function public.set_inventory_monthly_closing_timestamp();
+
+create or replace function public.enforce_inventory_monthly_closing_period()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+  jakarta_today date := (now() at time zone 'Asia/Jakarta')::date;
+  current_month_start date;
+  stocktake_item jsonb;
+begin
+  if tg_op = 'INSERT' and public.current_inventory_mode() <> 'Monthly' then
+    raise exception 'Stocktake bulanan hanya tersedia saat mode inventory Monthly aktif.';
+  end if;
+  if jsonb_typeof(new.items) <> 'array' then
+    raise exception 'Snapshot stocktake harus berupa daftar item.';
+  end if;
+  for stocktake_item in select value from jsonb_array_elements(new.items)
+  loop
+    if jsonb_typeof(stocktake_item) <> 'object'
+      or jsonb_typeof(stocktake_item -> 'ending') <> 'number'
+      or (stocktake_item ->> 'ending')::numeric < 0 then
+      raise exception 'Setiap item stocktake harus memiliki ending berupa jumlah fisik nonnegatif.';
+    end if;
+  end loop;
+  current_month_start := date_trunc('month', jakarta_today)::date;
+  if new.period_start > current_month_start then
+    raise exception 'Bulan stocktake tidak boleh melewati bulan berjalan (Asia/Jakarta).';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_inventory_monthly_closing_period
+  on public.inventory_monthly_closings;
+create trigger trg_inventory_monthly_closing_period
+before insert or update on public.inventory_monthly_closings
+for each row execute function public.enforce_inventory_monthly_closing_period();
+
 create table if not exists public.inventory_catalog_items (
   id uuid primary key default gen_random_uuid(),
   area text not null check (area in ('waiter', 'kitchen', 'barista')),
@@ -226,7 +343,7 @@ create table if not exists public.barista_recipes_shared (
   recipe_area text not null default 'barista'
     check (recipe_area in ('barista', 'kitchen')),
   menu_group text not null default 'Minuman'
-    check (menu_group in ('Makanan', 'Minuman')),
+    check (length(trim(menu_group)) between 1 and 40),
   name text not null check (length(trim(name)) > 0),
   category text not null check (length(trim(category)) <= 40),
   ingredients jsonb not null check (jsonb_typeof(ingredients) = 'array'),
@@ -246,6 +363,11 @@ alter table public.barista_recipes_shared
   add column if not exists recipe_area text not null default 'barista';
 alter table public.barista_recipes_shared
   add column if not exists menu_group text not null default 'Minuman';
+alter table public.barista_recipes_shared
+  drop constraint if exists barista_recipes_shared_menu_group_check;
+alter table public.barista_recipes_shared
+  add constraint barista_recipes_shared_menu_group_check
+  check (length(trim(menu_group)) between 1 and 40);
 alter table public.barista_recipes_shared
   add column if not exists is_prep_recipe boolean not null default false;
 alter table public.barista_recipes_shared
@@ -273,15 +395,6 @@ begin
     alter table public.barista_recipes_shared
       add constraint barista_recipes_shared_recipe_area_check
       check (recipe_area in ('barista', 'kitchen'));
-  end if;
-  if not exists (
-    select 1 from pg_constraint
-    where conrelid = 'public.barista_recipes_shared'::regclass
-      and conname = 'barista_recipes_shared_menu_group_check'
-  ) then
-    alter table public.barista_recipes_shared
-      add constraint barista_recipes_shared_menu_group_check
-      check (menu_group in ('Makanan', 'Minuman'));
   end if;
   if not exists (
     select 1 from pg_constraint
@@ -1051,6 +1164,18 @@ begin
   if p_operational_date <> jakarta_date and not is_closing_grace then
     raise exception 'Tanggal operasional hanya boleh hari ini, kecuali Closing Evening sampai pukul 00.00 hari berikutnya (Asia/Jakarta).';
   end if;
+  if public.current_inventory_mode() = 'Monthly' then
+    if p_inventory_shift <> 'Movement' then
+      raise exception 'Mode Monthly menggunakan pergerakan inventory tanpa tahap Opening, Middle, atau Closing.';
+    end if;
+    if actor_role not in ('admin', 'superadmin', 'tester', 'waiter', 'kitchen', 'barista') then
+      raise exception 'Role akun tidak memiliki akses inventory.';
+    end if;
+    if actor_role not in ('admin', 'superadmin', 'tester') and p_inventory_area <> actor_role then
+      raise exception 'Area inventory tidak sesuai dengan role akun.';
+    end if;
+    return;
+  end if;
   if p_inventory_shift not in ('Opening', 'Closing', 'Middle') then
     raise exception 'Shift inventory tidak valid.';
   end if;
@@ -1150,11 +1275,19 @@ begin
   if new.updated_by is distinct from auth.uid() then
     raise exception 'Pengisi pergerakan harian tidak sesuai dengan akun login.';
   end if;
-  perform public.enforce_inventory_shift_window(
-    new.area,
-    new.operational_date,
-    'Middle'
-  );
+  if public.current_inventory_mode() = 'Monthly' then
+    perform public.enforce_inventory_shift_window(
+      new.area,
+      new.operational_date,
+      'Movement'
+    );
+  else
+    perform public.enforce_inventory_shift_window(
+      new.area,
+      new.operational_date,
+      'Middle'
+    );
+  end if;
   new.updated_at := now();
   return new;
 end;
@@ -1208,6 +1341,10 @@ revoke all on public.attendance_location_settings from anon, authenticated;
 grant select on public.attendance_location_settings to authenticated;
 alter table public.inventory_daily_movements enable row level security;
 grant select, insert, update, delete on public.inventory_daily_movements to authenticated;
+alter table public.inventory_monthly_closings enable row level security;
+revoke all on public.inventory_monthly_closings from anon, authenticated;
+grant select, insert on public.inventory_monthly_closings to authenticated;
+grant update (items) on public.inventory_monthly_closings to authenticated;
 alter table public.inventory_area_columns enable row level security;
 grant select, insert, update on public.inventory_area_columns to authenticated;
 alter table public.inventory_catalog_items enable row level security;
@@ -1358,6 +1495,37 @@ create policy "admin users can delete daily inventory movements"
 on public.inventory_daily_movements for delete
 to authenticated using (
   lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+);
+
+drop policy if exists "users can read monthly inventory closings" on public.inventory_monthly_closings;
+create policy "users can read monthly inventory closings"
+on public.inventory_monthly_closings for select
+to authenticated using (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
+);
+
+drop policy if exists "users can submit monthly inventory closings" on public.inventory_monthly_closings;
+create policy "users can submit monthly inventory closings"
+on public.inventory_monthly_closings for insert
+to authenticated with check (
+  submitted_by = auth.uid()
+  and (
+    lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+    or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
+  )
+);
+
+drop policy if exists "users can update monthly inventory closings" on public.inventory_monthly_closings;
+create policy "users can update monthly inventory closings"
+on public.inventory_monthly_closings for update
+to authenticated using (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
+)
+with check (
+  lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
+  or area = coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'waiter')
 );
 
 drop policy if exists "authenticated users can read work schedules" on public.work_schedules;
@@ -1902,25 +2070,21 @@ create table if not exists public.categories (
   id bigint generated by default as identity primary key,
   name text not null unique check (length(trim(name)) > 0),
   menu_group text not null default 'Minuman'
-    check (menu_group in ('Makanan', 'Minuman')),
+    check (length(trim(menu_group)) between 1 and 40),
   created_at timestamptz not null default now()
 );
 alter table public.categories
   add column if not exists menu_group text not null default 'Minuman';
+alter table public.categories
+  drop constraint if exists categories_menu_group_check;
+alter table public.categories
+  add constraint categories_menu_group_check
+  check (length(trim(menu_group)) between 1 and 40);
 
-do $$
-begin
-  if not exists (
-    select 1 from pg_constraint
-    where conrelid = 'public.categories'::regclass
-      and conname = 'categories_menu_group_check'
-  ) then
-    alter table public.categories
-      add constraint categories_menu_group_check
-      check (menu_group in ('Makanan', 'Minuman'));
-  end if;
-end;
-$$;
+create table if not exists public.kasir_menu_groups (
+  name text primary key check (length(trim(name)) between 1 and 40),
+  created_at timestamptz not null default now()
+);
 
 do $$
 begin
@@ -1955,9 +2119,12 @@ create table if not exists public.products (
   recipe_area text not null default 'barista'
     check (recipe_area in ('barista', 'kitchen')),
   menu_group text not null default 'Minuman'
-    check (menu_group in ('Makanan', 'Minuman')),
+    check (length(trim(menu_group)) between 1 and 40),
   shared_recipe_id text,
   is_active boolean not null default true,
+  is_bundle boolean not null default false,
+  bundle_components jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(bundle_components) = 'array'),
   image_url text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -1968,9 +2135,19 @@ alter table public.products
   add column if not exists recipe_area text not null default 'barista';
 alter table public.products
   add column if not exists menu_group text not null default 'Minuman'
-    check (menu_group in ('Makanan', 'Minuman'));
+    check (length(trim(menu_group)) between 1 and 40);
 alter table public.products
   add column if not exists shared_recipe_id text;
+alter table public.products
+  drop constraint if exists products_menu_group_check;
+alter table public.products
+  add constraint products_menu_group_check
+  check (length(trim(menu_group)) between 1 and 40);
+alter table public.products
+  add column if not exists is_bundle boolean not null default false;
+alter table public.products
+  add column if not exists bundle_components jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(bundle_components) = 'array');
 alter table public.products
   add column if not exists menu_stock_limit integer not null default 0
     check (menu_stock_limit >= 0);
@@ -2262,6 +2439,8 @@ create table if not exists public.order_items (
   notes text not null default '',
   recipe_choices jsonb not null default '[]'::jsonb
     check (jsonb_typeof(recipe_choices) = 'array'),
+  bundle_components jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(bundle_components) = 'array'),
   stock_reserved boolean not null default false,
   variant_stock_reserved boolean not null default false,
   stock_group_name text,
@@ -2284,6 +2463,9 @@ alter table public.order_items
 alter table public.order_items
   add column if not exists recipe_choices jsonb not null default '[]'::jsonb
     check (jsonb_typeof(recipe_choices) = 'array');
+alter table public.order_items
+  add column if not exists bundle_components jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(bundle_components) = 'array');
 
 create table if not exists public.kasir_preparation_orders (
   id uuid primary key default gen_random_uuid(),
@@ -2880,6 +3062,7 @@ end;
 $$;
 
 alter table public.categories enable row level security;
+alter table public.kasir_menu_groups enable row level security;
 alter table public.products enable row level security;
 alter table public.orders enable row level security;
 alter table public.kasir_preparation_orders enable row level security;
@@ -2900,7 +3083,7 @@ alter table public.ingredients enable row level security;
 alter table public.product_recipes enable row level security;
 alter table public.stock_movements enable row level security;
 
-grant select on public.categories, public.products, public.orders, public.order_items,
+grant select on public.categories, public.kasir_menu_groups, public.products, public.orders, public.order_items,
   public.ingredients, public.product_recipes, public.stock_movements to authenticated;
 grant select on public.kasir_shifts to authenticated;
 revoke all on public.kasir_preparation_orders from public, anon, authenticated;
@@ -2963,6 +3146,11 @@ using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin',
 drop policy if exists "Kasir and admin can read POS categories" on public.categories;
 create policy "Kasir and admin can read POS categories"
 on public.categories for select to authenticated
+using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
+
+drop policy if exists "Kasir and admin can read POS menu groups" on public.kasir_menu_groups;
+create policy "Kasir and admin can read POS menu groups"
+on public.kasir_menu_groups for select to authenticated
 using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') in ('Kasir', 'admin', 'superadmin'));
 
 drop policy if exists "Kasir and admin can read POS products" on public.products;
@@ -3231,6 +3419,7 @@ set search_path = public, pg_temp
 as $$
 declare
   actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  actor_outlet_id uuid := public.current_outlet_id();
   target_area text;
   target_group text;
 begin
@@ -3240,11 +3429,15 @@ begin
   if p_product_id is null or p_product_id <= 0 then
     raise exception 'ID produk tidak valid.';
   end if;
+  if actor_outlet_id is null then
+    raise exception 'Pilih outlet sebelum mengatur ketersediaan menu.';
+  end if;
   if actor_role in ('admin', 'superadmin', 'kasir') then
     select recipe_area, nullif(trim(variant_group_name), '')
     into target_area, target_group
     from public.products
     where id = p_product_id
+      and outlet_id = actor_outlet_id
       and (
         actor_role <> 'kasir'
         or recipe_area in ('barista', 'kitchen')
@@ -3255,6 +3448,7 @@ begin
     into target_group
     from public.products
     where id = p_product_id
+      and outlet_id = actor_outlet_id
       and recipe_area = target_area;
   end if;
   if not found then
@@ -3263,7 +3457,8 @@ begin
 
   perform product.id
   from public.products as product
-  where product.recipe_area = target_area
+  where product.outlet_id = actor_outlet_id
+    and product.recipe_area = target_area
     and (
       (target_group is null and product.id = p_product_id)
       or (
@@ -3283,6 +3478,7 @@ begin
         menu_stock_remaining = p_stock,
         updated_at = now()
     where recipe_area = target_area
+      and outlet_id = actor_outlet_id
       and (
         (target_group is null and id = p_product_id)
         or (
@@ -3302,12 +3498,14 @@ begin
         variant_stock_remaining = p_stock,
         updated_at = now()
     where recipe_area = target_area
+      and outlet_id = actor_outlet_id
       and id = p_product_id;
   elsif p_action = 'sold_out' then
     update public.products
     set is_sold_out = true,
         updated_at = now()
     where recipe_area = target_area
+      and outlet_id = actor_outlet_id
       and id = p_product_id;
   elsif p_action = 'cancel_sold_out' then
     update public.products
@@ -3316,6 +3514,7 @@ begin
         menu_stock_remaining = case when target_group is null then 0 else menu_stock_remaining end,
         updated_at = now()
     where recipe_area = target_area
+      and outlet_id = actor_outlet_id
       and id = p_product_id;
   elsif p_action in ('group_sold_out', 'group_cancel_sold_out') then
     if target_group is null then
@@ -3325,6 +3524,7 @@ begin
     set variant_group_is_sold_out = p_action = 'group_sold_out',
         updated_at = now()
     where recipe_area = target_area
+      and outlet_id = actor_outlet_id
       and lower(trim(variant_group_name)) = lower(target_group);
   else
     raise exception 'Aksi ketersediaan menu tidak valid.';
@@ -3382,7 +3582,8 @@ begin
   else
     select recipe_area into image_area
     from public.products
-    where id = p_product_id;
+    where id = p_product_id
+      and outlet_id = actor_outlet_id;
     if not found then
       raise exception 'Menu produk tidak ditemukan.';
     end if;
@@ -3391,7 +3592,9 @@ begin
   update public.products
   set image_url = p_image_path,
       updated_at = now()
-  where id = p_product_id and recipe_area = image_area;
+  where id = p_product_id
+    and outlet_id = actor_outlet_id
+    and recipe_area = image_area;
 
   if not found then
     raise exception 'Menu tidak ditemukan di area gambar yang sesuai.';
@@ -3421,12 +3624,7 @@ language sql
 immutable
 parallel safe
 as $$
-  select case lower(trim(coalesce(p_value, '')))
-    when 'makanan' then 'Makanan'
-    when 'minuman' then 'Minuman'
-    when '' then 'Minuman'
-    else null
-  end;
+  select nullif(trim(coalesce(p_value, '')), '');
 $$;
 
 drop function if exists public.sync_kasir_products_from_barista_recipes();
@@ -3476,6 +3674,16 @@ begin
         menu.value ->> 'menu_group',
         menu.value ->> 'category'
       ) is null
+      or not exists (
+        select 1
+        from public.kasir_menu_groups as menu_group
+        where lower(trim(menu_group.name)) = lower(trim(
+          public.normalize_kasir_menu_group(
+            menu.value ->> 'menu_group',
+            menu.value ->> 'category'
+          )
+        ))
+      )
   ) then
     raise exception 'Area, kelompok, judul, atau subkategori menu resep tidak valid.';
   end if;
@@ -4142,6 +4350,279 @@ revoke all on function public.sync_kasir_products_from_barista_recipes(jsonb) fr
 grant execute on function public.sync_kasir_products_from_barista_recipes(jsonb, text) to authenticated;
 grant execute on function public.sync_kasir_products_from_barista_recipes(jsonb) to authenticated;
 
+create or replace function public.manage_kasir_menu_group(
+  p_action text,
+  p_name text,
+  p_new_name text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  existing_name text;
+  replacement_name text := trim(coalesce(p_new_name, ''));
+  category_count integer;
+  recipe_count integer;
+  product_count integer;
+begin
+  if actor_role not in ('admin', 'superadmin') then
+    raise exception 'Hanya Admin yang dapat mengelola kelompok menu.';
+  end if;
+  if coalesce(p_action, '') not in ('create', 'update', 'delete') then
+    raise exception 'Aksi pengelolaan kelompok menu tidak valid.';
+  end if;
+  if length(trim(coalesce(p_name, ''))) not between 1 and 40 then
+    raise exception 'Nama kelompok menu wajib diisi dan maksimal 40 karakter.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('kopinisihub.kasir_recipe_product_sync'), 0);
+
+  if p_action = 'create' then
+    if exists (
+      select 1 from public.kasir_menu_groups as menu_group
+      where lower(trim(menu_group.name)) = lower(trim(p_name))
+    ) then
+      raise exception 'Nama kelompok menu sudah digunakan.';
+    end if;
+    insert into public.kasir_menu_groups (name) values (trim(p_name));
+    return;
+  end if;
+
+  select menu_group.name into existing_name
+  from public.kasir_menu_groups as menu_group
+  where lower(trim(menu_group.name)) = lower(trim(p_name))
+  for update;
+  if not found then
+    raise exception 'Kelompok menu tidak ditemukan.';
+  end if;
+
+  if p_action = 'delete' then
+    select count(*) into category_count
+    from public.categories as category
+    where category.menu_group = existing_name;
+    select count(*) into recipe_count
+    from public.barista_recipes_shared as recipe
+    where recipe.menu_group = existing_name;
+    select count(*) into product_count
+    from public.products as product
+    where product.menu_group = existing_name;
+    if category_count + recipe_count + product_count > 0 then
+      raise exception 'Kelompok masih dipakai % subkategori, % resep, dan % produk. Pindahkan isinya terlebih dahulu.',
+        category_count, recipe_count, product_count;
+    end if;
+    delete from public.kasir_menu_groups where name = existing_name;
+    return;
+  end if;
+
+  if length(replacement_name) not between 1 and 40 then
+    raise exception 'Nama kelompok menu wajib diisi dan maksimal 40 karakter.';
+  end if;
+  if exists (
+    select 1 from public.kasir_menu_groups as menu_group
+    where lower(trim(menu_group.name)) = lower(replacement_name)
+      and menu_group.name <> existing_name
+  ) then
+    raise exception 'Nama kelompok menu sudah digunakan.';
+  end if;
+
+  update public.kasir_menu_groups
+  set name = replacement_name
+  where name = existing_name;
+  update public.categories
+  set menu_group = replacement_name
+  where menu_group = existing_name;
+  update public.barista_recipes_shared
+  set menu_group = replacement_name,
+      updated_by = auth.uid(),
+      updated_at = now()
+  where menu_group = existing_name;
+  update public.products
+  set menu_group = replacement_name,
+      updated_at = now()
+  where menu_group = existing_name;
+end;
+$$;
+
+alter function public.manage_kasir_menu_group(text, text, text) owner to postgres;
+revoke all on function public.manage_kasir_menu_group(text, text, text) from public, anon;
+grant execute on function public.manage_kasir_menu_group(text, text, text) to authenticated;
+
+create or replace function public.manage_kasir_bundle(
+  p_action text,
+  p_product_id bigint default null,
+  p_name text default null,
+  p_menu_group text default null,
+  p_price numeric default null,
+  p_recipe_ids text[] default null
+)
+returns bigint
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
+  actor_outlet_id uuid := public.current_outlet_id();
+  normalized_name text := trim(coalesce(p_name, ''));
+  normalized_group text;
+  component_count integer;
+  product_id bigint;
+  components jsonb;
+  description_text text;
+begin
+  if actor_role not in ('admin', 'superadmin') then
+    raise exception 'Hanya Admin yang dapat mengelola bundling.';
+  end if;
+  if actor_outlet_id is null then
+    raise exception 'Pilih outlet sebelum mengelola bundling.';
+  end if;
+  if coalesce(p_action, '') not in ('create', 'update', 'archive', 'delete') then
+    raise exception 'Aksi pengelolaan bundling tidak valid.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('kopinisihub.kasir_recipe_product_sync'), 0);
+
+  if p_action = 'delete' then
+    if p_product_id is null then
+      raise exception 'Bundling yang dipilih tidak valid.';
+    end if;
+    delete from public.products
+    where id = p_product_id
+      and outlet_id = actor_outlet_id
+      and is_bundle;
+    if not found then
+      raise exception 'Bundling tidak ditemukan.';
+    end if;
+    return p_product_id;
+  end if;
+
+  if p_action = 'archive' then
+    if p_product_id is null then
+      raise exception 'Bundling yang dipilih tidak valid.';
+    end if;
+    update public.products
+    set is_active = false,
+        updated_at = now()
+    where id = p_product_id
+      and outlet_id = actor_outlet_id
+      and is_bundle and is_active;
+    if not found then
+      raise exception 'Bundling tidak ditemukan atau sudah diarsipkan.';
+    end if;
+    return p_product_id;
+  end if;
+
+  if length(normalized_name) not between 1 and 80 then
+    raise exception 'Nama bundling wajib diisi dan maksimal 80 karakter.';
+  end if;
+  if p_price is null or p_price <= 0 or p_price > 9999999999.99 then
+    raise exception 'Harga bundling harus lebih dari Rp0 dan tidak melebihi batas Kasir.';
+  end if;
+  select group_row.name into normalized_group
+  from public.kasir_menu_groups as group_row
+  where group_row.outlet_id = actor_outlet_id
+    and lower(trim(group_row.name)) = lower(trim(coalesce(p_menu_group, '')));
+  if normalized_group is null then
+    raise exception 'Kelompok menu bundling tidak tersedia.';
+  end if;
+  if coalesce(cardinality(p_recipe_ids), 0) not between 2 and 20 then
+    raise exception 'Pilih minimal 2 dan maksimal 20 menu untuk bundling.';
+  end if;
+  select count(distinct selected.recipe_id) into component_count
+  from unnest(p_recipe_ids) as selected(recipe_id);
+  if component_count <> cardinality(p_recipe_ids) then
+    raise exception 'Menu yang sama tidak boleh dipilih lebih dari sekali.';
+  end if;
+  if exists (
+    select 1
+    from unnest(p_recipe_ids) as selected(recipe_id)
+    left join public.barista_recipes_shared as recipe
+      on recipe.id = selected.recipe_id
+      and recipe.outlet_id = actor_outlet_id
+      and recipe.is_active
+      and not recipe.is_prep_recipe
+    where recipe.id is null
+      or exists (
+        select 1
+        from jsonb_array_elements(recipe.ingredients) as ingredient(value)
+        where jsonb_typeof(ingredient.value) = 'object'
+          and ingredient.value ->> 'type' = 'choice'
+      )
+  ) then
+    raise exception 'Bundling hanya dapat memakai menu aktif dengan resep tetap tanpa pilihan bahan.';
+  end if;
+
+  select jsonb_agg(jsonb_build_object(
+      'recipe_id', recipe.id,
+      'quantity', 1
+    ) order by recipe.name)
+  into components
+  from public.barista_recipes_shared as recipe
+  where recipe.id = any(p_recipe_ids)
+    and recipe.outlet_id = actor_outlet_id
+    and recipe.is_active
+    and not recipe.is_prep_recipe;
+  select string_agg(recipe.name, ' + ' order by recipe.name)
+  into description_text
+  from public.barista_recipes_shared as recipe
+  where recipe.id = any(p_recipe_ids)
+    and recipe.outlet_id = actor_outlet_id
+    and recipe.is_active
+    and not recipe.is_prep_recipe;
+
+  if exists (
+    select 1
+    from public.products as product
+    where product.outlet_id = actor_outlet_id
+      and lower(public.normalize_kasir_recipe_name(product.name))
+        = lower(public.normalize_kasir_recipe_name(normalized_name))
+      and (p_action = 'create' or product.id <> p_product_id)
+      and product.is_active
+  ) then
+    raise exception 'Nama bundling sudah digunakan oleh menu Kasir lain.';
+  end if;
+
+  if p_action = 'create' then
+    insert into public.products (
+      outlet_id, name, description, price, category_id, recipe_area, menu_group,
+      shared_recipe_id, is_active, is_bundle, bundle_components
+    ) values (
+      actor_outlet_id, normalized_name, description_text, p_price, null, 'barista', normalized_group,
+      null, true, true, components
+    )
+    returning id into product_id;
+  else
+    if p_product_id is null then
+      raise exception 'Bundling yang dipilih tidak valid.';
+    end if;
+    update public.products
+    set name = normalized_name,
+        description = description_text,
+        price = p_price,
+        category_id = null,
+        menu_group = normalized_group,
+        bundle_components = components,
+        updated_at = now()
+    where id = p_product_id
+      and outlet_id = actor_outlet_id
+      and is_bundle and is_active
+    returning id into product_id;
+    if not found then
+      raise exception 'Bundling tidak ditemukan atau sudah diarsipkan.';
+    end if;
+  end if;
+  return product_id;
+end;
+$$;
+
+alter function public.manage_kasir_bundle(text, bigint, text, text, numeric, text[]) owner to postgres;
+revoke all on function public.manage_kasir_bundle(text, bigint, text, text, numeric, text[])
+  from public, anon;
+grant execute on function public.manage_kasir_bundle(text, bigint, text, text, numeric, text[])
+  to authenticated;
+
 create or replace function public.manage_kasir_category(
   p_action text,
   p_category_id bigint default null,
@@ -4156,6 +4637,7 @@ as $$
 declare
   actor_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '');
   existing_name text;
+  normalized_menu_group text;
   recipe_count integer;
   product_count integer;
   normalized_name text := trim(coalesce(p_name, ''));
@@ -4173,8 +4655,11 @@ begin
     if length(normalized_name) not between 1 and 40 then
       raise exception 'Nama subkategori wajib diisi dan maksimal 40 karakter.';
     end if;
-    if coalesce(p_menu_group, '') not in ('Makanan', 'Minuman') then
-      raise exception 'Kelompok menu harus Makanan atau Minuman.';
+    select group_row.name into normalized_menu_group
+    from public.kasir_menu_groups as group_row
+    where lower(trim(group_row.name)) = lower(trim(coalesce(p_menu_group, '')));
+    if normalized_menu_group is null then
+      raise exception 'Kelompok menu yang dipilih tidak tersedia.';
     end if;
     if exists (
       select 1
@@ -4188,7 +4673,7 @@ begin
 
   if p_action = 'create' then
     insert into public.categories (name, menu_group)
-    values (normalized_name, p_menu_group);
+    values (normalized_name, normalized_menu_group);
     return;
   end if;
 
@@ -4222,11 +4707,11 @@ begin
 
   update public.categories
   set name = normalized_name,
-      menu_group = p_menu_group
+      menu_group = normalized_menu_group
   where id = p_category_id;
   update public.barista_recipes_shared
   set category = normalized_name,
-      menu_group = p_menu_group,
+      menu_group = normalized_menu_group,
       updated_by = auth.uid(),
       updated_at = now()
   where category = existing_name
@@ -4992,6 +5477,140 @@ alter function public.expand_kasir_recipe_ingredients(text, numeric, jsonb, text
 revoke all on function public.expand_kasir_recipe_ingredients(text, numeric, jsonb, text[], integer)
   from public, anon, authenticated;
 
+create or replace function public.expand_kasir_bundle_ingredients(
+  p_components jsonb,
+  p_multiplier numeric
+)
+returns table (
+  result_name text,
+  result_amount numeric,
+  result_unit text,
+  result_area text
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  component_entry jsonb;
+  component_recipe_id text;
+  component_quantity numeric;
+  component_recipe public.barista_recipes_shared%rowtype;
+  expanded record;
+  component_ids text[] := array[]::text[];
+begin
+  if jsonb_typeof(p_components) is distinct from 'array'
+    or p_multiplier is null or p_multiplier <= 0 then
+    raise exception 'Komposisi bundling tidak valid.';
+  end if;
+  if jsonb_array_length(p_components) not between 2 and 20 then
+    raise exception 'Komposisi bundling tidak valid.';
+  end if;
+
+  for component_entry in
+    select component.value
+    from jsonb_array_elements(p_components) as component(value)
+  loop
+    if jsonb_typeof(component_entry) is distinct from 'object'
+      or coalesce(trim(component_entry ->> 'recipe_id'), '') = ''
+      or coalesce(component_entry ->> 'quantity', '') !~ '^[1-9][0-9]*$'
+      or (component_entry ->> 'quantity')::numeric > 20 then
+      raise exception 'Komponen bundling tidak valid.';
+    end if;
+    component_recipe_id := trim(component_entry ->> 'recipe_id');
+    component_quantity := (component_entry ->> 'quantity')::numeric;
+    if component_recipe_id = any(component_ids) then
+      raise exception 'Menu yang sama tidak boleh tercatat dua kali dalam bundling.';
+    end if;
+    component_ids := array_append(component_ids, component_recipe_id);
+
+    select * into component_recipe
+    from public.barista_recipes_shared as recipe
+    where recipe.id = component_recipe_id
+      and recipe.is_active
+      and not recipe.is_prep_recipe;
+    if not found or jsonb_typeof(component_recipe.ingredients) is distinct from 'array' then
+      raise exception 'Menu dalam bundling sudah tidak tersedia.';
+    end if;
+    if exists (
+      select 1
+      from jsonb_array_elements(component_recipe.ingredients) as ingredient(value)
+      where jsonb_typeof(ingredient.value) = 'object'
+        and ingredient.value ->> 'type' = 'choice'
+    ) then
+      raise exception 'Menu dengan pilihan bahan tidak dapat dipakai dalam bundling.';
+    end if;
+
+    for expanded in
+      select *
+      from public.expand_kasir_recipe_ingredients(
+        component_recipe.id,
+        p_multiplier * component_quantity,
+        '[]'::jsonb
+      )
+    loop
+      result_name := expanded.result_name;
+      result_amount := expanded.result_amount;
+      result_unit := expanded.result_unit;
+      result_area := expanded.result_area;
+      return next;
+    end loop;
+  end loop;
+end;
+$$;
+
+alter function public.expand_kasir_bundle_ingredients(jsonb, numeric) owner to postgres;
+revoke all on function public.expand_kasir_bundle_ingredients(jsonb, numeric)
+  from public, anon, authenticated;
+
+create or replace function public.expand_kasir_product_ingredients(
+  p_is_bundle boolean,
+  p_bundle_components jsonb,
+  p_recipe_id text,
+  p_multiplier numeric,
+  p_choices jsonb
+)
+returns table (
+  result_name text,
+  result_amount numeric,
+  result_unit text,
+  result_area text
+)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if p_is_bundle then
+    if jsonb_typeof(p_choices) is distinct from 'array'
+      or jsonb_array_length(p_choices) <> 0 then
+      raise exception 'Bundling tidak menerima pilihan bahan Kasir.';
+    end if;
+    return query
+    select *
+    from public.expand_kasir_bundle_ingredients(p_bundle_components, p_multiplier);
+  else
+    if p_recipe_id is null then
+      raise exception 'Resep menu tidak tersedia.';
+    end if;
+    return query
+    select *
+    from public.expand_kasir_recipe_ingredients(
+      p_recipe_id,
+      p_multiplier,
+      p_choices
+    );
+  end if;
+end;
+$$;
+
+alter function public.expand_kasir_product_ingredients(boolean, jsonb, text, numeric, jsonb)
+  owner to postgres;
+revoke all on function public.expand_kasir_product_ingredients(boolean, jsonb, text, numeric, jsonb)
+  from public, anon, authenticated;
+
 create or replace function public.apply_kasir_recipe_out(
   p_operational_date date,
   p_area text,
@@ -5458,6 +6077,10 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
     cash_received_amount numeric(14, 2) := 0;
     change_due_amount numeric(14, 2) := 0;
     v_display_order_number integer;
+    bundle_component record;
+    bundle_component_product public.products%rowtype;
+    bundle_components_snapshot jsonb := '[]'::jsonb;
+    bundle_component_quantity integer;
   begin
     if actor_role not in ('Kasir', 'admin', 'superadmin') then
       raise exception 'Hanya role Kasir atau admin yang dapat membuat pesanan.';
@@ -5749,6 +6372,23 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
         and lower(trim(product.variant_group_name))
           = lower(trim(requested.variant_group_name))
     )
+    or product.id in (
+      select component_product.id
+      from public.products as bundle_product
+      cross join lateral jsonb_array_elements(bundle_product.bundle_components) as component(value)
+      join public.barista_recipes_shared as component_recipe
+        on component_recipe.id = component.value ->> 'recipe_id'
+        and component_recipe.is_active
+        and not component_recipe.is_prep_recipe
+      join public.products as component_product
+        on component_product.shared_recipe_id = component_recipe.id
+        and component_product.recipe_area = component_recipe.recipe_area
+      where bundle_product.id in (
+        select (entry.value ->> 'product_id')::bigint
+        from jsonb_array_elements(p_items) as entry(value)
+      )
+        and bundle_product.is_bundle
+    )
     order by product.id
     for update;
 
@@ -5777,49 +6417,129 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
       if not product_row.is_active then
         raise exception 'Menu "%" sudah tidak aktif di Kasir.', product_row.name;
       end if;
-      if product_row.variant_group_is_sold_out then
-        raise exception 'Grup varian "%" sedang Sold Out.', product_row.variant_group_name;
-      end if;
-      if product_row.is_sold_out then
-        raise exception 'Menu "%" sedang Sold Out.', product_row.name;
-      end if;
-      if product_row.menu_stock_limit > 0
-        and product_row.menu_stock_remaining < requested_item.quantity then
-        raise exception 'Stok menu "%" tidak cukup. Tersedia %, dipesan %.',
-          product_row.name, product_row.menu_stock_remaining, requested_item.quantity;
-      end if;
-      if product_row.variant_stock_limit > 0
-        and product_row.variant_stock_remaining < requested_item.quantity then
-        raise exception 'Stok varian "%" tidak cukup. Tersedia %, dipesan %.',
-          product_row.name, product_row.variant_stock_remaining, requested_item.quantity;
+      if not product_row.is_bundle then
+        if product_row.variant_group_is_sold_out then
+          raise exception 'Grup varian "%" sedang Sold Out.', product_row.variant_group_name;
+        end if;
+        if product_row.is_sold_out then
+          raise exception 'Menu "%" sedang Sold Out.', product_row.name;
+        end if;
+        if product_row.menu_stock_limit > 0
+          and product_row.menu_stock_remaining < requested_item.quantity then
+          raise exception 'Stok menu "%" tidak cukup. Tersedia %, dipesan %.',
+            product_row.name, product_row.menu_stock_remaining, requested_item.quantity;
+        end if;
+        if product_row.variant_stock_limit > 0
+          and product_row.variant_stock_remaining < requested_item.quantity then
+          raise exception 'Stok varian "%" tidak cukup. Tersedia %, dipesan %.',
+            product_row.name, product_row.variant_stock_remaining, requested_item.quantity;
+        end if;
       end if;
       if product_row.price <= 0 then
         raise exception 'Harga menu "%" belum diatur. Atur harga di tabel products sebelum checkout.',
           product_row.name;
       end if;
 
+      bundle_components_snapshot := '[]'::jsonb;
       recipe_is_usable := true;
-      select count(*) into recipe_match_count
-      from public.barista_recipes_shared
-      where is_active
-        and not is_prep_recipe
-        and recipe_area = product_row.recipe_area
-        and (
-          (
-            product_row.shared_recipe_id is not null
-            and id = product_row.shared_recipe_id
-          )
-          or (
-            product_row.shared_recipe_id is null
-            and public.normalize_kasir_recipe_name(name)
-              = public.normalize_kasir_recipe_name(product_row.name)
-          )
-        );
-      if recipe_match_count <> 1 then
-        recipe_is_usable := false;
-        v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+      if product_row.is_bundle then
+        if jsonb_array_length(product_row.bundle_components) not between 2 and 20
+          or jsonb_array_length(requested_item.recipe_choices) <> 0
+          or exists (
+            select 1
+            from jsonb_array_elements(product_row.bundle_components) as component(value)
+            where jsonb_typeof(component.value) is distinct from 'object'
+              or coalesce(trim(component.value ->> 'recipe_id'), '') = ''
+              or coalesce(component.value ->> 'quantity', '') !~ '^[1-9][0-9]*$'
+              or (component.value ->> 'quantity')::numeric > 20
+          ) then
+          raise exception 'Komposisi bundling "%" tidak valid.', product_row.name;
+        end if;
+        select count(*) into recipe_match_count
+        from jsonb_array_elements(product_row.bundle_components) as component(value)
+        join public.barista_recipes_shared as recipe
+          on recipe.id = component.value ->> 'recipe_id'
+          and recipe.is_active
+          and not recipe.is_prep_recipe
+        join public.products as component_product
+          on component_product.shared_recipe_id = recipe.id
+          and component_product.recipe_area = recipe.recipe_area
+          and component_product.is_active;
+        if recipe_match_count <> jsonb_array_length(product_row.bundle_components) then
+          raise exception 'Salah satu menu dalam bundling "%" sudah tidak tersedia.', product_row.name;
+        end if;
+
+        for bundle_component in
+          select
+            recipe.id as recipe_id,
+            recipe.name as recipe_name,
+            recipe.recipe_area,
+            (component.value ->> 'quantity')::integer as quantity,
+            component_product.id as component_product_id
+          from jsonb_array_elements(product_row.bundle_components) as component(value)
+          join public.barista_recipes_shared as recipe
+            on recipe.id = component.value ->> 'recipe_id'
+            and recipe.is_active
+            and not recipe.is_prep_recipe
+          join public.products as component_product
+            on component_product.shared_recipe_id = recipe.id
+            and component_product.recipe_area = recipe.recipe_area
+            and component_product.is_active
+          order by component_product.id
+        loop
+          select * into bundle_component_product
+          from public.products
+          where id = bundle_component.component_product_id
+          for update;
+          if bundle_component_product.is_sold_out
+            or bundle_component_product.variant_group_is_sold_out then
+            raise exception 'Menu "%" di bundling "%" sedang Sold Out.',
+              bundle_component.recipe_name, product_row.name;
+          end if;
+          bundle_component_quantity :=
+            requested_item.quantity * bundle_component.quantity;
+          if bundle_component_product.menu_stock_limit > 0
+            and bundle_component_product.menu_stock_remaining < bundle_component_quantity then
+            raise exception 'Stok menu "%" tidak cukup untuk bundling "%".',
+              bundle_component.recipe_name, product_row.name;
+          end if;
+          if bundle_component_product.variant_stock_limit > 0
+            and bundle_component_product.variant_stock_remaining < bundle_component_quantity then
+            raise exception 'Stok varian "%" tidak cukup untuk bundling "%".',
+              bundle_component.recipe_name, product_row.name;
+          end if;
+          if bundle_component_product.menu_stock_limit > 0 then
+            if nullif(trim(bundle_component_product.variant_group_name), '') is not null then
+              update public.products
+              set menu_stock_remaining = menu_stock_remaining - bundle_component_quantity,
+                  updated_at = now()
+              where recipe_area = bundle_component_product.recipe_area
+                and lower(trim(variant_group_name))
+                  = lower(trim(bundle_component_product.variant_group_name));
+            else
+              update public.products
+              set menu_stock_remaining = menu_stock_remaining - bundle_component_quantity,
+                  updated_at = now()
+              where id = bundle_component_product.id;
+            end if;
+          end if;
+          if bundle_component_product.variant_stock_limit > 0 then
+            update public.products
+            set variant_stock_remaining = variant_stock_remaining - bundle_component_quantity,
+                updated_at = now()
+            where id = bundle_component_product.id;
+          end if;
+          bundle_components_snapshot := bundle_components_snapshot || jsonb_build_array(
+            jsonb_build_object(
+              'recipe_id', bundle_component.recipe_id,
+              'name', bundle_component.recipe_name,
+              'recipe_area', bundle_component.recipe_area,
+              'quantity', bundle_component.quantity
+            )
+          );
+        end loop;
       else
-        select * into recipe_row
+        select count(*) into recipe_match_count
         from public.barista_recipes_shared
         where is_active
           and not is_prep_recipe
@@ -5834,11 +6554,32 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
               and public.normalize_kasir_recipe_name(name)
                 = public.normalize_kasir_recipe_name(product_row.name)
             )
-          )
-        limit 1;
-        if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+          );
+        if recipe_match_count <> 1 then
           recipe_is_usable := false;
           v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+        else
+          select * into recipe_row
+          from public.barista_recipes_shared
+          where is_active
+            and not is_prep_recipe
+            and recipe_area = product_row.recipe_area
+            and (
+              (
+                product_row.shared_recipe_id is not null
+                and id = product_row.shared_recipe_id
+              )
+              or (
+                product_row.shared_recipe_id is null
+                and public.normalize_kasir_recipe_name(name)
+                  = public.normalize_kasir_recipe_name(product_row.name)
+              )
+            )
+          limit 1;
+          if jsonb_typeof(recipe_row.ingredients) is distinct from 'array' then
+            recipe_is_usable := false;
+            v_recipe_mismatch_count := v_recipe_mismatch_count + 1;
+          end if;
         end if;
       end if;
 
@@ -5850,13 +6591,14 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
 
       insert into public.order_items (
         order_id, product_id, product_name, quantity, price, subtotal, discount_amount,
-        promo_free_quantity, notes, recipe_choices, stock_reserved,
+        promo_free_quantity, notes, recipe_choices, bundle_components, stock_reserved,
         variant_stock_reserved, stock_group_name
       ) values (
         order_row_id, product_row.id, product_row.name, requested_item.quantity,
         product_row.price, item_subtotal, promo_item_discount,
         requested_item.promo_free_quantity, requested_item.notes,
         requested_item.recipe_choices,
+        bundle_components_snapshot,
         product_row.menu_stock_limit > 0,
         product_row.variant_stock_limit > 0,
         coalesce(nullif(trim(product_row.variant_group_name), ''), '')
@@ -5900,7 +6642,9 @@ grant execute on function public.end_kasir_shift(uuid, numeric) to authenticated
 
       for expanded_ingredient in
         select *
-        from public.expand_kasir_recipe_ingredients(
+        from public.expand_kasir_product_ingredients(
+          product_row.is_bundle,
+          product_row.bundle_components,
           recipe_row.id,
           requested_item.quantity,
           requested_item.recipe_choices
@@ -6677,6 +7421,8 @@ declare
   consumption record;
   product_stock_item record;
   variant_stock_item record;
+  bundle_stock_item record;
+  bundle_stock_product public.products%rowtype;
   preview_row record;
   validation_row record;
   legacy_order_id bigint;
@@ -7086,6 +7832,63 @@ begin
     end if;
   end loop;
 
+  for bundle_stock_item in
+    select
+      recipe.id as recipe_id,
+      recipe.recipe_area,
+      sum(item.quantity * (component.value ->> 'quantity')::integer)::integer as quantity
+    from public.order_items as item
+    cross join lateral jsonb_array_elements(item.bundle_components) as component(value)
+    join public.barista_recipes_shared as recipe
+      on recipe.id = component.value ->> 'recipe_id'
+    where item.order_id = p_order_id
+      and jsonb_typeof(item.bundle_components) = 'array'
+    group by recipe.id, recipe.recipe_area
+    order by recipe.recipe_area, recipe.id
+  loop
+    select * into bundle_stock_product
+    from public.products as product
+    where product.shared_recipe_id = bundle_stock_item.recipe_id
+      and product.recipe_area = bundle_stock_item.recipe_area
+    for update;
+    if not found then
+      continue;
+    end if;
+    if bundle_stock_product.menu_stock_limit > 0 then
+      if nullif(trim(bundle_stock_product.variant_group_name), '') is not null then
+        update public.products
+        set menu_stock_remaining = least(
+              menu_stock_limit,
+              menu_stock_remaining + bundle_stock_item.quantity
+            ),
+            updated_at = now()
+        where recipe_area = bundle_stock_product.recipe_area
+          and lower(trim(variant_group_name))
+            = lower(trim(bundle_stock_product.variant_group_name))
+          and menu_stock_limit > 0;
+      else
+        update public.products
+        set menu_stock_remaining = least(
+              menu_stock_limit,
+              menu_stock_remaining + bundle_stock_item.quantity
+            ),
+            updated_at = now()
+        where id = bundle_stock_product.id
+          and menu_stock_limit > 0;
+      end if;
+    end if;
+    if bundle_stock_product.variant_stock_limit > 0 then
+      update public.products
+      set variant_stock_remaining = least(
+            variant_stock_limit,
+            variant_stock_remaining + bundle_stock_item.quantity
+          ),
+          updated_at = now()
+      where id = bundle_stock_product.id
+        and variant_stock_limit > 0;
+    end if;
+  end loop;
+
   if order_row.reservation_id is not null and order_row.deposit_applied > 0 then
     select coalesce(sum(refund_row.reservation_deposit_refund), 0)
     into refunded_deposit_credit
@@ -7287,6 +8090,220 @@ alter function public.clear_attendance_location() owner to postgres;
 revoke all on function public.clear_attendance_location() from public, anon;
 grant execute on function public.clear_attendance_location() to authenticated;
 
+create or replace function public.attendance_session_schedule(p_schedule_date date)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_outlet_id uuid := public.current_outlet_id();
+  actor_role text;
+  actor_name text;
+  expected_division text;
+  schedule_employee jsonb;
+  shift_code text;
+  work_schedule jsonb;
+  shift_template jsonb;
+  selected_variant jsonb;
+  variant_value jsonb;
+  variant_group text;
+  session_specs jsonb;
+  session_value jsonb;
+  sessions jsonb := '[]'::jsonb;
+  session_count integer := 0;
+  session_start_text text;
+  session_end_text text;
+  wall_start_minute integer;
+  wall_end_minute integer;
+  session_start_minute integer;
+  session_end_minute integer;
+  previous_start_minute integer := -1;
+  previous_end_minute integer := -1;
+  schedule_date_start timestamptz;
+begin
+  if actor_id is null or p_schedule_date is null then
+    raise exception 'Sesi login dan tanggal jadwal diperlukan.';
+  end if;
+
+  select
+    lower(coalesce(auth_user.raw_app_meta_data ->> 'role', '')),
+    coalesce(
+      nullif(trim(auth_user.raw_user_meta_data ->> 'full_name'), ''),
+      nullif(trim(auth_user.raw_user_meta_data ->> 'name'), ''),
+      nullif(split_part(auth_user.email, '@', 1), ''),
+      ''
+    )
+  into actor_role, actor_name
+  from auth.users as auth_user
+  where auth_user.id = actor_id;
+
+  expected_division := public.normalize_schedule_division(
+    case when actor_role = 'superadmin' then 'admin' else actor_role end
+  );
+
+  select employee.value
+  into schedule_employee
+  from public.work_schedules as schedule_row
+  cross join lateral jsonb_array_elements(
+    case
+      when jsonb_typeof(schedule_row.schedule -> 'employees') = 'array'
+        then schedule_row.schedule -> 'employees'
+      else '[]'::jsonb
+    end
+  ) with ordinality as employee(value, ordinality)
+  where schedule_row.outlet_id = actor_outlet_id
+    and schedule_row.week_start <= p_schedule_date
+    and schedule_row.week_end >= p_schedule_date
+    and public.normalize_schedule_division(employee.value ->> 'division') = expected_division
+    and (
+      employee.value ->> 'account_id' = actor_id::text
+      or (
+        nullif(employee.value ->> 'account_id', '') is null
+        and public.normalize_schedule_identity(employee.value ->> 'name') =
+          public.normalize_schedule_identity(actor_name)
+      )
+    )
+  order by schedule_row.week_start desc, employee.ordinality
+  limit 1;
+
+  shift_code := upper(trim(coalesce(
+    schedule_employee -> 'shifts' ->> p_schedule_date::text,
+    ''
+  )));
+  if shift_code = '' or shift_code in ('OFF', 'IZIN') then
+    return jsonb_build_object(
+      'shift_code', nullif(shift_code, ''),
+      'sessions', jsonb_build_array(jsonb_build_object(
+        'number', 1,
+        'start_at', null,
+        'end_at', null
+      ))
+    );
+  end if;
+
+  select outlet.settings #> '{workSchedule}'
+  into work_schedule
+  from public.outlets as outlet
+  where outlet.id = actor_outlet_id;
+  shift_template := work_schedule #> array['shiftTemplates', shift_code];
+  if jsonb_typeof(shift_template) is distinct from 'object' then
+    return jsonb_build_object(
+      'shift_code', shift_code,
+      'sessions', jsonb_build_array(jsonb_build_object(
+        'number', 1,
+        'start_at', null,
+        'end_at', null
+      ))
+    );
+  end if;
+
+  if jsonb_typeof(shift_template -> 'variants') = 'array' then
+    for variant_value in
+      select value
+      from jsonb_array_elements(shift_template -> 'variants')
+    loop
+      variant_group := public.normalize_schedule_division(
+        variant_value ->> 'group'
+      );
+      if variant_group = expected_division or exists (
+        select 1
+        from regexp_split_to_table(variant_group, '[/,|]') as division_part(value)
+        where public.normalize_schedule_division(trim(division_part.value)) =
+          expected_division
+      ) then
+        selected_variant := variant_value;
+        exit;
+      end if;
+    end loop;
+  end if;
+
+  if jsonb_typeof(selected_variant -> 'sessions') = 'array' then
+    session_specs := selected_variant -> 'sessions';
+  elsif jsonb_typeof(shift_template -> 'sessions') = 'array' then
+    session_specs := shift_template -> 'sessions';
+  else
+    session_specs := jsonb_build_array(jsonb_build_object(
+      'start', coalesce(selected_variant ->> 'start', shift_template ->> 'start'),
+      'end', coalesce(selected_variant ->> 'end', shift_template ->> 'end')
+    ));
+  end if;
+
+  if jsonb_array_length(session_specs) not between 1 and 2 then
+    session_specs := '[]'::jsonb;
+  end if;
+  schedule_date_start := p_schedule_date::timestamp at time zone 'Asia/Jakarta';
+
+  for session_value in
+    select value
+    from jsonb_array_elements(session_specs) with ordinality as entries(value, ordinality)
+    order by ordinality
+  loop
+    session_start_text := session_value ->> 'start';
+    session_end_text := session_value ->> 'end';
+    if session_start_text !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+      or session_end_text !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then
+      sessions := '[]'::jsonb;
+      exit;
+    end if;
+
+    wall_start_minute :=
+      split_part(session_start_text, ':', 1)::integer * 60 +
+      split_part(session_start_text, ':', 2)::integer;
+    wall_end_minute :=
+      split_part(session_end_text, ':', 1)::integer * 60 +
+      split_part(session_end_text, ':', 2)::integer;
+    if wall_start_minute = wall_end_minute then
+      sessions := '[]'::jsonb;
+      exit;
+    end if;
+
+    if session_count = 0 then
+      session_start_minute := wall_start_minute;
+    else
+      session_start_minute :=
+        wall_start_minute +
+        (previous_start_minute / 1440) * 1440;
+      if session_start_minute <= previous_start_minute then
+        session_start_minute := session_start_minute + 1440;
+      end if;
+    end if;
+    session_end_minute :=
+      wall_end_minute + session_start_minute - wall_start_minute;
+    if session_end_minute <= session_start_minute then
+      session_end_minute := session_end_minute + 1440;
+    end if;
+    if session_count > 0 and session_start_minute < previous_end_minute then
+      sessions := '[]'::jsonb;
+      exit;
+    end if;
+
+    session_count := session_count + 1;
+    sessions := sessions || jsonb_build_array(jsonb_build_object(
+      'number', session_count,
+      'start_at', schedule_date_start + session_start_minute * interval '1 minute',
+      'end_at', schedule_date_start + session_end_minute * interval '1 minute'
+    ));
+    previous_start_minute := session_start_minute;
+    previous_end_minute := session_end_minute;
+  end loop;
+
+  if session_count = 0 or jsonb_array_length(sessions) <> session_count then
+    sessions := jsonb_build_array(jsonb_build_object(
+      'number', 1,
+      'start_at', null,
+      'end_at', null
+    ));
+  end if;
+  return jsonb_build_object('shift_code', shift_code, 'sessions', sessions);
+end;
+$$;
+alter function public.attendance_session_schedule(date) owner to postgres;
+revoke all on function public.attendance_session_schedule(date) from public, anon;
+grant execute on function public.attendance_session_schedule(date) to authenticated;
+
 drop function if exists public.attendance_clock_in(text);
 create or replace function public.attendance_clock_in(
   p_photo_path text,
@@ -7304,6 +8321,9 @@ declare
   attendance_day date := (now() at time zone 'Asia/Jakarta')::date;
   actor_name text;
   attendance_id uuid;
+  attendance_schedule jsonb;
+  attendance_session_number integer;
+  attendance_shift_code text;
 begin
   if actor_id is null then
     raise exception 'Login diperlukan untuk Clock In.';
@@ -7334,6 +8354,63 @@ begin
     raise exception 'Selesaikan Clock Out sebelumnya terlebih dahulu.';
   end if;
 
+  attendance_schedule := public.attendance_session_schedule(attendance_day);
+  attendance_shift_code := nullif(attendance_schedule ->> 'shift_code', '');
+
+  select (session.value ->> 'number')::integer
+  into attendance_session_number
+  from jsonb_array_elements(attendance_schedule -> 'sessions') as session(value)
+  where not exists (
+    select 1
+    from public.attendance_records as record
+    where record.user_id = actor_id
+      and record.attendance_date = attendance_day
+      and record.session_number = (session.value ->> 'number')::integer
+  )
+    and not exists (
+      select 1
+      from public.attendance_records as later_record
+      where later_record.user_id = actor_id
+        and later_record.attendance_date = attendance_day
+        and later_record.session_number > (session.value ->> 'number')::integer
+    )
+    and (
+      session.value ->> 'end_at' is null
+      or (session.value ->> 'end_at')::timestamptz > now()
+    )
+  order by (session.value ->> 'number')::integer
+  limit 1;
+
+  if attendance_session_number is null and now() >= (
+    select max((session.value ->> 'end_at')::timestamptz)
+    from jsonb_array_elements(attendance_schedule -> 'sessions') as session(value)
+    where session.value ->> 'end_at' is not null
+  ) then
+    select (session.value ->> 'number')::integer
+    into attendance_session_number
+    from jsonb_array_elements(attendance_schedule -> 'sessions') as session(value)
+    where not exists (
+      select 1
+      from public.attendance_records as record
+      where record.user_id = actor_id
+        and record.attendance_date = attendance_day
+        and record.session_number = (session.value ->> 'number')::integer
+    )
+      and not exists (
+        select 1
+        from public.attendance_records as later_record
+        where later_record.user_id = actor_id
+          and later_record.attendance_date = attendance_day
+          and later_record.session_number > (session.value ->> 'number')::integer
+      )
+    order by (session.value ->> 'number')::integer
+    limit 1;
+  end if;
+
+  if attendance_session_number is null then
+    raise exception 'Tidak ada sesi Clock In yang tersedia untuk waktu ini.';
+  end if;
+
   select coalesce(
     nullif(trim(raw_user_meta_data ->> 'full_name'), ''),
     nullif(trim(raw_user_meta_data ->> 'name'), ''),
@@ -7345,16 +8422,18 @@ begin
   where id = actor_id;
 
   insert into public.attendance_records (
-    user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path
+    user_id, employee_name, attendance_date, session_number, shift_code,
+    clock_in_at, clock_in_photo_path
   ) values (
-    actor_id, coalesce(actor_name, 'Pengguna'), attendance_day, now(), p_photo_path
+    actor_id, coalesce(actor_name, 'Pengguna'), attendance_day,
+    attendance_session_number, attendance_shift_code, now(), p_photo_path
   )
   returning id into attendance_id;
 
   return attendance_id;
 exception
   when unique_violation then
-    raise exception 'Kamu sudah Clock In untuk tanggal WIB ini.';
+    raise exception 'Sesi Clock In ini sudah tercatat.';
 end;
 $$;
 
@@ -7629,11 +8708,101 @@ declare
   recipe_modifiers jsonb;
   recipe_snapshot jsonb;
   order_label text;
+  product_row public.products%rowtype;
+  bundle_component record;
+  bundle_item_quantity integer;
 begin
   select * into order_row
   from public.orders
   where id = new.order_id;
   if not found or not order_row.preparation_queue_enabled then
+    return new;
+  end if;
+
+  select * into product_row
+  from public.products
+  where id = new.product_id;
+  if found and product_row.is_bundle then
+    order_label := coalesce(order_row.display_order_number::text, order_row.id::text);
+    for bundle_component in
+      select
+        recipe.id as recipe_id,
+        recipe.name as recipe_name,
+        recipe.recipe_area,
+        (component.value ->> 'quantity')::integer as quantity
+      from jsonb_array_elements(new.bundle_components) as component(value)
+      join public.barista_recipes_shared as recipe
+        on recipe.id = component.value ->> 'recipe_id'
+        and recipe.is_active
+        and not recipe.is_prep_recipe
+      order by recipe.recipe_area, recipe.name
+    loop
+      bundle_item_quantity := new.quantity * bundle_component.quantity;
+      recipe_snapshot := jsonb_build_object(
+        'name', bundle_component.recipe_name,
+        'area', bundle_component.recipe_area,
+        'ingredients', (
+          select recipe.ingredients
+          from public.barista_recipes_shared as recipe
+          where recipe.id = bundle_component.recipe_id
+        ),
+        'options', '[]'::jsonb,
+        'modifiers', '[]'::jsonb
+      );
+      item_data := jsonb_build_object(
+        'name', bundle_component.recipe_name,
+        'quantity', bundle_item_quantity,
+        'notes', new.notes,
+        'recipe_choices', '[]'::jsonb,
+        'recipe', recipe_snapshot,
+        'bundle_name', new.product_name
+      );
+      insert into public.kasir_preparation_orders (
+        order_id, station, display_order_number, customer_name, order_type, items
+      ) values (
+        order_row.id,
+        bundle_component.recipe_area,
+        order_row.display_order_number,
+        order_row.customer_name,
+        order_row.order_type,
+        jsonb_build_array(item_data)
+      )
+      on conflict (order_id, station) do nothing
+      returning id into ticket_id;
+
+      if ticket_id is null then
+        update public.kasir_preparation_orders
+        set items = items || jsonb_build_array(item_data)
+        where order_id = order_row.id
+          and station = bundle_component.recipe_area
+        returning id into ticket_id;
+      else
+        for recipient in
+          select auth_user.id
+          from auth.users as auth_user
+          where lower(coalesce(auth_user.raw_app_meta_data ->> 'role', ''))
+              = bundle_component.recipe_area
+            and exists (
+              select 1
+              from public.attendance_records as attendance
+              where attendance.user_id = auth_user.id
+                and attendance.clock_in_at is not null
+                and attendance.clock_out_at is null
+            )
+        loop
+          perform public.enqueue_push_notification(
+            'kasir-preparation:' || ticket_id::text || ':' || recipient.id::text,
+            recipient.id,
+            'Ada pesanan baru!',
+            'Pesanan #' || order_label || ' masuk.',
+            jsonb_build_object(
+              'page', 'orders',
+              'preparation_order_id', ticket_id::text
+            )
+          );
+        end loop;
+      end if;
+    end loop;
     return new;
   end if;
 
@@ -8797,15 +9966,25 @@ create table if not exists public.outlets (
   active_until date,
   active_until_time time without time zone not null default '00:00:00',
   settings jsonb not null default
-    '{"timezone":"Asia/Jakarta","currency":"IDR","receipt":{"copies":1}}'::jsonb
+    '{"timezone":"Asia/Jakarta","currency":"IDR","receipt":{"copies":1},"inventoryMode":"Daily","inventoryModeEffectiveDate":null}'::jsonb
     check (jsonb_typeof(settings) = 'object'),
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
 alter table public.outlets
+  alter column settings set default
+  '{"timezone":"Asia/Jakarta","currency":"IDR","receipt":{"copies":1},"inventoryMode":"Daily","inventoryModeEffectiveDate":null}'::jsonb;
+alter table public.outlets
   add column if not exists active_until date;
 alter table public.outlets
   add column if not exists active_until_time time without time zone not null default '00:00:00';
+update public.outlets
+set settings = jsonb_set(
+  jsonb_set(settings, '{inventoryMode}', coalesce(settings -> 'inventoryMode', '"Daily"'::jsonb), true),
+  '{inventoryModeEffectiveDate}', coalesce(settings -> 'inventoryModeEffectiveDate', 'null'::jsonb), true
+)
+where not (settings ? 'inventoryMode')
+   or not (settings ? 'inventoryModeEffectiveDate');
 
 create unique index if not exists outlets_name_ci_uidx
   on public.outlets (lower(trim(name)));
@@ -8853,6 +10032,57 @@ as $$
   end;
 $$;
 
+create or replace function public.current_inventory_mode()
+returns text
+language plpgsql
+stable
+set search_path = public, pg_temp
+as $$
+declare
+  actor_outlet_id uuid := public.current_outlet_id();
+  outlet_settings jsonb;
+  target_mode text;
+  previous_mode text;
+  effective_date_text text;
+  effective_date date;
+  jakarta_today date := (now() at time zone 'Asia/Jakarta')::date;
+begin
+  if actor_outlet_id is null then
+    raise exception 'Pilih outlet sebelum mengakses inventory.';
+  end if;
+
+  select outlet.settings
+  into outlet_settings
+  from public.outlets as outlet
+  where outlet.id = actor_outlet_id;
+  if not found then
+    raise exception 'Outlet aktif tidak ditemukan.';
+  end if;
+
+  target_mode := outlet_settings ->> 'inventoryMode';
+  if target_mode is null or target_mode not in ('Daily', 'Monthly') then
+    target_mode := 'Daily';
+  end if;
+  effective_date_text := outlet_settings ->> 'inventoryModeEffectiveDate';
+  if effective_date_text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    begin
+      effective_date := effective_date_text::date;
+    exception when others then
+      effective_date := null;
+    end;
+  end if;
+
+  if effective_date is not null and effective_date > jakarta_today then
+    previous_mode := outlet_settings ->> 'inventoryModePrevious';
+    if previous_mode in ('Daily', 'Monthly') then
+      return previous_mode;
+    end if;
+    return 'Daily';
+  end if;
+  return target_mode;
+end;
+$$;
+
 create or replace function public.enforce_current_outlet()
 returns trigger
 language plpgsql
@@ -8891,11 +10121,13 @@ declare
     'attendance_records',
     'attendance_location_settings',
     'inventory_daily_movements',
+    'inventory_monthly_closings',
     'inventory_catalog_items',
     'inventory_catalog_source_state',
     'inventory_area_columns',
     'barista_recipes_shared',
     'categories',
+    'kasir_menu_groups',
     'products',
     'payment_methods',
     'kasir_shifts',
@@ -8992,6 +10224,212 @@ alter table public.inventory_daily_movements
 alter table public.inventory_daily_movements
   add constraint inventory_daily_movements_pkey
   primary key (outlet_id, operational_date, area);
+create unique index if not exists inventory_monthly_closings_outlet_period_area_uidx
+  on public.inventory_monthly_closings (outlet_id, period_start, area);
+
+create or replace function public.submit_monthly_inventory_movement(
+  p_operational_date date,
+  p_area text,
+  p_items jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  actor_id uuid := auth.uid();
+  actor_outlet_id uuid;
+  actor_role text := lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', ''));
+  actor_name text := coalesce(
+    nullif(trim(auth.jwt() -> 'user_metadata' ->> 'full_name'), ''),
+    nullif(trim(auth.jwt() -> 'user_metadata' ->> 'name'), ''),
+    nullif(trim(auth.jwt() ->> 'email'), ''),
+    'Pengguna'
+  );
+  jakarta_today date := (now() at time zone 'Asia/Jakarta')::date;
+  manual_fields text[] := array['in', 'unpredicted_out', 'waste', 'test_product', 'note'];
+  submitted_item jsonb;
+  existing_item jsonb;
+  merged_item jsonb;
+  field_name text;
+  field_value jsonb;
+  field_text text;
+  item_name text;
+  normalized_name text;
+  seen_names text[] := '{}'::text[];
+  item_index integer;
+  item_found boolean;
+  movement_items jsonb;
+  movement_row public.inventory_daily_movements%rowtype;
+begin
+  if actor_id is null then
+    raise exception 'Sesi login diperlukan untuk menyimpan pergerakan inventory.';
+  end if;
+  if p_operational_date is null
+    or p_operational_date <> jakarta_today
+    or p_area is null
+    or p_area not in ('waiter', 'kitchen', 'barista')
+    or jsonb_typeof(p_items) is distinct from 'array'
+    or jsonb_array_length(p_items) = 0 then
+    raise exception 'Tanggal, area, atau daftar pergerakan inventory tidak valid.';
+  end if;
+  if actor_role not in ('admin', 'superadmin', 'waiter', 'kitchen', 'barista') then
+    raise exception 'Role akun tidak memiliki akses inventory.';
+  end if;
+  if actor_role not in ('admin', 'superadmin') and actor_role <> p_area then
+    raise exception 'Area inventory tidak sesuai dengan role akun.';
+  end if;
+
+  actor_outlet_id := public.current_outlet_id();
+  if actor_outlet_id is null then
+    raise exception 'Pilih outlet aktif sebelum menyimpan pergerakan inventory.';
+  end if;
+  if public.current_inventory_mode() <> 'Monthly' then
+    raise exception 'Pergerakan tanpa tahap hanya tersedia saat mode inventory Monthly aktif.';
+  end if;
+
+  for submitted_item in
+    select value from jsonb_array_elements(p_items) as payload_item(value)
+  loop
+    if jsonb_typeof(submitted_item) is distinct from 'object' then
+      raise exception 'Setiap item pergerakan harus berupa objek.';
+    end if;
+    item_name := nullif(trim(submitted_item ->> 'name'), '');
+    if item_name is null then
+      raise exception 'Setiap item pergerakan harus memiliki nama.';
+    end if;
+    normalized_name := public.normalize_kasir_recipe_name(item_name);
+    if normalized_name = any(seen_names) then
+      raise exception 'Nama item pergerakan tidak boleh duplikat.';
+    end if;
+    if not exists (
+      select 1
+      from public.inventory_catalog_items as catalog_item
+      where catalog_item.outlet_id = actor_outlet_id
+        and catalog_item.area = p_area
+        and public.normalize_kasir_recipe_name(catalog_item.name) = normalized_name
+    ) then
+      raise exception 'Item "%" tidak ditemukan di katalog area aktif.', item_name;
+    end if;
+    seen_names := array_append(seen_names, normalized_name);
+
+    foreach field_name in array manual_fields
+    loop
+      if not (submitted_item ? field_name) then
+        continue;
+      end if;
+      field_value := submitted_item -> field_name;
+      if field_name = 'note' then
+        if jsonb_typeof(field_value) is distinct from 'string'
+          or length(submitted_item ->> field_name) > 1000 then
+          raise exception 'Catatan pergerakan inventory tidak valid.';
+        end if;
+      else
+        if jsonb_typeof(field_value) not in ('number', 'string') then
+          raise exception 'Jumlah pergerakan inventory tidak valid.';
+        end if;
+        field_text := submitted_item ->> field_name;
+        if field_text <> ''
+          and field_text !~ '^([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$' then
+          raise exception 'Jumlah pergerakan inventory harus nol atau lebih.';
+        end if;
+      end if;
+    end loop;
+  end loop;
+
+  insert into public.inventory_daily_movements (
+    outlet_id, operational_date, area, items, updated_by, updated_by_name
+  ) values (
+    actor_outlet_id, p_operational_date, p_area, '[]'::jsonb, actor_id, actor_name
+  )
+  on conflict (outlet_id, operational_date, area) do nothing;
+
+  select movement.items
+  into movement_items
+  from public.inventory_daily_movements as movement
+  where movement.outlet_id = actor_outlet_id
+    and movement.operational_date = p_operational_date
+    and movement.area = p_area
+  for update;
+  if not found then
+    raise exception 'Pergerakan inventory tidak dapat dikunci untuk diperbarui.';
+  end if;
+  if jsonb_typeof(movement_items) is distinct from 'array' then
+    raise exception 'Snapshot pergerakan inventory tersimpan tidak valid.';
+  end if;
+
+  for submitted_item in
+    select value from jsonb_array_elements(p_items) as payload_item(value)
+  loop
+    item_name := trim(submitted_item ->> 'name');
+    normalized_name := public.normalize_kasir_recipe_name(item_name);
+    item_found := false;
+    if jsonb_array_length(movement_items) > 0 then
+      for item_index in 0..jsonb_array_length(movement_items) - 1
+      loop
+        existing_item := movement_items -> item_index;
+        if jsonb_typeof(existing_item) = 'object'
+          and public.normalize_kasir_recipe_name(existing_item ->> 'name') = normalized_name then
+          merged_item := existing_item;
+          foreach field_name in array manual_fields
+          loop
+            if submitted_item ? field_name then
+              merged_item := jsonb_set(
+                merged_item,
+                array[field_name],
+                submitted_item -> field_name,
+                true
+              );
+            end if;
+          end loop;
+          movement_items := jsonb_set(
+            movement_items,
+            array[item_index::text],
+            merged_item,
+            false
+          );
+          item_found := true;
+          exit;
+        end if;
+      end loop;
+    end if;
+
+    if not item_found then
+      merged_item := jsonb_build_object('name', item_name);
+      foreach field_name in array manual_fields
+      loop
+        if submitted_item ? field_name then
+          merged_item := jsonb_set(
+            merged_item,
+            array[field_name],
+            submitted_item -> field_name,
+            true
+          );
+        end if;
+      end loop;
+      movement_items := movement_items || jsonb_build_array(merged_item);
+    end if;
+  end loop;
+
+  update public.inventory_daily_movements as movement
+  set items = movement_items,
+      updated_by = actor_id,
+      updated_by_name = actor_name
+  where movement.outlet_id = actor_outlet_id
+    and movement.operational_date = p_operational_date
+    and movement.area = p_area
+  returning movement.* into movement_row;
+
+  return to_jsonb(movement_row);
+end;
+$$;
+alter function public.submit_monthly_inventory_movement(date, text, jsonb) owner to postgres;
+revoke all on function public.submit_monthly_inventory_movement(date, text, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.submit_monthly_inventory_movement(date, text, jsonb)
+  to authenticated;
+
 drop index if exists public.inventory_sessions_date_area_shift_key;
 create unique index inventory_sessions_date_area_shift_key
   on public.inventory_sessions (outlet_id, operational_date, area, shift);
@@ -9016,6 +10454,22 @@ alter table public.barista_recipes_shared
 alter table public.categories drop constraint if exists categories_name_key;
 create unique index if not exists categories_outlet_name_uidx
   on public.categories (outlet_id, name);
+alter table public.kasir_menu_groups
+  drop constraint if exists kasir_menu_groups_pkey;
+alter table public.kasir_menu_groups
+  add constraint kasir_menu_groups_pkey primary key (outlet_id, name);
+alter table public.kasir_menu_groups disable trigger trg_enforce_current_outlet;
+insert into public.kasir_menu_groups (outlet_id, name)
+select outlet.id, group_name.name
+from public.outlets as outlet
+cross join (values ('Makanan'), ('Minuman')) as group_name(name)
+where not exists (
+  select 1
+  from public.kasir_menu_groups as existing_group
+  where existing_group.outlet_id = outlet.id
+)
+on conflict (outlet_id, name) do nothing;
+alter table public.kasir_menu_groups enable trigger trg_enforce_current_outlet;
 alter table public.kasir_promotions drop constraint if exists kasir_promotions_code_key;
 create unique index if not exists kasir_promotions_outlet_code_uidx
   on public.kasir_promotions (outlet_id, code);
@@ -9153,11 +10607,13 @@ declare
     'attendance_records',
     'attendance_location_settings',
     'inventory_daily_movements',
+    'inventory_monthly_closings',
     'inventory_catalog_items',
     'inventory_catalog_source_state',
     'inventory_area_columns',
     'barista_recipes_shared',
     'categories',
+    'kasir_menu_groups',
     'products',
     'payment_methods',
     'kasir_shifts',

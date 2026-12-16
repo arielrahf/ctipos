@@ -43,6 +43,39 @@ export function getAttendanceCompletion(record) {
   };
 }
 
+export function getNextAttendanceSession(sessions, records, now = Date.now()) {
+  if (!Array.isArray(sessions) || !sessions.length) return null;
+  const completedNumbers = new Set((records || [])
+    .map(record => Number(record.session_number))
+    .filter(Number.isInteger));
+  const canUseSession = session => {
+    const number = Number(session.number);
+    if (!Number.isInteger(number) || completedNumbers.has(number)) return false;
+    if ([...completedNumbers].some(completedNumber => completedNumber > number)) return false;
+    const endAt = session.end_at ? Date.parse(session.end_at) : Number.NaN;
+    return !Number.isFinite(endAt) || endAt > now;
+  };
+  const availableSession = sessions
+    .filter(canUseSession)
+    .sort((left, right) => Number(left.number) - Number(right.number))[0];
+  if (availableSession) return availableSession;
+
+  const endTimes = sessions
+    .map(session => Date.parse(session.end_at))
+    .filter(Number.isFinite);
+  if (!endTimes.length || now < Math.max(...endTimes)) return null;
+  return sessions
+    .filter(canUseSessionWithoutTime)
+    .sort((left, right) => Number(left.number) - Number(right.number))[0] || null;
+
+  function canUseSessionWithoutTime(session) {
+    const number = Number(session.number);
+    return Number.isInteger(number) &&
+      !completedNumbers.has(number) &&
+      ![...completedNumbers].some(completedNumber => completedNumber > number);
+  }
+}
+
 export function isAttendanceActive(record) {
   const completion = getAttendanceCompletion(record);
   return completion.clockIn && !completion.clockOut;

@@ -10,7 +10,8 @@ import { language, translate } from "../domain/language.js";
 import {
   formatAttendanceTime,
   getAttendanceDisplayName,
-  getJakartaDate
+  getJakartaDate,
+  getNextAttendanceSession
 } from "../domain/attendance.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import {
@@ -48,8 +49,9 @@ const locationLoading = ref(false);
 const locationPending = ref(false);
 const locationChecking = ref(false);
 const locationError = ref("");
-const currentRecord = ref(null);
+const todayRecords = ref([]);
 const openRecord = ref(null);
+const attendanceSessions = ref([{ number: 1, start_at: null, end_at: null }]);
 const loadingRecords = ref(false);
 const loadingToday = ref(false);
 const actionPending = ref("");
@@ -104,8 +106,8 @@ const canClockIn = computed(() =>
   !locationLoading.value &&
   !locationError.value &&
   !locationChecking.value &&
-  !currentRecord.value &&
   !openRecord.value &&
+  Boolean(nextAttendanceSession.value) &&
   !actionPending.value &&
   !loadingToday.value &&
   !todayError.value
@@ -119,6 +121,32 @@ const canClockOut = computed(() =>
   !loadingToday.value &&
   !todayError.value
 );
+const nextAttendanceSession = computed(() =>
+  getNextAttendanceSession(attendanceSessions.value, todayRecords.value)
+);
+const completedAttendanceSessions = computed(() =>
+  todayRecords.value.filter(record => record.clock_out_at).length
+);
+const attendanceStatusLabel = computed(() => {
+  if (openRecord.value) {
+    const sameAttendanceDay = openRecord.value.attendance_date === today.value;
+    const sessionNumber = openRecord.value.session_number || 1;
+    const sessionCount = sameAttendanceDay
+      ? `/${attendanceSessions.value.length}`
+      : "";
+    return `${translate("Clock In aktif")} · ${translate("Sesi")} ${sessionNumber}${sessionCount}`;
+  }
+  if (todayRecords.value.length >= attendanceSessions.value.length) {
+    return translate("Semua sesi absensi hari ini selesai.");
+  }
+  if (!nextAttendanceSession.value) {
+    return translate("Tidak ada sesi Clock In lain yang tersedia hari ini.");
+  }
+  if (completedAttendanceSessions.value) {
+    return `${translate("Sesi berikutnya:")} ${nextAttendanceSession.value.number}/${attendanceSessions.value.length}`;
+  }
+  return `${translate("Kamu belum absen!")} · ${translate("Sesi")} ${nextAttendanceSession.value.number}/${attendanceSessions.value.length}`;
+});
 
 watchForToast(errorMessage);
 watchForToast(statusMessage, "success");
@@ -464,7 +492,7 @@ async function loadRecords() {
 
     let request = supabase
       .from("attendance_records")
-      .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
+      .select("id, user_id, employee_name, attendance_date, session_number, shift_code, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
       .gte("attendance_date", startDate.value)
       .lte("attendance_date", endDate.value)
       .order("attendance_date", { ascending: false })
@@ -497,26 +525,36 @@ async function loadCurrentAttendance() {
   todayError.value = "";
   try {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
-    const [todayResult, openResult] = await Promise.all([
+    const [todayResult, openResult, scheduleResult] = await Promise.all([
       supabase
         .from("attendance_records")
-        .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
+        .select("id, user_id, employee_name, attendance_date, session_number, shift_code, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
         .eq("user_id", props.user.id)
         .eq("attendance_date", today.value)
-        .maybeSingle(),
+        .order("session_number", { ascending: true }),
       supabase
         .from("attendance_records")
-        .select("id, user_id, employee_name, attendance_date, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
+        .select("id, user_id, employee_name, attendance_date, session_number, shift_code, clock_in_at, clock_in_photo_path, clock_out_at, clock_out_photo_path")
         .eq("user_id", props.user.id)
         .is("clock_out_at", null)
         .order("clock_in_at", { ascending: false })
         .limit(1)
-        .maybeSingle()
+        .maybeSingle(),
+      supabase.rpc("attendance_session_schedule", { p_schedule_date: today.value })
     ]);
     if (todayResult.error) throw todayResult.error;
     if (openResult.error) throw openResult.error;
-    currentRecord.value = todayResult.data;
+    if (scheduleResult.error) throw scheduleResult.error;
+    if (
+      !scheduleResult.data ||
+      !Array.isArray(scheduleResult.data.sessions) ||
+      !scheduleResult.data.sessions.length
+    ) {
+      throw new Error("Data sesi jadwal absensi tidak valid.");
+    }
+    todayRecords.value = todayResult.data || [];
     openRecord.value = openResult.data;
+    attendanceSessions.value = scheduleResult.data.sessions;
   } catch (error) {
     console.error("Gagal memuat status absensi hari ini:", error);
     todayError.value = `Status absensi gagal dimuat: ${error.message}`;
@@ -1120,15 +1158,15 @@ onUnmounted(() => {
         <span>{{ translate("Absensi hari ini") }}</span>
         <strong v-if="loadingToday">{{ translate("Memeriksa status...") }}</strong>
         <strong v-else-if="todayError" class="attendance-error">{{ translate("Status belum dapat diperiksa.") }}</strong>
-        <strong v-else :class="currentRecord ? 'attendance-present' : 'attendance-absent'">
-          {{ currentRecord ? translate("Kamu sudah absen!") : translate("Kamu belum absen!") }}
+        <strong v-else :class="canClockIn ? 'attendance-absent' : 'attendance-present'">
+          {{ attendanceStatusLabel }}
         </strong>
         <small v-if="todayError">{{ translate(todayError) }}</small>
       </div>
 
       <p v-if="openRecord" class="attendance-pending-note">
         Clock In {{ translate("tanggal") }} {{ formatDate(openRecord.attendance_date) }} {{ translate("masih belum di-Clock Out.") }}
-        {{ translate("Selesaikan Clock Out sebelum memulai absensi hari ini.") }}
+        {{ translate("Selesaikan Clock Out sesi ini sebelum Clock In sesi berikutnya.") }}
       </p>
       <p v-if="!attendanceLocation && !locationLoading && !locationError" class="attendance-pending-note">
         {{ translate("Pembatasan lokasi nonaktif. Semua akun non-Kasir dapat Clock In dan Clock Out dari mana saja.") }}
@@ -1200,6 +1238,7 @@ onUnmounted(() => {
             <tr>
               <th v-if="isAdmin">{{ translate("Karyawan") }}</th>
               <th>{{ translate("Tanggal") }}</th>
+              <th>{{ translate("Sesi") }}</th>
               <th>Clock In</th>
               <th>Clock Out</th>
               <th>{{ translate("Detail") }}</th>
@@ -1210,6 +1249,10 @@ onUnmounted(() => {
             <tr v-for="record in records" :key="record.id">
               <td v-if="isAdmin">{{ record.employee_name }}</td>
               <td>{{ formatDate(record.attendance_date) }}</td>
+              <td>
+                {{ translate("Sesi") }} {{ record.session_number || 1 }}
+                <small v-if="record.shift_code">{{ translate("Shift") }} {{ record.shift_code }}</small>
+              </td>
               <td>{{ formatTimestamp(record.clock_in_at) }}</td>
               <td>{{ record.clock_out_at ? formatTimestamp(record.clock_out_at) : translate("Belum Clock Out") }}</td>
               <td>

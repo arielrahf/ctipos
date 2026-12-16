@@ -21,6 +21,20 @@ test("recipe editor draft restores creation and ingredient fields", () => {
   assert.equal(parsed.subcategoryDraft, "Kopi");
 });
 
+test("recipe editor draft preserves a manually created menu group", () => {
+  const parsed = parseRecipeEditorDraft(JSON.stringify({
+    editingRecipeId: "",
+    isCreatingRecipe: true,
+    recipeDraft: {
+      name: "Paket Kopi Roti",
+      menu_group: "Bundling",
+      ingredients: []
+    }
+  }), []);
+
+  assert.equal(parsed.recipeDraft.menu_group, "Bundling");
+});
+
 test("recipe editor draft rejects edits for recipes that no longer exist", () => {
   assert.throws(
     () => parseRecipeEditorDraft(JSON.stringify({

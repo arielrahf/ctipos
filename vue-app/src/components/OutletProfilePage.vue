@@ -12,9 +12,10 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
   saving: { type: Boolean, default: false },
   imageUploadSavingOutletId: { type: String, default: "" },
+  inventoryModeSavingOutletId: { type: String, default: "" },
   error: { type: String, default: "" }
 });
-const emit = defineEmits(["save", "toggle-image-uploads"]);
+const emit = defineEmits(["save", "toggle-image-uploads", "set-inventory-mode"]);
 
 const selectedOutletId = ref(props.activeOutletId);
 const selectedOutlet = computed(() =>
@@ -23,12 +24,16 @@ const selectedOutlet = computed(() =>
     name: props.outletName,
     logoUrl: props.logoUrl,
     activeUntil: null,
-    activeUntilTime: "00:00"
+    activeUntilTime: "00:00",
+    inventoryMode: "Daily",
+    pendingInventoryMode: null,
+    inventoryModeEffectiveDate: null
   }
 );
 const name = ref("");
 const activeUntil = ref("");
 const activeUntilTime = ref("00:00");
+const inventoryModeSelection = ref("Daily");
 const selectedLogoData = ref("");
 const removeLogo = ref(false);
 const fileError = ref("");
@@ -55,6 +60,7 @@ watch(
     name.value = outlet.name || "";
     activeUntil.value = outlet.activeUntil || "";
     activeUntilTime.value = (outlet.activeUntilTime || "00:00").slice(0, 5);
+    inventoryModeSelection.value = outlet.pendingInventoryMode || outlet.inventoryMode || "Daily";
     selectedLogoData.value = "";
     removeLogo.value = false;
     fileError.value = "";
@@ -108,6 +114,13 @@ function saveProfile() {
     removeLogo: removeLogo.value
   });
 }
+
+function saveInventoryMode() {
+  emit("set-inventory-mode", {
+    outletId: selectedOutletId.value,
+    inventoryMode: inventoryModeSelection.value
+  });
+}
 </script>
 
 <template>
@@ -116,7 +129,7 @@ function saveProfile() {
       <div>
         <p class="eyebrow">{{ translate("PENGELOLAAN OUTLET") }}</p>
         <h1>{{ translate("Kelola Outlet") }}</h1>
-        <p class="muted">{{ translate("Pilih outlet untuk mengatur profilnya. Akses unggah gambar resep dapat diatur langsung di setiap outlet.") }}</p>
+        <p class="muted">{{ translate("Pilih outlet untuk mengatur profil dan inventarisnya.") }}</p>
       </div>
       <strong class="outlet-profile-current">{{ selectedOutlet.name }}</strong>
     </div>
@@ -171,6 +184,43 @@ function saveProfile() {
                   : translate(selectedOutlet.recipeImageUploadsEnabled === false ? "Aktifkan" : "Nonaktifkan") }}
               </button>
             </div>
+          </div>
+          <div class="outlet-inventory-mode-setting">
+            <div class="outlet-inventory-mode-heading">
+              <strong>{{ translate("Periode inventory") }}</strong>
+              <small>{{ translate("Mode baru mulai berlaku pada awal bulan berikutnya.") }}</small>
+            </div>
+            <div class="outlet-inventory-mode-controls">
+              <label>
+                {{ translate("Mode aktif") }}
+                <strong>{{ translate(selectedOutlet.inventoryMode || "Daily") }}</strong>
+              </label>
+              <label>
+                {{ translate("Pilih mode berikutnya") }}
+                <select
+                  v-model="inventoryModeSelection"
+                  :disabled="props.saving || Boolean(props.inventoryModeSavingOutletId) || !selectedOutlet.id"
+                >
+                  <option value="Daily">{{ translate("Daily") }}</option>
+                  <option value="Monthly">{{ translate("Monthly") }}</option>
+                </select>
+              </label>
+              <button
+                class="secondary-button"
+                type="button"
+                :disabled="props.saving || Boolean(props.inventoryModeSavingOutletId) || !selectedOutlet.id"
+                @click="saveInventoryMode"
+              >
+                {{ props.inventoryModeSavingOutletId === selectedOutlet.id
+                  ? translate("Menyimpan...")
+                  : translate("Simpan mode inventory") }}
+              </button>
+            </div>
+            <p v-if="selectedOutlet.pendingInventoryMode" class="muted">
+              {{ translate("Mode terjadwal:") }}
+              {{ translate(selectedOutlet.pendingInventoryMode) }}
+              · {{ translate("Mulai") }} {{ selectedOutlet.inventoryModeEffectiveDate }}
+            </p>
           </div>
           <label>
             {{ translate("Nama outlet") }}
@@ -248,6 +298,12 @@ function saveProfile() {
 .outlet-image-upload-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid #d7e3e1; border-radius: 10px; background: #f7fbf9; }
 .outlet-image-upload-setting > div:first-child { display: grid; gap: 4px; }
 .outlet-image-upload-setting strong { color: #23332d; font-size: 13px; }
+.outlet-inventory-mode-setting { display: grid; gap: 10px; padding: 12px; border: 1px solid #d7e3e1; border-radius: 10px; background: #f7fbf9; }
+.outlet-inventory-mode-heading, .outlet-inventory-mode-controls { display: grid; gap: 8px; }
+.outlet-inventory-mode-heading small, .outlet-inventory-mode-setting p { margin: 0; color: #6b7b82; font-size: 12px; }
+.outlet-inventory-mode-controls { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-items: end; }
+.outlet-inventory-mode-controls label { display: grid; gap: 5px; color: #53636b; font-size: 12px; }
+.outlet-inventory-mode-controls label strong { color: #23332d; font-size: 14px; }
 .outlet-image-upload-setting small { color: #6b7b82; font-size: 12px; font-weight: 400; }
 .outlet-image-upload-control { display: flex; align-items: center; gap: 10px; }
 .outlet-image-upload-control > span { color: #52615e; font-size: 12px; font-weight: 700; }

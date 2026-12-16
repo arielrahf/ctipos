@@ -130,6 +130,47 @@ function isDateOnly(value: unknown): value is string {
   return date.toISOString().slice(0, 10) === value;
 }
 
+type InventoryMode = "Daily" | "Monthly";
+
+function parseInventoryMode(value: unknown): InventoryMode | null {
+  return value === "Daily" || value === "Monthly" ? value : null;
+}
+
+function getJakartaDateParts(date = new Date()): Record<string, string> {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  return Object.fromEntries(parts.map(part => [part.type, part.value]));
+}
+
+function getJakartaToday(date = new Date()): string {
+  const parts = getJakartaDateParts(date);
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+function getNextMonthStartInJakarta(date = new Date()): string {
+  const { year, month } = getJakartaDateParts(date);
+  return new Date(Date.UTC(Number(year), Number(month), 1)).toISOString().slice(0, 10);
+}
+
+function getInventoryModeState(settings: Record<string, unknown>, date = new Date()) {
+  const targetMode = parseInventoryMode(settings.inventoryMode) || "Daily";
+  const storedEffectiveDate = isDateOnly(settings.inventoryModeEffectiveDate)
+    ? settings.inventoryModeEffectiveDate
+    : null;
+  const hasPendingChange = storedEffectiveDate !== null && storedEffectiveDate > getJakartaToday(date);
+  return {
+    inventoryMode: hasPendingChange
+      ? parseInventoryMode(settings.inventoryModePrevious) || "Daily"
+      : targetMode,
+    pendingInventoryMode: hasPendingChange ? targetMode : null,
+    inventoryModeEffectiveDate: hasPendingChange ? storedEffectiveDate : null,
+  };
+}
+
 function getJakartaDateTime(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
@@ -297,6 +338,57 @@ Deno.serve(async (request: Request) => {
     }
   }
 
+  if (payload.action === "set_inventory_mode") {
+    if (!callerIsSuperadmin) {
+      return jsonResponse({ error: "Hanya Superadmin yang dapat mengubah mode pencatatan stok." }, 403);
+    }
+    if (!isUuid(payload.outletId) || !parseInventoryMode(payload.inventoryMode)) {
+      return jsonResponse({ error: "Outlet atau mode pencatatan stok tidak valid." }, 400);
+    }
+
+    const { data: outlet, error: outletError } = await adminClient
+      .from("outlets")
+      .select("id, settings")
+      .eq("id", payload.outletId)
+      .maybeSingle();
+    if (outletError) {
+      console.error("Failed to load outlet inventory mode:", outletError.message);
+      return jsonResponse({ error: "Gagal memuat pengaturan pencatatan stok outlet." }, 500);
+    }
+    if (!outlet) return jsonResponse({ error: "Outlet tidak ditemukan." }, 404);
+
+    const settings = isRecord(outlet.settings) ? outlet.settings : {};
+    const now = new Date();
+    const currentState = getInventoryModeState(settings, now);
+    const selectedMode = payload.inventoryMode as InventoryMode;
+    const updatedSettings = { ...settings, inventoryMode: selectedMode };
+
+    if (selectedMode === currentState.inventoryMode) {
+      updatedSettings.inventoryModeEffectiveDate = null;
+      delete updatedSettings.inventoryModePrevious;
+    } else {
+      updatedSettings.inventoryModePrevious = currentState.inventoryMode;
+      updatedSettings.inventoryModeEffectiveDate =
+        selectedMode === currentState.pendingInventoryMode
+          ? currentState.inventoryModeEffectiveDate
+          : getNextMonthStartInJakarta(now);
+    }
+
+    const { error: updateError } = await adminClient
+      .from("outlets")
+      .update({ settings: updatedSettings })
+      .eq("id", outlet.id);
+    if (updateError) {
+      console.error("Failed to save outlet inventory mode:", updateError.message);
+      return jsonResponse({ error: "Gagal menyimpan mode pencatatan stok outlet." }, 500);
+    }
+
+    return jsonResponse({
+      success: true,
+      ...getInventoryModeState(updatedSettings, now),
+    });
+  }
+
   if (payload.action === "get_outlet_profile" || payload.action === "save_outlet_profile") {
     const profileOutletId = callerIsSuperadmin && payload.outletId !== undefined
       ? payload.outletId
@@ -341,6 +433,7 @@ Deno.serve(async (request: Request) => {
           activeUntil: outlet.active_until,
           activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
           recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
+          ...getInventoryModeState(settings),
         },
       });
     }
@@ -493,6 +586,7 @@ Deno.serve(async (request: Request) => {
         recipeImageUploadsEnabled: Object.hasOwn(payload, "recipeImageUploadsEnabled")
           ? payload.recipeImageUploadsEnabled
           : recipeImageUploadsAreEnabled(settings),
+        ...getInventoryModeState(settings),
       },
     });
   }
@@ -1099,6 +1193,7 @@ Deno.serve(async (request: Request) => {
         activeUntil: outlet.active_until,
         activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
         recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
+        ...getInventoryModeState(settings),
         logoUrl: logoPath
           ? adminClient.storage.from(outletBrandingBucket).getPublicUrl(logoPath).data.publicUrl
           : "",

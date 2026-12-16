@@ -17,6 +17,7 @@ import {
   normalizeInventoryColumnLayout,
   orderInventoryColumns,
   previousISODate,
+  resolveInventoryPeriodMode,
   todayJakarta
 } from "../domain/inventory.js";
 import { findScheduleEmployee } from "../domain/scheduleIdentity.js";
@@ -33,11 +34,15 @@ import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 import { getInventoryCatalogManagedAreas } from "../domain/inventoryCatalogPermissions.js";
+import MonthlyInventoryPage from "./MonthlyInventoryPage.vue";
 
 const props = defineProps({
   user: { type: Object, required: true },
   role: { type: String, required: true },
   scheduleSettings: { type: Object, required: true },
+  inventoryMode: { type: String, default: "Daily" },
+  pendingInventoryMode: { type: String, default: null },
+  inventoryModeEffectiveDate: { type: String, default: "" },
   selectedArea: { type: String, required: true },
   areas: { type: Array, required: true },
   areaLabels: { type: Object, required: true },
@@ -88,6 +93,14 @@ const shiftsAccess = computed(() => getInventoryShiftAccess({
   closingSubmitted: closingSubmitted.value,
   scheduleSettings: props.scheduleSettings
 }));
+const isMonthlyMode = computed(() => {
+  currentMinute.value;
+  return !props.isTester && resolveInventoryPeriodMode({
+    inventoryMode: props.inventoryMode,
+    pendingInventoryMode: props.pendingInventoryMode,
+    inventoryModeEffectiveDate: props.inventoryModeEffectiveDate
+  }) === "Monthly";
+});
 const customColumns = computed(() => columnLayout.value.filter(column => column.custom));
 const canManageColumns = computed(() => props.role !== "tester" && props.selectedArea !== "barista");
 const canAddCatalogItem = computed(() =>
@@ -331,6 +344,7 @@ function findCurrentUserShift(scheduleRow, date) {
 }
 
 async function loadInventory() {
+  if (isMonthlyMode.value) return;
   const requestId = ++loadRequestId;
   currentMinute.value = jakartaMinuteOfDay();
   pending.value = true;
@@ -910,6 +924,9 @@ watch(
   () => [props.selectedArea, props.role, props.user.id],
   () => void loadInventory()
 );
+watch(isMonthlyMode, isMonthly => {
+  if (!isMonthly) void loadInventory();
+});
 watch(() => props.selectedArea, () => {
   itemSearchQuery.value = "";
   newItemUnit.value = "";
@@ -946,7 +963,18 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="page-section inventory-page">
+  <MonthlyInventoryPage
+    v-if="isMonthlyMode"
+    :user="user"
+    :role="role"
+    :selected-area="selectedArea"
+    :areas="areas"
+    :area-labels="areaLabels"
+    :can-select-area="canSelectArea"
+    @area-change="emit('area-change', $event)"
+    @submitted="emit('submitted')"
+  />
+  <section v-else class="page-section inventory-page">
     <div class="section-heading">
       <div>
         <p class="eyebrow">{{ translate("OPERASIONAL HARIAN") }}</p>
@@ -954,7 +982,7 @@ onUnmounted(() => {
         <p class="muted">{{ dateLabel }} · {{ translate("zona waktu Asia/Jakarta") }}</p>
       </div>
       <button class="primary-button" type="button" :disabled="!canSubmit" @click="submitInventory">
-        {{ saving ? translate("Menyimpan...") : translate(`Submit ${selectedShift}`) }}
+        {{ saving ? translate("Menyimpan...") : translate("Submit") }}
       </button>
     </div>
 

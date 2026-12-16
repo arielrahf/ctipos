@@ -271,6 +271,28 @@ test("bookkeeping groups category sales by menu group instead of subcategory", (
   ]);
 });
 
+test("bookkeeping reports manually created Kasir menu groups", () => {
+  const report = buildBookkeepingReport([{
+    id: 8,
+    created_at: "2026-11-11T03:00:00.000Z",
+    subtotal: 100,
+    total: 100,
+    order_items: [{
+      product_id: 8,
+      product_name: "Paket Kopi Roti",
+      quantity: 1,
+      price: 100,
+      subtotal: 100,
+      product: { menu_group: "Bundling" }
+    }]
+  }], [], "2026-11-11", "2026-11-11");
+
+  assert.equal(
+    report.categorySalesRows.find(row => row.menuGroup === "Bundling")?.netSales,
+    100
+  );
+});
+
 test("bookkeeping net sales excludes tax and Tax Service after refunds", () => {
   const report = buildBookkeepingReport([
     {

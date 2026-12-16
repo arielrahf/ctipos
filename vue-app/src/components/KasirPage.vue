@@ -441,11 +441,12 @@ watchForToast(receiptWarning);
 watchForToast(statusMessage, "success");
 watchForToast(endShiftReportError);
 
-const menuGroups = ["Semua", "Makanan", "Minuman", "Best Seller"];
+const configuredMenuGroups = ref(["Makanan", "Minuman"]);
+const menuGroups = computed(() => ["Semua", ...configuredMenuGroups.value, "Best Seller"]);
 const UNCATEGORIZED_SUBCATEGORY = "__uncategorized__";
 const subcategories = computed(() => {
   if (selectedMenuGroup.value === "Semua") return [];
-  if (selectedMenuGroup.value === "Best Seller") return ["Makanan", "Minuman"];
+  if (selectedMenuGroup.value === "Best Seller") return configuredMenuGroups.value;
   const groupProducts = products.value.filter(product =>
     product.menu_group === selectedMenuGroup.value
   );
@@ -566,7 +567,7 @@ const stockManagementEntries = computed(() => {
 });
 const stockSubcategories = computed(() => {
   if (stockSelectedMenuGroup.value === "Semua") return [];
-  if (stockSelectedMenuGroup.value === "Best Seller") return ["Makanan", "Minuman"];
+  if (stockSelectedMenuGroup.value === "Best Seller") return configuredMenuGroups.value;
   const groupProducts = products.value.filter(product =>
     product.menu_group === stockSelectedMenuGroup.value
   );
@@ -729,7 +730,11 @@ const paymentPreview = computed(() => completedOrder.value || {
       (promotionLineDiscounts.value.get(item.cartItemId) || 0),
     discountAmount: promotionLineDiscounts.value.get(item.cartItemId) || 0,
     promoFreeQuantity: Number(item.promoFreeQuantity) || 0,
-    notes: cartItemNotes(item)
+    notes: cartItemNotes(item),
+    bundle_components: (item.bundle_components || []).map(component => ({
+      name: component.name,
+      quantity: component.quantity
+    }))
   })),
   charges: [
     ...taxCharges.value.map(charge => ({
@@ -2702,21 +2707,40 @@ async function loadProducts() {
   errorMessage.value = "";
   try {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
-    const [productsResult, categoriesResult] = await Promise.all([
+    const [productsResult, categoriesResult, menuGroupsResult] = await Promise.all([
       supabase
         .from("products")
-        .select("id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, variant_group_name, variant_group_is_sold_out, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining")
+        .select("id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, variant_group_name, variant_group_is_sold_out, image_url, is_active, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining, is_bundle, bundle_components")
         .eq("is_active", true)
         .order("id", { ascending: true }),
       supabase
         .from("categories")
         .select("id, name, menu_group")
+        .order("name", { ascending: true }),
+      supabase
+        .from("kasir_menu_groups")
+        .select("name")
         .order("name", { ascending: true })
     ]);
     const { data: productRows, error: productsError } = productsResult;
     if (productsError) throw productsError;
     const { data: categoryRows, error: categoriesError } = categoriesResult;
     if (categoriesError) throw categoriesError;
+    if (menuGroupsResult.error) throw menuGroupsResult.error;
+    const defaultGroupOrder = new Map([["Makanan", 0], ["Minuman", 1]]);
+    configuredMenuGroups.value = (menuGroupsResult.data || [])
+      .map(group => group.name)
+      .sort((left, right) =>
+        (defaultGroupOrder.get(left) ?? 2) - (defaultGroupOrder.get(right) ?? 2) ||
+        left.localeCompare(right, "id")
+      );
+    if (!configuredMenuGroups.value.length) {
+      configuredMenuGroups.value = ["Makanan", "Minuman"];
+    }
+    if (!menuGroups.value.includes(selectedMenuGroup.value)) {
+      selectedMenuGroup.value = "Semua";
+      selectedSubcategory.value = "Semua";
+    }
 
     const recipeAreas = [...new Set(productRows
       .map(product => String(product.recipe_area || "barista").trim().toLowerCase())
@@ -2755,27 +2779,68 @@ async function loadProducts() {
       String(category.id),
       category
     ]));
-    const loadedProducts = productRows.map(product => ({
-      ...product,
-      recipe_choices: recipeByName.get(
-        `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
-      )
-        ?.ingredients || [],
-      recipe_modifiers: recipeByName.get(
-        `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
-      )
-        ?.kasir_modifiers || [],
-      category_name: categoryById.get(String(product.category_id))?.name || null,
-      menu_group: categoryById.get(String(product.category_id))?.menu_group || product.menu_group || "Minuman",
-      price: Number(product.price),
-      image_url: getProductImageUrl(product.image_url),
-      is_sold_out: Boolean(product.is_sold_out),
-      variant_group_is_sold_out: Boolean(product.variant_group_is_sold_out),
-      menu_stock_limit: Number(product.menu_stock_limit),
-      menu_stock_remaining: Number(product.menu_stock_remaining),
-      variant_stock_limit: Number(product.variant_stock_limit || 0),
-      variant_stock_remaining: Number(product.variant_stock_remaining || 0)
-    }));
+    const productsByRecipeId = new Map(productRows
+      .filter(product => product.shared_recipe_id)
+      .map(product => [String(product.shared_recipe_id), product]));
+    const loadedProducts = productRows.map(product => {
+      const components = product.is_bundle === true && Array.isArray(product.bundle_components)
+        ? product.bundle_components.map(component => {
+          const recipeId = String(component.recipe_id || "");
+          const componentProduct = productsByRecipeId.get(recipeId);
+          return {
+            ...component,
+            name: componentProduct?.name || recipeByName.get(
+              `${String(component.recipe_area || "").toLowerCase()}|${String(component.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+            )?.recipe_name || component.name || recipeId,
+            component_product: componentProduct || null
+          };
+        })
+        : [];
+      const componentsAvailable = components.every(component => {
+        const item = component.component_product;
+        const quantity = Number(component.quantity) || 1;
+        return item && item.is_active &&
+          !item.is_sold_out &&
+          !item.variant_group_is_sold_out &&
+          !(Number(item.menu_stock_limit) > 0 && Number(item.menu_stock_remaining) < quantity) &&
+          !(Number(item.variant_stock_limit) > 0 && Number(item.variant_stock_remaining) < quantity);
+      });
+      return {
+        ...product,
+        is_bundle: product.is_bundle === true,
+        variant_group_is_sold_out: product.is_bundle === true
+          ? false
+          : product.variant_group_is_sold_out,
+        is_sold_out: product.is_bundle === true ? false : product.is_sold_out,
+        menu_stock_limit: product.is_bundle === true ? 0 : product.menu_stock_limit,
+        menu_stock_remaining: product.is_bundle === true ? 0 : product.menu_stock_remaining,
+        variant_stock_limit: product.is_bundle === true ? 0 : product.variant_stock_limit,
+        variant_stock_remaining: product.is_bundle === true ? 0 : product.variant_stock_remaining,
+        bundle_components: components,
+        bundle_components_available: product.is_bundle !== true || componentsAvailable,
+        recipe_choices: recipeByName.get(
+          `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+        )
+          ?.ingredients || [],
+        recipe_modifiers: recipeByName.get(
+          `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+        )
+          ?.kasir_modifiers || [],
+        category_name: categoryById.get(String(product.category_id))?.name || null,
+        menu_group: categoryById.get(String(product.category_id))?.menu_group || product.menu_group || "Minuman",
+        description: product.is_bundle === true
+          ? components.map(component => `${component.quantity || 1}× ${component.name}`).join(" + ")
+          : product.description,
+        price: Number(product.price),
+        image_url: getProductImageUrl(product.image_url),
+        is_sold_out: Boolean(product.is_sold_out),
+        variant_group_is_sold_out: Boolean(product.variant_group_is_sold_out),
+        menu_stock_limit: Number(product.menu_stock_limit),
+        menu_stock_remaining: Number(product.menu_stock_remaining),
+        variant_stock_limit: Number(product.variant_stock_limit || 0),
+        variant_stock_remaining: Number(product.variant_stock_remaining || 0)
+      };
+    });
     products.value = loadedProducts;
     const productsById = new Map(loadedProducts.map(product => [String(product.id), product]));
     cart.value = cart.value.map(item => {
@@ -2999,6 +3064,10 @@ function addProductToCart(
     errorMessage.value = `${product.name} sedang Sold Out.`;
     return false;
   }
+  if (product.bundle_components_available === false) {
+    errorMessage.value = `Salah satu menu dalam ${product.name} sedang Sold Out atau stoknya habis.`;
+    return false;
+  }
   const stockLimit = getKasirStockLimitExceeded(
     product,
     cartQuantityForProduct(product) + 1,
@@ -3029,7 +3098,13 @@ function addProductToCart(
       customizationOptions: [...customizationOptions],
       customizationNote,
       recipeChoices: [...recipeChoices],
-      recipeModifiers: recipeModifiers.map(modifier => ({ ...modifier }))
+      recipeModifiers: recipeModifiers.map(modifier => ({ ...modifier })),
+      bundle_components: product.is_bundle
+        ? product.bundle_components.map(component => ({
+          name: component.name,
+          quantity: component.quantity
+        }))
+        : []
     });
   }
   checkoutRequestId.value = "";
@@ -3337,7 +3412,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
+      .select("id, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -3368,7 +3443,8 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
         subtotal: Number(item.subtotal),
         discountAmount: Number(item.discount_amount) || 0,
         promoFreeQuantity: Number(item.promo_free_quantity) || 0,
-        notes: item.notes || ""
+        notes: item.notes || "",
+        bundle_components: item.bundle_components || []
       })),
       charges: (savedOrder.order_charges || []).map(charge => ({
         id: charge.id,
@@ -3596,7 +3672,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     let request = supabase
       .from("orders")
-      .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
+      .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .order("id", { ascending: false });
     if (activeView.value === "history" && historyDate.value) {
       const start = new Date(`${historyDate.value}T00:00:00`);
@@ -3926,7 +4002,7 @@ function onSharedDataUpdated(event) {
         errorMessage.value = `Pembaruan shift Kasir gagal: ${error.message}`;
       });
   }
-  if (["products", "categories", "barista_recipes_shared"].includes(event.detail?.table)) {
+  if (["products", "categories", "barista_recipes_shared", "kasir_menu_groups"].includes(event.detail?.table)) {
     void loadProducts();
   }
   if (
@@ -4435,7 +4511,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               decoding="async"
             />
             <div v-else class="kasir-product-image kasir-product-placeholder">
-              {{ entry.products[0].menu_group === "Makanan" ? "🍽️" : "☕" }}
+              {{ entry.products[0].is_bundle ? "🎁" : entry.products[0].menu_group === "Makanan" ? "🍽️" : "☕" }}
             </div>
             <span v-if="stockEntryStatus(entry)" class="kasir-product-stock-status">
               {{ translate(stockEntryStatus(entry)) }}
@@ -4462,7 +4538,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               decoding="async"
             />
             <div v-else class="kasir-product-image kasir-product-placeholder">
-              {{ entry.product.menu_group === "Makanan" ? "🍽️" : "☕" }}
+              {{ entry.product.is_bundle ? "🎁" : entry.product.menu_group === "Makanan" ? "🍽️" : "☕" }}
             </div>
             <span v-if="stockEntryStatus(entry)" class="kasir-product-stock-status">
               {{ translate(stockEntryStatus(entry)) }}
@@ -4715,13 +4791,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               decoding="async"
             />
             <div v-else class="kasir-product-image kasir-product-placeholder">
-              {{ product.menu_group === "Makanan" ? "🍽️" : "☕" }}
+              {{ product.is_bundle ? "🎁" : product.menu_group === "Makanan" ? "🍽️" : "☕" }}
             </div>
             <span
-              v-if="product.is_sold_out || (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0)"
+              v-if="product.is_sold_out || product.bundle_components_available === false || (product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0)"
               class="kasir-product-stock-status"
             >
-              {{ product.is_sold_out ? translate("Sold Out") : translate("Stok habis") }}
+              {{ product.is_sold_out
+                ? translate("Sold Out")
+                : product.bundle_components_available === false
+                  ? translate("Komponen bundling tidak tersedia")
+                  : translate("Stok habis") }}
             </span>
             <div class="kasir-product-info">
               <h3>{{ product.name }}</h3>
@@ -4734,6 +4814,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </small>
               <small v-if="product.is_variant_group && !product.variant_products.some(isKasirProductAvailable)">
                 {{ translate("Tidak ada varian tersedia") }}
+              </small>
+              <small v-if="product.is_bundle && product.bundle_components_available === false">
+                {{ translate("Salah satu menu dalam paket sedang Sold Out atau stoknya habis.") }}
               </small>
               <small v-if="selectedMenuGroup === 'Best Seller'">
                 {{ translate("Terjual bersih:") }} {{ product.bestSellerQuantity }}
@@ -5819,7 +5902,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   decoding="async"
                 />
                 <div v-else class="kasir-product-image kasir-product-placeholder">
-                  {{ variant.menu_group === "Makanan" ? "🍽️" : "☕" }}
+                  {{ variant.is_bundle ? "🎁" : variant.menu_group === "Makanan" ? "🍽️" : "☕" }}
                 </div>
                 <span
                   v-if="variant.variant_group_is_sold_out || variant.is_sold_out ||

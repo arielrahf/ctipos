@@ -319,8 +319,8 @@ export function normalizeKasirMenuRows(recipes, recipeArea = "barista") {
       throw new Error(`Grup varian menu "${name}" maksimal 80 karakter.`);
     }
     const key = name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
-    const menuGroup = recipe?.menu_group || inferMenuGroup(category);
-    if (!["Makanan", "Minuman"].includes(menuGroup)) {
+    const menuGroup = String(recipe?.menu_group || inferMenuGroup(category)).trim();
+    if (!menuGroup || menuGroup.length > 40) {
       throw new Error("Kelompok menu resep untuk menu Kasir tidak valid.");
     }
     if (!rows.has(key)) {

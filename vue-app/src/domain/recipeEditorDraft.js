@@ -27,9 +27,7 @@ export function parseRecipeEditorDraft(saved, recipes) {
     recipeDraft: {
       name: String(draft.recipeDraft.name || ""),
       category: String(draft.recipeDraft.category || ""),
-      menu_group: ["Makanan", "Minuman"].includes(draft.recipeDraft.menu_group)
-        ? draft.recipeDraft.menu_group
-        : "Minuman",
+      menu_group: String(draft.recipeDraft.menu_group || "Minuman"),
       is_prep_recipe: draft.recipeDraft.is_prep_recipe === true,
       yield_quantity: String(draft.recipeDraft.yield_quantity || "1"),
       yield_unit: String(draft.recipeDraft.yield_unit || "porsi"),

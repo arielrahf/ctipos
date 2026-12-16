@@ -105,6 +105,13 @@ const kasirStockDrafts = ref({});
 const kasirVariantStockDrafts = ref({});
 const refreshKasirProductsAfterApply = ref(false);
 const menuCategories = ref([]);
+const menuGroups = ref([]);
+const bundleRecipes = ref([]);
+const bundleRecipeSearch = ref("");
+const isManagingBundles = ref(false);
+const isEditingBundle = ref(false);
+const editingBundleId = ref(null);
+const bundleDraft = ref({ name: "", menu_group: "Bundling", price: "", recipe_ids: [] });
 const isAddingSubcategory = ref(false);
 const subcategoryDraft = ref("");
 const isManagingVariantGroups = ref(false);
@@ -207,6 +214,20 @@ const variantGroups = computed(() => {
   }
   return [...groups.values()].sort((left, right) =>
     left.name.localeCompare(right.name, "id")
+  );
+});
+const bundles = computed(() =>
+  kasirProducts.value.filter(product => product.is_bundle === true)
+);
+const hasMissingBundleRecipes = computed(() =>
+  bundleDraft.value.recipe_ids.some(recipeId =>
+    !bundleRecipes.value.some(recipe => recipe.id === recipeId)
+  )
+);
+const visibleBundleRecipes = computed(() => {
+  const query = recipeKey(bundleRecipeSearch.value);
+  return bundleRecipes.value.filter(recipe =>
+    !query || recipeKey(recipe.name).includes(query)
   );
 });
 function variantGroupPanelId(group) {
@@ -461,24 +482,40 @@ async function syncKasirMenuProducts(recipes, recipeArea = sharedRecipeArea.valu
 
 async function loadMenuCategories() {
   if (!isAdmin() || !supabase) return;
-  const { data, error } = await supabase
-    .from("categories")
-    .select("id, name, menu_group")
-    .order("name", { ascending: true });
-  if (error) throw error;
-  menuCategories.value = data || [];
+  const [categoriesResult, groupsResult] = await Promise.all([
+    supabase
+      .from("categories")
+      .select("id, name, menu_group")
+      .order("name", { ascending: true }),
+    supabase
+      .from("kasir_menu_groups")
+      .select("name")
+      .order("name", { ascending: true })
+  ]);
+  if (categoriesResult.error) throw categoriesResult.error;
+  if (groupsResult.error) throw groupsResult.error;
+  menuCategories.value = categoriesResult.data || [];
+  const defaultGroupOrder = new Map([["Makanan", 0], ["Minuman", 1]]);
+  menuGroups.value = (groupsResult.data || [])
+    .map(group => group.name)
+    .sort((left, right) =>
+      (defaultGroupOrder.get(left) ?? 2) - (defaultGroupOrder.get(right) ?? 2) ||
+      left.localeCompare(right, "id")
+    );
 }
 
 async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
   if (!isAdmin() && !isBarista() && !isKitchen()) return;
-  const productColumns = isKitchen()
+  const productColumns = isAdmin()
+    ? "id, name, description, price, category_id, recipe_area, menu_group, shared_recipe_id, is_bundle, bundle_components, variant_group_name, variant_group_is_sold_out, image_url, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining"
+    : isKitchen()
     ? "id, name, recipe_area, variant_group_name, variant_group_is_sold_out, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining"
     : "id, name, price, recipe_area, variant_group_name, variant_group_is_sold_out, image_url, is_sold_out, menu_stock_limit, menu_stock_remaining, variant_stock_limit, variant_stock_remaining";
   const { data, error } = await supabase
     .from("products")
     .select(productColumns)
-    .eq("recipe_area", recipeArea)
     .eq("is_active", true)
+    .order("recipe_area", { ascending: true })
     .order("name", { ascending: true });
   if (error) throw error;
   if (recipeArea !== sharedRecipeArea.value) return;
@@ -511,8 +548,180 @@ async function loadKasirProducts(recipeArea = sharedRecipeArea.value) {
 function kasirProductForRecipe(recipe) {
   const name = recipeKey(recipe.name);
   return kasirProducts.value.find(product =>
-    product.recipe_area === sharedRecipeArea.value && recipeKey(product.name) === name
+    product.is_bundle !== true &&
+    product.recipe_area === sharedRecipeArea.value &&
+    recipeKey(product.name) === name
   ) || null;
+}
+
+async function openBundleManager() {
+  if (!isAdmin() || applying.value) return;
+  isManagingBundles.value = true;
+  isEditingBundle.value = false;
+  try {
+    const [recipesResult] = await Promise.all([
+      supabase
+        .from("barista_recipes_shared")
+      .select("id, name, recipe_area, menu_group, category, is_prep_recipe, ingredients")
+        .eq("is_active", true)
+        .eq("is_prep_recipe", false)
+        .order("name", { ascending: true }),
+      loadMenuCategories(),
+      loadKasirProducts()
+    ]);
+    if (recipesResult.error) throw recipesResult.error;
+    bundleRecipes.value = (recipesResult.data || []).filter(recipe =>
+      !recipe.ingredients.some(ingredient =>
+        ingredient && typeof ingredient === "object" && ingredient.type === "choice"
+      )
+    );
+  } catch (error) {
+    reportError(error, "Gagal memuat data bundling: ");
+  }
+}
+
+function closeBundleManager() {
+  if (applying.value) return;
+  isEditingBundle.value = false;
+  isManagingBundles.value = false;
+  editingBundleId.value = null;
+}
+
+function startCreatingBundle() {
+  if (!isAdmin() || applying.value) return;
+  bundleRecipeSearch.value = "";
+  editingBundleId.value = null;
+  bundleDraft.value = {
+    name: "",
+    menu_group: menuGroups.value.find(group => recipeKey(group) === "bundling") ||
+      menuGroups.value[0] || "",
+    price: "",
+    recipe_ids: []
+  };
+  isEditingBundle.value = true;
+  recipeEditError.value = "";
+}
+
+function startEditingBundle(product) {
+  bundleRecipeSearch.value = "";
+  editingBundleId.value = product.id;
+  bundleDraft.value = {
+    name: product.name,
+    menu_group: product.menu_group,
+    price: String(product.price),
+    recipe_ids: (Array.isArray(product.bundle_components) ? product.bundle_components : [])
+      .map(component => String(component.recipe_id || ""))
+      .filter(Boolean)
+  };
+  isEditingBundle.value = true;
+  recipeEditError.value = "";
+}
+
+function bundleRecipeName(recipeId) {
+  return bundleRecipes.value.find(recipe => recipe.id === recipeId)?.name ||
+    recipeId;
+}
+
+async function saveBundle() {
+  if (!isAdmin() || applying.value || !isEditingBundle.value || !supabase) return;
+  const name = String(bundleDraft.value.name || "").trim();
+  const price = Number(String(bundleDraft.value.price || "").trim().replace(",", "."));
+  const recipeIds = [...new Set(bundleDraft.value.recipe_ids.map(String))];
+  if (!name || name.length > 80) {
+    recipeEditError.value = "Nama bundling wajib diisi dan maksimal 80 karakter.";
+    return;
+  }
+  if (!Number.isFinite(price) || price <= 0 || price > MAX_KASIR_PRICE) {
+    recipeEditError.value = "Harga bundling harus lebih dari Rp0 dan tidak melebihi batas Kasir.";
+    return;
+  }
+  if (!menuGroups.value.includes(bundleDraft.value.menu_group)) {
+    recipeEditError.value = "Pilih kelompok menu bundling yang tersedia.";
+    return;
+  }
+  if (recipeIds.length < 2 || recipeIds.length > 20) {
+    recipeEditError.value = "Pilih minimal 2 dan maksimal 20 menu untuk bundling.";
+    return;
+  }
+  if (recipeIds.some(id => !bundleRecipes.value.some(recipe => recipe.id === id))) {
+    recipeEditError.value = "Salah satu menu bundling sudah tidak tersedia. Perbarui pilihan menu.";
+    return;
+  }
+  applying.value = true;
+  recipeEditError.value = "";
+  try {
+    const { error } = await supabase.rpc("manage_kasir_bundle", {
+      p_action: editingBundleId.value ? "update" : "create",
+      p_product_id: editingBundleId.value,
+      p_name: name,
+      p_menu_group: bundleDraft.value.menu_group,
+      p_price: price,
+      p_recipe_ids: recipeIds
+    });
+    if (error) throw error;
+    isEditingBundle.value = false;
+    editingBundleId.value = null;
+    await loadKasirProducts();
+    window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+      detail: { table: "products", source: "bundle-manager" }
+    }));
+    setStatus(`Bundling "${name}" berhasil disimpan.`, "good");
+  } catch (error) {
+    reportError(error, "Gagal menyimpan bundling: ");
+  } finally {
+    applying.value = false;
+  }
+}
+
+async function deleteBundle(product) {
+  if (!isAdmin() || applying.value || !supabase) return;
+  const confirmed = await requestConfirmation(
+    `${translate("Hapus bundling permanen")} "${product.name}"? ${translate("Riwayat transaksi lama tetap disimpan.")}`,
+    { confirmLabel: translate("Hapus permanen"), tone: "danger" }
+  );
+  if (!confirmed) return;
+  applying.value = true;
+  try {
+    const { error } = await supabase.rpc("manage_kasir_bundle", {
+      p_action: "delete",
+      p_product_id: product.id,
+      p_name: null,
+      p_menu_group: null,
+      p_price: null,
+      p_recipe_ids: null
+    });
+    if (error) throw error;
+    const imagePath = String(product.image_url || "");
+    let status = `Bundling "${product.name}" berhasil dihapus permanen. Riwayat transaksi tetap disimpan.`;
+    let statusType = "good";
+    if (imagePath.startsWith(`${product.recipe_area}/${product.id}/`)) {
+      const { error: removeError } = await supabase
+        .storage
+        .from(KASIR_MENU_IMAGE_BUCKET)
+        .remove([imagePath]);
+      if (removeError) {
+        status = `Bundling "${product.name}" sudah dihapus, tetapi file gambarnya gagal dihapus: ${describeError(removeError)}`;
+        statusType = "warn";
+      }
+    }
+    window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+      detail: { table: "products", source: "bundle-manager" }
+    }));
+    try {
+      await loadKasirProducts();
+    } catch (error) {
+      reportError(
+        error,
+        `Bundling "${product.name}" sudah dihapus, tetapi daftar bundling gagal dimuat ulang: `
+      );
+      return;
+    }
+    setStatus(status, statusType);
+  } catch (error) {
+    reportError(error, "Gagal menghapus bundling: ");
+  } finally {
+    applying.value = false;
+  }
 }
 
 function openVariantGroupManager() {
@@ -1002,7 +1211,9 @@ function startCreatingRecipe() {
   recipeDraft.value = {
     name: "",
     category: "",
-    menu_group: sharedRecipeArea.value === "kitchen" ? "Makanan" : "Minuman",
+    menu_group: menuGroups.value.includes(sharedRecipeArea.value === "kitchen" ? "Makanan" : "Minuman")
+      ? (sharedRecipeArea.value === "kitchen" ? "Makanan" : "Minuman")
+      : menuGroups.value[0] || "",
     variant_group_name: "",
     is_prep_recipe: canCreateSharedPrepRecipe(props.role),
     yield_quantity: "1",
@@ -1395,8 +1606,8 @@ async function saveRecipeEdit() {
         : "Subkategori maksimal 40 karakter.");
     }
     if (shared) {
-      if (!["Makanan", "Minuman"].includes(menuGroup)) {
-        throw new Error("Pilih kelompok menu Makanan atau Minuman.");
+      if (!menuGroups.value.includes(menuGroup)) {
+        throw new Error("Pilih kelompok menu yang tersedia di Kelola Kategori.");
       }
       if (variantGroupName.length > 80) {
         throw new Error("Nama grup varian maksimal 80 karakter.");
@@ -1797,10 +2008,18 @@ function refreshKasirProductsIfNeeded() {
 
 async function removeBaristaMenuImage(recipe) {
   const product = kasirProductForRecipe(recipe);
+  await removeKasirMenuProductImage(product, recipe.name);
+}
+
+async function removeBundleImage(bundle) {
+  await removeKasirMenuProductImage(bundle, bundle.name);
+}
+
+async function removeKasirMenuProductImage(product, productName) {
   if (!isAdmin() || !product?.image_url || applying.value || !supabase) return;
 
   const confirmed = await requestConfirmation(
-    `Hapus gambar menu "${recipe.name}"?`,
+    `Hapus gambar menu "${productName}"?`,
     { confirmLabel: "Hapus gambar", tone: "danger" }
   );
   if (!confirmed) return;
@@ -1815,23 +2034,23 @@ async function removeBaristaMenuImage(recipe) {
     if (error) throw error;
 
     product.image_url = null;
-    if (imagePath.startsWith(`${sharedRecipeArea.value}/${product.id}/`)) {
+    if (imagePath.startsWith(`${product.recipe_area}/${product.id}/`)) {
       const { error: removeError } = await supabase
         .storage
         .from(KASIR_MENU_IMAGE_BUCKET)
         .remove([imagePath]);
       if (removeError) {
         setStatus(
-          `Gambar ${recipe.name} sudah dilepas dari menu, tetapi file lama gagal dihapus: ${describeError(removeError)}`,
+          `Gambar ${productName} sudah dilepas dari menu, tetapi file lama gagal dihapus: ${describeError(removeError)}`,
           "warn"
         );
         return;
       }
     }
 
-    setStatus(`Gambar ${recipe.name} berhasil dihapus.`, "good");
+    setStatus(`Gambar ${productName} berhasil dihapus.`, "good");
   } catch (error) {
-    reportError(error, `Gagal menghapus gambar ${recipe.name}: `);
+    reportError(error, `Gagal menghapus gambar ${productName}: `);
   } finally {
     applying.value = false;
     refreshKasirProductsIfNeeded();
@@ -2014,7 +2233,40 @@ function onRecipeMenuImageDrop(recipe, event) {
   if (file) void uploadBaristaMenuImage(recipe, file);
 }
 
+function onBundleImageFileChange(bundle, event) {
+  const input = event.target;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file) void uploadBundleImage(bundle, file);
+}
+
+function onBundleImageDragOver(bundle) {
+  if (!applying.value) draggedRecipeImageProductId.value = String(bundle.id);
+}
+
+function onBundleImageDragLeave(bundle, event) {
+  if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+  if (draggedRecipeImageProductId.value === String(bundle.id)) {
+    draggedRecipeImageProductId.value = "";
+  }
+}
+
+function onBundleImageDrop(bundle, event) {
+  draggedRecipeImageProductId.value = "";
+  if (applying.value) return;
+  const file = event.dataTransfer?.files?.[0];
+  if (file) void uploadBundleImage(bundle, file);
+}
+
 async function uploadBaristaMenuImage(recipe, file) {
+  await uploadKasirMenuProductImage(kasirProductForRecipe(recipe), recipe.name, file);
+}
+
+async function uploadBundleImage(bundle, file) {
+  await uploadKasirMenuProductImage(bundle, bundle.name, file);
+}
+
+async function uploadKasirMenuProductImage(product, productName, file) {
   if (!file) return;
 
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
@@ -2026,10 +2278,14 @@ async function uploadBaristaMenuImage(recipe, file) {
     return;
   }
 
-  const product = kasirProductForRecipe(recipe);
-  if (!isAdmin() || !product || applying.value || !supabase) return;
+  if (!isAdmin() || !props.recipeImageUploadsEnabled || !product || applying.value || !supabase) return;
 
-  const imagePath = `${sharedRecipeArea.value}/${product.id}/${crypto.randomUUID()}.webp`;
+  const imageArea = String(product.recipe_area || "");
+  if (!["barista", "kitchen"].includes(imageArea)) {
+    reportError(`Area gambar menu ${productName} tidak valid.`);
+    return;
+  }
+  const imagePath = `${imageArea}/${product.id}/${crypto.randomUUID()}.webp`;
   const previousImagePath = String(product.image_url || "");
   let uploaded = false;
   applying.value = true;
@@ -2069,13 +2325,13 @@ async function uploadBaristaMenuImage(recipe, file) {
 
     uploaded = false;
     product.image_url = imagePath;
-    let status = `Gambar ${recipe.name} berhasil disimpan sebagai WebP (${Math.round(compressedImage.size / 1024)} KB).`;
+    let status = `Gambar ${productName} berhasil disimpan sebagai WebP (${Math.round(compressedImage.size / 1024)} KB).`;
     let statusType = "good";
-    if (previousImagePath.startsWith(`${sharedRecipeArea.value}/${product.id}/`) &&
+    if (previousImagePath.startsWith(`${imageArea}/${product.id}/`) &&
         previousImagePath !== imagePath) {
       const { error: removeError } = await storage.remove([previousImagePath]);
       if (removeError) {
-        status = `Gambar baru ${recipe.name} tersimpan, tetapi gambar lama gagal dihapus: ${describeError(removeError)}`;
+        status = `Gambar baru ${productName} tersimpan, tetapi gambar lama gagal dihapus: ${describeError(removeError)}`;
         statusType = "warn";
       }
     }
@@ -2090,7 +2346,7 @@ async function uploadBaristaMenuImage(recipe, file) {
         message += ` Gagal membersihkan file sementara ${imagePath}: ${describeError(cleanupError)}`;
       }
     }
-    reportError(message, `Gagal mengunggah gambar ${recipe.name}: `);
+    reportError(message, `Gagal mengunggah gambar ${productName}: `);
   } finally {
     applying.value = false;
     refreshKasirProductsIfNeeded();
@@ -2466,7 +2722,7 @@ function onSharedDataUpdated(event) {
   if (event.detail?.table === "inventory_catalog_items") {
     void loadCatalogs().catch(error => reportError(error, "Gagal memuat ulang katalog inventory: "));
   }
-  if (event.detail?.table === "categories" && isAdmin()) {
+  if (["categories", "kasir_menu_groups"].includes(event.detail?.table) && isAdmin()) {
     void loadMenuCategories().catch(error =>
       reportError(error, "Gagal memuat ulang kategori Kasir: ")
     );
@@ -2475,7 +2731,9 @@ function onSharedDataUpdated(event) {
       (isSharedRecipeUser() || isTester())) {
     void loadSharedRecipes().catch(error => reportError(error, "Gagal memuat ulang resep bersama: "));
   }
-  if (event.detail?.table === "products" && (isAdmin() || isBarista() || isKitchen())) {
+  if (event.detail?.table === "products" &&
+      event.detail?.source !== "bundle-manager" &&
+      (isAdmin() || isBarista() || isKitchen())) {
     if (applying.value) {
       refreshKasirProductsAfterApply.value = true;
       return;
@@ -2499,29 +2757,42 @@ onBeforeUnmount(() => {
           {{ mode === "salesUpload" ? translate("IMPOR CAFEKU · TESTING") : isTester() ? translate("SIMULASI LOKAL TESTING") : isAdmin() ? translate("KELOLA RESEP & HARGA KASIR") : `${translate("RESEP BERSAMA")} ${sharedRecipeArea === "kitchen" ? "KITCHEN" : "BARISTA"}` }}
         </p>
         <h1>{{ mode === "recipes"
-          ? isManagingVariantGroups
-            ? translate("Kelola Grup Varian")
-            : `${translate("Resep")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}`
+          ? isManagingBundles
+            ? translate("Kelola Bundling")
+            : isManagingVariantGroups
+              ? translate("Kelola Grup Varian")
+              : `${translate("Resep")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}`
           : translate("Upload Penjualan") }}</h1>
         <p class="muted">
           {{ mode === "recipes"
-            ? isManagingVariantGroups
-              ? translate("Gabungkan menu yang memakai stok dasar yang sama. Resep dan harga tiap menu tetap terpisah.")
-              : isTester()
-              ? translate("Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep.")
-              : isAdmin()
-                ? `${translate("Kelola menu")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, ${translate("takaran resep dan harga produk yang langsung digunakan Kasir.")}`
-                : isBarista()
-                  ? translate("Atur Sold Out dan stok menu Barista, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin.")
-                  : isKitchen()
-                    ? translate("Atur stok dan Sold Out menu Kitchen, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin.")
-                  : translate("Lihat judul, kategori, dan takaran resep bersama.")
+            ? isManagingBundles
+              ? translate("Buat paket dari menu resep yang sudah ada. Bundling tampil sebagai satu kartu Kasir dan pemakaian bahan mengikuti resep komponennya.")
+              : isManagingVariantGroups
+                ? translate("Gabungkan menu yang memakai stok dasar yang sama. Resep dan harga tiap menu tetap terpisah.")
+                : isTester()
+                ? translate("Masukkan jumlah menu terjual untuk menghitung pemakaian bahan resep.")
+                : isAdmin()
+                  ? `${translate("Kelola menu")} ${sharedRecipeArea === "kitchen" ? "Kitchen" : "Barista"}, ${translate("takaran resep dan harga produk yang langsung digunakan Kasir.")}`
+                  : isBarista()
+                    ? translate("Atur Sold Out dan stok menu Barista, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin.")
+                    : isKitchen()
+                      ? translate("Atur stok dan Sold Out menu Kitchen, edit resep area sendiri, dan tambah racikan. Harga dan menu jual tetap dikelola Admin.")
+                      : translate("Lihat judul, kategori, dan takaran resep bersama.")
             : translate("Impor Excel CafeKu, cocokkan menu dengan resep, lalu hitung pemakaian bahan.") }}
         </p>
       </div>
       <div v-if="mode === 'recipes'" class="recipe-header-actions">
         <button
-          v-if="isManagingVariantGroups"
+          v-if="isManagingBundles"
+          class="secondary-button"
+          type="button"
+          :disabled="applying"
+          @click="closeBundleManager"
+        >
+          {{ translate("Kembali ke Resep") }}
+        </button>
+        <button
+          v-else-if="isManagingVariantGroups"
           class="secondary-button"
           type="button"
           :disabled="applying"
@@ -2530,7 +2801,7 @@ onBeforeUnmount(() => {
           {{ translate("Kembali ke Resep") }}
         </button>
         <button
-          v-else-if="canManageVariantGroups()"
+          v-else-if="!isManagingBundles && canManageVariantGroups()"
           class="secondary-button"
           type="button"
           :disabled="applying"
@@ -2539,7 +2810,16 @@ onBeforeUnmount(() => {
           {{ translate("Kelola Grup Varian") }}
         </button>
         <button
-          v-if="!isManagingVariantGroups && (isAdmin() || isTester() || canCreateSharedPrepRecipe(props.role))"
+          v-if="!isManagingBundles && !isManagingVariantGroups && isAdmin()"
+          class="secondary-button"
+          type="button"
+          :disabled="applying"
+          @click="openBundleManager"
+        >
+          {{ translate("Kelola Bundling") }}
+        </button>
+        <button
+          v-if="!isManagingBundles && !isManagingVariantGroups && (isAdmin() || isTester() || canCreateSharedPrepRecipe(props.role))"
           class="secondary-button"
           type="button"
           :disabled="applying"
@@ -2548,7 +2828,7 @@ onBeforeUnmount(() => {
           {{ translate(canCreateSharedPrepRecipe(props.role) ? "Tambah Racikan" : "Tambah Menu / Racikan") }}
         </button>
         <button
-          v-if="!isManagingVariantGroups && isAdmin()"
+          v-if="!isManagingBundles && !isManagingVariantGroups && isAdmin()"
           class="primary-button"
           type="button"
           :disabled="applying || !changedKasirProducts.length"
@@ -2558,7 +2838,7 @@ onBeforeUnmount(() => {
           <span v-if="changedKasirProducts.length">({{ changedKasirProducts.length }})</span>
         </button>
         <button
-          v-if="!isManagingVariantGroups && isTester()"
+          v-if="!isManagingBundles && !isManagingVariantGroups && isTester()"
           class="secondary-button"
           type="button"
           :disabled="!recipeSaleCount || applying"
@@ -2568,7 +2848,7 @@ onBeforeUnmount(() => {
           {{ translate("Reset Terjual") }}
         </button>
         <button
-          v-if="!isManagingVariantGroups && isTester()"
+          v-if="!isManagingBundles && !isManagingVariantGroups && isTester()"
           class="secondary-button"
           type="button"
           :disabled="!recipes.length || applying"
@@ -2582,7 +2862,194 @@ onBeforeUnmount(() => {
     <p v-if="statusMessage && statusType !== 'error'" class="notice" :class="statusType" role="status">{{ translate(statusMessage) }}</p>
 
     <template v-if="mode === 'recipes'">
-      <section v-if="isManagingVariantGroups" class="variant-groups-page">
+      <section v-if="isManagingBundles" class="variant-groups-page bundle-management-page">
+        <section class="card variant-group-create-card">
+          <header class="variant-groups-heading">
+            <div>
+              <h2>{{ translate("Paket Bundling") }}</h2>
+              <p class="muted">
+                {{ translate("Pilih kelompok Kasir, tentukan nama dan harga paket, lalu pilih minimal dua menu resep tanpa pilihan bahan Kasir.") }}
+              </p>
+            </div>
+            <button
+              v-if="!isEditingBundle"
+              class="primary-button"
+              type="button"
+              :disabled="applying || !menuGroups.length"
+              @click="startCreatingBundle"
+            >
+              {{ translate("Buat Bundling") }}
+            </button>
+          </header>
+          <p v-if="!menuGroups.length" class="notice warning">
+            {{ translate("Tambahkan kelompok menu terlebih dahulu di Kelola Kategori.") }}
+          </p>
+        </section>
+
+        <section class="card variant-group-list-card">
+          <div class="variant-groups-heading">
+            <h2>{{ translate("Daftar Bundling") }}</h2>
+            <span>{{ bundles.length }} {{ translate("paket") }}</span>
+          </div>
+          <p v-if="!bundles.length" class="muted">{{ translate("Belum ada bundling.") }}</p>
+          <div v-else class="variant-group-list">
+            <article v-for="bundle in bundles" :key="bundle.id" class="variant-group-entry">
+              <header class="variant-group-entry-heading">
+                <div class="variant-group-entry-main">
+                  <h3>{{ bundle.name }}</h3>
+                  <small>{{ bundle.menu_group }} · Rp {{ Number(bundle.price || 0).toLocaleString("id-ID") }}</small>
+                  <small>
+                    {{ (bundle.bundle_components || []).map(component => bundleRecipeName(component.recipe_id)).join(" + ") }}
+                  </small>
+                </div>
+                <div class="variant-group-entry-actions">
+                  <button class="secondary-button" type="button" :disabled="applying" @click="startEditingBundle(bundle)">
+                    {{ translate("Edit") }}
+                  </button>
+                  <button class="archive-recipe-button" type="button" :disabled="applying" @click="deleteBundle(bundle)">
+                    {{ translate("Hapus permanen") }}
+                  </button>
+                </div>
+              </header>
+              <div class="bundle-product-controls">
+                <img
+                  v-if="bundle.image_url"
+                  class="recipe-image-preview"
+                  :src="getKasirProductImageUrl(bundle.image_url)"
+                  :alt="bundle.name"
+                />
+                <div v-if="isAdmin() && props.recipeImageUploadsEnabled" class="recipe-image-upload-group">
+                  <label
+                    class="secondary-button recipe-image-upload"
+                    :class="{ 'is-drag-over': draggedRecipeImageProductId === String(bundle.id) }"
+                    @dragenter.prevent="onBundleImageDragOver(bundle)"
+                    @dragover.prevent="onBundleImageDragOver(bundle)"
+                    @dragleave.prevent="onBundleImageDragLeave(bundle, $event)"
+                    @drop.prevent="onBundleImageDrop(bundle, $event)"
+                  >
+                    <span>{{ translate(bundle.image_url ? "Ganti Gambar" : "Unggah Gambar") }}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      :aria-label="`${translate('Unggah gambar')} ${bundle.name}`"
+                      :disabled="applying"
+                      @change="onBundleImageFileChange(bundle, $event)"
+                    />
+                  </label>
+                  <small class="recipe-image-limit">
+                    {{ translate("Maks. 250 KB setelah kompresi.") }} {{ translate("atau jatuhkan gambar ke tombol.") }}
+                  </small>
+                </div>
+                <button
+                  v-if="isAdmin() && bundle.image_url"
+                  class="recipe-image-delete"
+                  type="button"
+                  :disabled="applying"
+                  @click="removeBundleImage(bundle)"
+                >
+                  {{ translate("Hapus Gambar") }}
+                </button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <Transition name="variant-group-modal">
+          <div v-if="isEditingBundle" class="variant-group-modal-backdrop" @click.self="!applying && (isEditingBundle = false)">
+            <section
+              class="card variant-group-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="bundle-editor-title"
+            >
+              <header class="variant-group-dialog-heading">
+                <div>
+                  <h2 id="bundle-editor-title">
+                    {{ translate(editingBundleId ? "Edit Bundling" : "Buat Bundling") }}
+                  </h2>
+                  <p class="muted">{{ translate("Bundling menggunakan resep menu yang sudah ada.") }}</p>
+                </div>
+                <button class="variant-group-close" type="button" :disabled="applying" @click="isEditingBundle = false">×</button>
+              </header>
+              <form class="variant-group-form" @submit.prevent="saveBundle">
+                <label>
+                  {{ translate("Nama bundling") }}
+                  <input v-model="bundleDraft.name" maxlength="80" required :disabled="applying" />
+                </label>
+                <div class="bundle-form-row">
+                  <label>
+                    {{ translate("Kelompok Kasir") }}
+                    <select v-model="bundleDraft.menu_group" required :disabled="applying">
+                      <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
+                    </select>
+                  </label>
+                  <label>
+                    {{ translate("Harga paket") }}
+                    <input
+                      v-model="bundleDraft.price"
+                      type="number"
+                      min="0.01"
+                      :max="MAX_KASIR_PRICE"
+                      step="0.01"
+                      required
+                      :disabled="applying"
+                    />
+                  </label>
+                </div>
+                <fieldset class="bundle-recipe-picker">
+                  <legend>{{ translate("Pilih isi paket") }} ({{ bundleDraft.recipe_ids.length }}/20)</legend>
+                  <label class="bundle-recipe-search">
+                    {{ translate("Cari nama menu") }}
+                    <input
+                      v-model="bundleRecipeSearch"
+                      type="search"
+                      :aria-label="translate('Cari nama menu')"
+                      :placeholder="translate('Cari menu...')"
+                      :disabled="applying"
+                    />
+                  </label>
+                  <div v-if="visibleBundleRecipes.length" class="bundle-recipe-list">
+                    <label v-for="recipe in visibleBundleRecipes" :key="recipe.id" class="variant-group-menu-option">
+                      <input
+                        v-model="bundleDraft.recipe_ids"
+                        type="checkbox"
+                        :value="recipe.id"
+                        :disabled="applying || (!bundleDraft.recipe_ids.includes(recipe.id) && bundleDraft.recipe_ids.length >= 20)"
+                      />
+                      <span>
+                        <strong>{{ recipe.name }}</strong>
+                        <small>{{ recipe.recipe_area === "kitchen" ? "Kitchen" : "Barista" }} · {{ recipe.category || translate("Tanpa subkategori") }}</small>
+                      </span>
+                    </label>
+                  </div>
+                  <p v-else-if="bundleRecipes.length" class="muted">
+                    {{ translate("Tidak ada menu yang cocok.") }}
+                  </p>
+                  <p v-if="!bundleRecipes.length" class="muted">
+                    {{ translate("Belum ada menu resep tetap yang bisa dipilih.") }}
+                  </p>
+                  <p v-if="hasMissingBundleRecipes" class="notice warning">
+                    {{ translate("Ada menu bundling yang sudah tidak tersedia. Pilih menu pengganti sebelum menyimpan.") }}
+                  </p>
+                  <p v-if="bundleDraft.recipe_ids.length < 2" class="muted">
+                    {{ translate("Pilih minimal dua menu.") }}
+                  </p>
+                </fieldset>
+                <p v-if="recipeEditError" class="notice error" role="alert">{{ translate(recipeEditError) }}</p>
+                <div class="variant-group-form-actions">
+                  <button class="secondary-button" type="button" :disabled="applying" @click="isEditingBundle = false">
+                    {{ translate("Batal") }}
+                  </button>
+                  <button class="primary-button" type="submit" :disabled="applying || hasMissingBundleRecipes">
+                    {{ applying ? translate("Menyimpan...") : translate("Simpan Bundling") }}
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </Transition>
+      </section>
+      <section v-else-if="isManagingVariantGroups" class="variant-groups-page">
         <section class="card variant-group-create-card">
           <header class="variant-groups-heading">
             <div>
@@ -3226,8 +3693,9 @@ onBeforeUnmount(() => {
                     required
                     @change="changeRecipeMenuGroup"
                   >
-                    <option value="Makanan">{{ translate("Makanan") }}</option>
-                    <option value="Minuman">{{ translate("Minuman") }}</option>
+                    <option v-for="group in menuGroups" :key="group" :value="group">
+                      {{ translate(group) }}
+                    </option>
                   </select>
                 </label>
                 <div class="subcategory-field">
@@ -3846,6 +4314,10 @@ onBeforeUnmount(() => {
 .variant-group-entry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .variant-group-entry-shared-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .variant-group-entry-shared-controls input { width: 140px !important; min-height: 38px; }
+.bundle-recipe-picker { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 12px; border: 1px solid #dfe7eb; border-radius: 9px; }
+.bundle-recipe-search { display: grid; gap: 6px; color: #53656c; font-size: .85rem; font-weight: 650; }
+.bundle-recipe-search input { width: 100%; min-width: 0; }
+.bundle-recipe-list { display: grid; gap: 4px; max-height: min(310px, 45vh); overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
 .variant-group-toggle { display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; padding: 0; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #1e293b; cursor: pointer; }
 .variant-group-toggle span { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); transition: transform .2s ease; }
 .variant-group-toggle span.expanded { transform: rotate(225deg); }
@@ -3860,6 +4332,9 @@ onBeforeUnmount(() => {
 .variant-group-form-actions { justify-content: flex-end; padding-top: 12px; border-top: 1px solid #e8eef1; }
 .variant-group-entry { display: grid; align-self: start; align-content: start; gap: 10px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; }
 .variant-group-entry-heading { width: 100%; align-self: start; }
+.bundle-product-controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.bundle-product-controls > .recipe-image-preview { width: min(220px, 100%); flex: 0 1 220px; }
+.bundle-product-controls > .recipe-image-upload-group { min-width: 170px; flex: 0 1 190px; }
 .variant-group-stock-summary { display: grid; gap: 3px; padding-top: 10px; border-top: 1px solid #e8eef1; }
 .variant-group-stock-summary small { color: #64748b; }
 .variant-group-details-inner { min-height: 0; overflow: hidden; }
@@ -3973,6 +4448,8 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (max-width: 720px) {
   .toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toolbar-admin { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bundle-product-controls > .recipe-image-preview { flex-basis: 100%; max-width: 320px; }
+  .bundle-product-controls > .recipe-image-upload-group { flex-basis: 100%; }
   .variant-groups-heading, .variant-group-entry-heading { align-items: stretch; flex-direction: column; }
   .variant-group-entry-main { width: 100%; flex: 0 1 auto; align-items: stretch; flex-direction: column; }
   .variant-group-entry-title { flex: 0 1 auto; }

@@ -10,11 +10,14 @@ const props = defineProps({
   user: { type: Object, required: true }
 });
 
-const menuGroups = ["Makanan", "Minuman"];
+const menuGroups = ref([]);
 const categories = ref([]);
 const sharedRecipes = ref([]);
 const kasirProducts = ref([]);
 const newCategory = ref({ name: "", menu_group: "Minuman" });
+const newMenuGroup = ref("");
+const editingMenuGroup = ref("");
+const menuGroupDraft = ref("");
 const editingCategoryId = ref(null);
 const editingCategory = computed(() =>
   categories.value.find(item => item.id === editingCategoryId.value) || null
@@ -93,7 +96,7 @@ async function loadCategories() {
   pending.value = true;
   errorMessage.value = "";
   try {
-    const [categoriesResult, recipesResult, productsResult] = await Promise.all([
+    const [categoriesResult, recipesResult, productsResult, menuGroupsResult] = await Promise.all([
       supabase
         .from("categories")
         .select("id, name, menu_group")
@@ -105,11 +108,20 @@ async function loadCategories() {
         .eq("is_active", true),
       supabase
         .from("products")
-        .select("id, name, category_id, recipe_area, shared_recipe_id, is_active")
+        .select("id, name, category_id, recipe_area, shared_recipe_id, is_active"),
+      supabase
+        .from("kasir_menu_groups")
+        .select("name")
+        .order("name", { ascending: true })
     ]);
-    const queryError = categoriesResult.error || recipesResult.error || productsResult.error;
+    const queryError = categoriesResult.error || recipesResult.error ||
+      productsResult.error || menuGroupsResult.error;
     if (queryError) throw queryError;
 
+    menuGroups.value = (menuGroupsResult.data || []).map(group => group.name);
+    if (!menuGroups.value.includes(newCategory.value.menu_group)) {
+      newCategory.value.menu_group = menuGroups.value[0] || "";
+    }
     sharedRecipes.value = recipesResult.data || [];
     kasirProducts.value = productsResult.data || [];
     const recipeCounts = new Map();
@@ -142,10 +154,69 @@ function validateCategory(name, menuGroup) {
   if (!normalizedName || normalizedName.length > 40) {
     return "Nama subkategori wajib diisi dan maksimal 40 karakter.";
   }
-  if (!menuGroups.includes(menuGroup)) {
-    return "Pilih kelompok menu Makanan atau Minuman.";
+  if (!menuGroups.value.includes(menuGroup)) {
+    return "Pilih kelompok menu yang tersedia.";
   }
   return "";
+}
+
+async function saveMenuGroup(action, name, newName = "") {
+  if (saving.value) return;
+  const normalizedName = String(name || "").trim();
+  const normalizedNewName = String(newName || "").trim();
+  if (!normalizedName || (action === "update" && !normalizedNewName)) {
+    errorMessage.value = "Nama kelompok menu wajib diisi dan maksimal 40 karakter.";
+    return;
+  }
+  if (normalizedName.length > 40 || normalizedNewName.length > 40) {
+    errorMessage.value = "Nama kelompok menu wajib diisi dan maksimal 40 karakter.";
+    return;
+  }
+  saving.value = true;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const { error } = await supabase.rpc("manage_kasir_menu_group", {
+      p_action: action,
+      p_name: normalizedName,
+      p_new_name: action === "update" ? normalizedNewName : null
+    });
+    if (error) throw error;
+    editingMenuGroup.value = "";
+    menuGroupDraft.value = "";
+    newMenuGroup.value = "";
+    statusMessage.value = action === "create"
+      ? `Kelompok menu "${normalizedName}" berhasil ditambahkan.`
+      : action === "update"
+        ? `Kelompok menu "${normalizedNewName}" berhasil diperbarui.`
+        : `Kelompok menu "${normalizedName}" berhasil dihapus.`;
+    for (const table of ["kasir_menu_groups", "categories", "barista_recipes_shared", "products"]) {
+      window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+        detail: { table }
+      }));
+    }
+    await loadCategories();
+  } catch (error) {
+    console.error("Gagal mengelola kelompok menu:", error);
+    errorMessage.value = `Kelompok menu gagal diperbarui: ${describeError(error)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
+function startEditingMenuGroup(name) {
+  editingMenuGroup.value = name;
+  menuGroupDraft.value = name;
+  errorMessage.value = "";
+  statusMessage.value = "";
+}
+
+async function deleteMenuGroup(name) {
+  const confirmed = await requestConfirmation(`Hapus kelompok menu "${name}"?`, {
+    confirmLabel: "Hapus kelompok"
+  });
+  if (!confirmed) return;
+  await saveMenuGroup("delete", name);
 }
 
 async function saveNewCategory() {
@@ -489,7 +560,7 @@ async function deleteCategory(category) {
 }
 
 function onSharedDataUpdated(event) {
-  if (["categories", "barista_recipes_shared", "products"].includes(event.detail?.table) && !saving.value) {
+  if (["categories", "barista_recipes_shared", "products", "kasir_menu_groups"].includes(event.detail?.table) && !saving.value) {
     void loadCategories();
   }
 }
@@ -511,7 +582,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow">{{ translate("MENU KASIR") }}</p>
         <h1>{{ translate("Kelola Kategori") }}</h1>
         <p class="muted">
-          {{ translate("Tambah, ubah nama, atau pindahkan subkategori antara kelompok Makanan dan Minuman. Kelompok utama di Kasir tetap.") }}
+          {{ translate("Kelola kelompok utama dan subkategori yang tampil di Kasir.") }}
         </p>
       </div>
       <button class="secondary-button" type="button" :disabled="pending || saving" @click="loadCategories">
@@ -520,6 +591,66 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="statusMessage && !editingCategory" class="notice" role="status">{{ translate(statusMessage) }}</p>
+
+    <section class="card category-list-card">
+      <div class="category-list-heading">
+        <div>
+          <h2>{{ translate("Kelompok utama Kasir") }}</h2>
+          <span>{{ translate("Tambah atau ubah tab kategori utama yang tampil di Kasir.") }}</span>
+        </div>
+        <span>{{ menuGroups.length }} {{ translate("kelompok") }}</span>
+      </div>
+      <form class="category-form" @submit.prevent="saveMenuGroup('create', newMenuGroup)">
+        <label>
+          {{ translate("Nama kelompok baru") }}
+          <input
+            v-model="newMenuGroup"
+            maxlength="40"
+            :placeholder="translate('Contoh: Bundling')"
+            :disabled="saving"
+            required
+          />
+        </label>
+        <button class="primary-button" type="submit" :disabled="saving">
+          {{ saving ? translate("Menyimpan...") : translate("Tambah kelompok") }}
+        </button>
+      </form>
+      <p v-if="!menuGroups.length" class="muted">{{ translate("Belum ada kelompok menu.") }}</p>
+      <div v-else class="category-list menu-group-list">
+        <article v-for="group in menuGroups" :key="group" class="category-entry">
+          <template v-if="editingMenuGroup === group">
+            <label class="menu-group-edit-field">
+              {{ translate("Nama kelompok") }}
+              <input v-model="menuGroupDraft" maxlength="40" :disabled="saving" />
+            </label>
+            <div class="category-actions">
+              <button
+                class="primary-button"
+                type="button"
+                :disabled="saving"
+                @click="saveMenuGroup('update', group, menuGroupDraft)"
+              >
+                {{ translate("Simpan") }}
+              </button>
+              <button class="secondary-button" type="button" :disabled="saving" @click="editingMenuGroup = ''">
+                {{ translate("Batal") }}
+              </button>
+            </div>
+          </template>
+          <template v-else>
+            <div class="category-entry-details"><strong>{{ group }}</strong></div>
+            <div class="category-actions">
+              <button class="secondary-button" type="button" :disabled="saving" @click="startEditingMenuGroup(group)">
+                {{ translate("Edit") }}
+              </button>
+              <button class="category-delete-button" type="button" :disabled="saving" @click="deleteMenuGroup(group)">
+                {{ translate("Hapus") }}
+              </button>
+            </div>
+          </template>
+        </article>
+      </div>
+    </section>
 
     <section class="card category-create-card">
       <h2>{{ translate("Tambah subkategori") }}</h2>

@@ -625,6 +625,15 @@ function appendThermalItem(builder, item, { withPrice, columns = builder.columns
   }
   const note = formatOrderItemNote(item.notes);
   if (note) builder.lines(wrapThermalText(note, columns), { font: withPrice ? 1 : 0 });
+  if (Array.isArray(item.bundle_components) && item.bundle_components.length) {
+    const bundleContents = item.bundle_components
+      .map(component => `${Number(component.quantity) || 1}× ${component.name || "Menu"}`)
+      .join(" + ");
+    builder.lines(
+      wrapThermalText(`${translate("Isi paket:")} ${bundleContents}`, columns),
+      { font: 1 }
+    );
+  }
   if (withPrice) {
     const refunded = refundedQuantity(item);
     if (refunded) builder.lines(wrapThermalText(translate(`Refund ${refunded} item`), columns), { font: 1 });
