@@ -7,7 +7,7 @@ import {
   isAttendanceActive
 } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
-import { formatRupiah } from "./domain/currency.js";
+import { formatRupiah, setOutletCurrencyCode } from "./domain/currency.js";
 import {
   getLoginSessionTimeRemaining,
   LOGIN_SESSION_WARNING_MS
@@ -1357,6 +1357,7 @@ async function loadOutletProfile() {
       throw new Error("Data outlet tidak valid.");
     }
     outletProfile.value = data.outlet;
+    setOutletCurrencyCode(data.outlet.currencyCode);
     activeOutletName.value = data.outlet.name;
   } catch (error) {
     if (activeOutletId.value !== outletId) return;
@@ -1453,6 +1454,7 @@ async function saveOutletProfile(input) {
     const data = await callOutletAction("save_outlet_profile", {
       outletId: input.outletId,
       name: input.name,
+      currencyCode: input.currencyCode,
       activeUntil: input.activeUntil,
       activeUntilTime: input.activeUntilTime,
       logoDataUrl: input.logoDataUrl,
@@ -1480,6 +1482,7 @@ async function saveOutletProfile(input) {
             ...outlet,
             name: data.outlet.name,
             logoUrl: data.outlet.logoUrl,
+            currencyCode: data.outlet.currencyCode,
             activeUntil: data.outlet.activeUntil,
             activeUntilTime: data.outlet.activeUntilTime,
             recipeImageUploadsEnabled: data.outlet.recipeImageUploadsEnabled
@@ -1488,6 +1491,7 @@ async function saveOutletProfile(input) {
     );
     if (input.outletId === activeOutletId.value) {
       outletProfile.value = data.outlet;
+      setOutletCurrencyCode(data.outlet.currencyCode);
       activeOutletName.value = data.outlet.name;
       recipeImageUploadsEnabled.value = data.outlet.recipeImageUploadsEnabled;
     }
@@ -1649,6 +1653,7 @@ function resetOutletData() {
   outletBrandingError.value = "";
   outletBranding.value = normalizeOutletBranding();
   recipeImageUploadsEnabled.value = true;
+  setOutletCurrencyCode("IDR");
   outletProfile.value = { name: "", logoUrl: "" };
   outletProfileLoading.value = false;
   outletProfileSaving.value = false;

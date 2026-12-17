@@ -171,6 +171,15 @@ function getInventoryModeState(settings: Record<string, unknown>, date = new Dat
   };
 }
 
+const supportedOutletCurrencyCodes = new Set(["IDR", "USD", "SGD", "MYR", "EUR", "JPY"]);
+
+function getOutletCurrencyCode(settings: Record<string, unknown>): string {
+  return typeof settings.currencyCode === "string" &&
+    supportedOutletCurrencyCodes.has(settings.currencyCode)
+    ? settings.currencyCode
+    : "IDR";
+}
+
 function getJakartaDateTime(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
@@ -432,6 +441,7 @@ Deno.serve(async (request: Request) => {
           logoUrl,
           activeUntil: outlet.active_until,
           activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
+          currencyCode: getOutletCurrencyCode(settings),
           recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
           ...getInventoryModeState(settings),
         },
@@ -466,6 +476,16 @@ Deno.serve(async (request: Request) => {
         return jsonResponse({ error: "Jam mulai nonaktif outlet tidak valid." }, 400);
       }
     }
+    if (
+      Object.hasOwn(payload, "currencyCode") &&
+      (typeof payload.currencyCode !== "string" ||
+        !supportedOutletCurrencyCodes.has(payload.currencyCode))
+    ) {
+      return jsonResponse({ error: "Mata uang outlet tidak valid." }, 400);
+    }
+    const currencyCode = Object.hasOwn(payload, "currencyCode")
+      ? payload.currencyCode
+      : getOutletCurrencyCode(settings);
     if (
       Object.hasOwn(payload, "recipeImageUploadsEnabled") &&
       typeof payload.recipeImageUploadsEnabled !== "boolean"
@@ -529,6 +549,7 @@ Deno.serve(async (request: Request) => {
       name,
       settings: {
         ...settings,
+        currencyCode,
         websiteBranding: logoPath ? { logoPath } : {},
         ...(Object.hasOwn(payload, "recipeImageUploadsEnabled")
           ? { recipeImageUploadsEnabled: payload.recipeImageUploadsEnabled }
@@ -583,6 +604,7 @@ Deno.serve(async (request: Request) => {
         logoUrl,
         activeUntil: updatedOutlet.active_until,
         activeUntilTime: (updatedOutlet.active_until_time || "00:00:00").slice(0, 5),
+        currencyCode,
         recipeImageUploadsEnabled: Object.hasOwn(payload, "recipeImageUploadsEnabled")
           ? payload.recipeImageUploadsEnabled
           : recipeImageUploadsAreEnabled(settings),
@@ -1192,6 +1214,7 @@ Deno.serve(async (request: Request) => {
         name: outlet.name,
         activeUntil: outlet.active_until,
         activeUntilTime: outlet.active_until_time?.slice(0, 5) || "00:00",
+        currencyCode: getOutletCurrencyCode(settings),
         recipeImageUploadsEnabled: recipeImageUploadsAreEnabled(settings),
         ...getInventoryModeState(settings),
         logoUrl: logoPath

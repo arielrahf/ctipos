@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { language, translate } from "../domain/language.js";
+import { supportedOutletCurrencies } from "../domain/currency.js";
 
 const defaultLogoUrl = "/assets/defaultlogo.png";
 
@@ -25,6 +26,7 @@ const selectedOutlet = computed(() =>
     logoUrl: props.logoUrl,
     activeUntil: null,
     activeUntilTime: "00:00",
+    currencyCode: "IDR",
     inventoryMode: "Daily",
     pendingInventoryMode: null,
     inventoryModeEffectiveDate: null
@@ -34,6 +36,7 @@ const name = ref("");
 const activeUntil = ref("");
 const activeUntilTime = ref("00:00");
 const inventoryModeSelection = ref("Daily");
+const currencyCode = ref("IDR");
 const selectedLogoData = ref("");
 const removeLogo = ref(false);
 const fileError = ref("");
@@ -61,6 +64,7 @@ watch(
     activeUntil.value = outlet.activeUntil || "";
     activeUntilTime.value = (outlet.activeUntilTime || "00:00").slice(0, 5);
     inventoryModeSelection.value = outlet.pendingInventoryMode || outlet.inventoryMode || "Daily";
+    currencyCode.value = outlet.currencyCode || "IDR";
     selectedLogoData.value = "";
     removeLogo.value = false;
     fileError.value = "";
@@ -110,6 +114,7 @@ function saveProfile() {
     name: name.value.trim(),
     activeUntil: activeUntil.value || null,
     activeUntilTime: activeUntil.value ? activeUntilTime.value || "00:00" : null,
+    currencyCode: currencyCode.value,
     logoDataUrl: selectedLogoData.value || null,
     removeLogo: removeLogo.value
   });
@@ -227,6 +232,19 @@ function saveInventoryMode() {
             <input v-model="name" type="text" maxlength="100" required :disabled="props.saving" />
           </label>
           <label>
+            {{ translate("Mata uang") }}
+            <select v-model="currencyCode" :disabled="props.saving">
+              <option
+                v-for="currency in supportedOutletCurrencies"
+                :key="currency.code"
+                :value="currency.code"
+              >
+                {{ currency.code }} · {{ translate(currency.name) }}
+              </option>
+            </select>
+            <small>{{ translate("Digunakan untuk format harga pada resep dan kasir outlet ini.") }}</small>
+          </label>
+          <label>
             {{ translate("Tanggal mulai nonaktif") }}
             <input v-model="activeUntil" type="date" :disabled="props.saving" />
             <small>
@@ -314,6 +332,7 @@ function saveInventoryMode() {
 .outlet-image-upload-toggle:disabled { cursor: not-allowed; opacity: .6; }
 .outlet-profile-form > label { display: grid; gap: 6px; color: #42545b; font-size: 13px; font-weight: 650; }
 .outlet-profile-form input:not([type="file"]) { width: 100%; min-height: 40px; padding: 9px 11px; border: 1px solid #d7e3e1; border-radius: 9px; color: #172a33; }
+.outlet-profile-form select { width: 100%; min-height: 40px; padding: 9px 11px; border: 1px solid #d7e3e1; border-radius: 9px; background: #fff; color: #172a33; }
 .outlet-profile-form input[type="file"] { width: 100%; padding: 8px; border: 1px dashed #b6cbc5; border-radius: 9px; background: #f7fbf9; }
 .outlet-profile-form small { color: #6b7b82; font-size: 12px; font-weight: 400; }
 .outlet-profile-logo-preview { display: flex; align-items: center; gap: 12px; }

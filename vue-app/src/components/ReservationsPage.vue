@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
-import { formatRupiah } from "../domain/currency.js";
+import { formatRupiah, getOutletCurrencySymbol } from "../domain/currency.js";
 import { parseCashInput } from "../domain/cashInput.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { getReservationProgress } from "../domain/reservations.js";
@@ -549,7 +549,7 @@ onUnmounted(() => {
           <label>
             {{ translate("Minimal order") }}
             <div class="reservation-currency">
-              <span>Rp</span>
+              <span>{{ getOutletCurrencySymbol() }}</span>
               <input v-model="reservationForm.minimumOrder" type="text" inputmode="numeric" placeholder="0" required />
             </div>
           </label>
@@ -567,7 +567,7 @@ onUnmounted(() => {
             <label>
               {{ translate("DP diterima") }} <span>({{ translate("opsional") }})</span>
               <div class="reservation-currency">
-                <span>Rp</span>
+                <span>{{ getOutletCurrencySymbol() }}</span>
                 <input v-model="reservationForm.depositAmount" type="text" inputmode="numeric" placeholder="0" />
               </div>
             </label>

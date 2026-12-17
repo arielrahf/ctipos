@@ -8,6 +8,7 @@ import {
   formatReceiptTime
 } from "../domain/thermalReceipt.js";
 import { language, translate } from "../domain/language.js";
+import { formatRupiah } from "../domain/currency.js";
 import {
   LEGACY_OUTLET_BRANDING,
   getOutletReceiptQrUrl,
@@ -101,13 +102,6 @@ function printSectionStyle(type, sectionId) {
   return { order: receiptLayouts.value[type].sectionOrder.indexOf(sectionId) };
 }
 
-function formatRupiah(value) {
-  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0
-  }).format(Number(value) || 0);
-}
 
 function refundedQuantity(item) {
   return (item.order_item_refunds || []).reduce(

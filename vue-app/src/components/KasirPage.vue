@@ -4,6 +4,7 @@ import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { isCashPaymentMethod, resolvePaymentMethodType } from "../domain/paymentMethods.js";
+import { formatRupiah, getOutletCurrencySymbol } from "../domain/currency.js";
 import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
 import {
   getKasirStockLimitExceeded,
@@ -1123,13 +1124,6 @@ function recordShiftOrderNumber(orderId, assignedNumber) {
   return assignment.orderNumber;
 }
 
-function formatRupiah(value) {
-  return new Intl.NumberFormat(language.value === "en" ? "en-US" : "id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0
-  }).format(Number(value) || 0);
-}
 
 function formatChargePercentage(value) {
   const percentage = Number(value);
@@ -4198,7 +4192,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <label>
         {{ translate("Total Kas Awal") }}
           <div class="kasir-currency-field">
-            <span>Rp</span>
+            <span>{{ getOutletCurrencySymbol() }}</span>
             <input
               :value="openingCashInput"
               type="text"
@@ -5052,7 +5046,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <form v-if="!currentShift" class="kasir-shift-start" @submit.prevent="startShift">
           <label>{{ translate("Kas awal") }}
             <div class="kasir-currency-field">
-              <span>Rp</span>
+              <span>{{ getOutletCurrencySymbol() }}</span>
               <input :value="openingCashInput" type="text" inputmode="numeric" autocomplete="off" placeholder="0" @input="updateCashInput($event, 'opening')" />
             </div>
           </label>
@@ -5337,7 +5331,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </div>
           <label>{{ translate("Kas Akhir aktual") }}
             <div class="kasir-currency-field">
-              <span>Rp</span>
+              <span>{{ getOutletCurrencySymbol() }}</span>
               <input
                 :value="closingCashInput"
                 type="text"

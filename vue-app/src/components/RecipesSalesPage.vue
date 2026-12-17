@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
+import { formatRupiah, getOutletCurrencySymbol } from "../domain/currency.js";
 import InventoryItemPicker from "./InventoryItemPicker.vue";
 import { showToast } from "../domain/toast.js";
 import { requestConfirmation } from "../domain/confirmation.js";
@@ -632,7 +633,7 @@ async function saveBundle() {
     return;
   }
   if (!Number.isFinite(price) || price <= 0 || price > MAX_KASIR_PRICE) {
-    recipeEditError.value = "Harga bundling harus lebih dari Rp0 dan tidak melebihi batas Kasir.";
+    recipeEditError.value = `Harga bundling harus lebih dari ${formatRupiah(0)} dan tidak melebihi batas Kasir.`;
     return;
   }
   if (!menuGroups.value.includes(bundleDraft.value.menu_group)) {
@@ -2897,7 +2898,7 @@ onBeforeUnmount(() => {
               <header class="variant-group-entry-heading">
                 <div class="variant-group-entry-main">
                   <h3>{{ bundle.name }}</h3>
-                  <small>{{ bundle.menu_group }} · Rp {{ Number(bundle.price || 0).toLocaleString("id-ID") }}</small>
+                  <small>{{ bundle.menu_group }} · {{ formatRupiah(bundle.price) }}</small>
                   <small>
                     {{ (bundle.bundle_components || []).map(component => bundleRecipeName(component.recipe_id)).join(" + ") }}
                   </small>
@@ -3437,7 +3438,7 @@ onBeforeUnmount(() => {
                 <td v-if="isAdmin()">
                   <span v-if="recipe.is_prep_recipe" class="muted">{{ translate("Racikan internal") }}</span>
                   <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-price-editor">
-                    <span>Rp</span>
+                    <span>{{ getOutletCurrencySymbol() }}</span>
                     <input
                       v-model="kasirPriceDrafts[String(kasirProductForRecipe(recipe).id)]"
                       type="number"

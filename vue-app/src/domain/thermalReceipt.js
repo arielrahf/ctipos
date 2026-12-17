@@ -4,6 +4,7 @@ import {
 } from "./outletBranding.js";
 import { normalizeReceiptLayouts } from "./receiptLayouts.js";
 import { language, translate } from "./language.js";
+import { formatRupiah } from "./currency.js";
 
 function getReceiptLayout(outletBranding, type) {
   return normalizeReceiptLayouts(
@@ -98,12 +99,11 @@ function refundChargeLabel(charge) {
 }
 
 function formatCurrency(value) {
-  const locale = language.value === "en" ? "en-US" : "id-ID";
-  return `Rp${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(Number(value) || 0)}`;
+  return formatRupiah(value).replace(/Rp\s+/, "Rp");
 }
 
 function formatPreviewCurrency(value) {
-  return formatCurrency(value).replace(/^Rp/, "Rp ");
+  return formatRupiah(value);
 }
 
 function formatTimestamp(value) {
