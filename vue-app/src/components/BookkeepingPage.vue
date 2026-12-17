@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
+import { getOutletCurrencySymbol } from "../domain/currency.js";
 import {
   buildBookkeepingSalesSummary,
   buildBookkeepingMonthlyReport,
@@ -696,7 +697,7 @@ onMounted(() => {
                 class="bookkeeping-chart-grid"
               />
               <text x="0" :y="line.y + 4" class="bookkeeping-chart-axis">
-                Rp {{ line.label }}
+                {{ getOutletCurrencySymbol() }} {{ line.label }}
               </text>
             </g>
             <line
@@ -765,7 +766,7 @@ onMounted(() => {
               class="bookkeeping-chart-grid"
             />
             <text x="0" :y="line.y + 4" class="bookkeeping-chart-axis">
-              Rp {{ line.label }}
+              {{ getOutletCurrencySymbol() }} {{ line.label }}
             </text>
           </g>
           <polyline

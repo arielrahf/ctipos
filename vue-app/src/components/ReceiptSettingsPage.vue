@@ -557,15 +557,15 @@ function saveSettings() {
               <div class="receipt-preview-items">
                 <div class="receipt-preview-item">
                   <div class="receipt-preview-item-line">
-                    <strong>2 x Kopi Susu Gula Aren</strong><strong>Rp40.000</strong>
+                    <strong>2 x Kopi Susu Gula Aren</strong><strong>{{ formatRupiah(40000) }}</strong>
                   </div>
-                  <small>@Rp20.000</small>
+                  <small>@{{ formatRupiah(20000) }}</small>
                 </div>
                 <div class="receipt-preview-item">
                   <div class="receipt-preview-item-line">
-                    <strong>1 x Americano</strong><strong>Rp18.000</strong>
+                    <strong>1 x Americano</strong><strong>{{ formatRupiah(18000) }}</strong>
                   </div>
-                  <small>@Rp18.000</small>
+                  <small>@{{ formatRupiah(18000) }}</small>
                 </div>
               </div>
             </div>

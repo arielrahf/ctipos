@@ -958,7 +958,7 @@ const closingCashVariance = computed(() =>
 );
 const closingCashVarianceLabel = computed(() => {
   if (closingCashVariance.value === null) return "";
-  if (closingCashVariance.value === 0) return "Sesuai (Rp 0)";
+  if (closingCashVariance.value === 0) return `Sesuai (${formatRupiah(0)})`;
   const sign = closingCashVariance.value > 0 ? "+" : "-";
   return `(${sign}${formatRupiah(Math.abs(closingCashVariance.value))})`;
 });

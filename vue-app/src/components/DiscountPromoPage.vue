@@ -4,6 +4,7 @@ import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
+import { getOutletCurrencySymbol } from "../domain/currency.js";
 
 const props = defineProps({
   editable: { type: Boolean, default: false }
@@ -178,7 +179,7 @@ function promotionDescription(promotion) {
   }
   const tiers = Array.isArray(promotion.spend_tiers) ? promotion.spend_tiers : [];
   const tierDescription = tiers
-    .map(tier => `≥ Rp${Number(tier.minimum_spend).toLocaleString(language.value === "en" ? "en-US" : "id-ID")}: ${tier.gift_quantity} ${translate("hadiah")}`)
+    .map(tier => `≥ ${getOutletCurrencySymbol()}${Number(tier.minimum_spend).toLocaleString(language.value === "en" ? "en-US" : "id-ID")}: ${tier.gift_quantity} ${translate("hadiah")}`)
     .join(" · ");
   const qualifying = numberList(promotion.qualifying_product_ids).length
     ? productNames(promotion.qualifying_product_ids)
@@ -428,7 +429,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-for="(tier, index) in form.spend_tiers" :key="index" class="discount-promo-tier">
               <label>
-                {{ translate("Minimal belanja (Rp)") }}
+                {{ translate("Minimal belanja") }} ({{ getOutletCurrencySymbol() }})
                 <input v-model="tier.minimum_spend" type="number" min="1" step="1" :disabled="saving" required />
               </label>
               <label>

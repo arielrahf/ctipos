@@ -164,7 +164,7 @@ export function calculatePromotion(promotion, cart) {
 
   return {
     valid: gifts.amount > 0,
-    reason: gifts.amount > 0 ? "" : "Nilai produk hadiah harus lebih dari Rp0.",
+    reason: gifts.amount > 0 ? "" : "Nilai produk hadiah harus lebih dari nol.",
     discountAmount: gifts.amount,
     giftsRequired,
     qualifyingSubtotal
