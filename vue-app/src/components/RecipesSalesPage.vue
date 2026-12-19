@@ -2085,6 +2085,8 @@ async function saveMenuStock(recipe) {
     for (const item of affectedProducts) {
       item.menu_stock_limit = stock;
       item.menu_stock_remaining = stock;
+      item.is_sold_out = false;
+      item.variant_group_is_sold_out = false;
       kasirStockDrafts.value[String(item.id)] = "";
     }
     setStatus(
@@ -2120,6 +2122,8 @@ async function saveVariantMenuStock(recipe) {
     if (error) throw error;
     product.variant_stock_limit = stock;
     product.variant_stock_remaining = stock;
+    product.is_sold_out = false;
+    product.variant_group_is_sold_out = false;
     kasirVariantStockDrafts.value[String(product.id)] = "";
     setStatus(
       stock === 0
@@ -2148,11 +2152,7 @@ async function setMenuSoldOut(recipe, soldOut) {
     if (error) throw error;
     product.is_sold_out = soldOut;
     const hasSharedStock = Boolean(product.variant_group_name);
-    if (!soldOut && !hasSharedStock) {
-      product.menu_stock_limit = 0;
-      product.menu_stock_remaining = 0;
-      kasirStockDrafts.value[String(product.id)] = "";
-    }
+    if (!soldOut) kasirStockDrafts.value[String(product.id)] = "";
     setStatus(
       soldOut
         ? `${recipe.name} ditandai Sold Out di Kasir.`

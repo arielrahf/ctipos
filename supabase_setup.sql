@@ -3476,6 +3476,8 @@ begin
     update public.products
     set menu_stock_limit = p_stock,
         menu_stock_remaining = p_stock,
+        is_sold_out = false,
+        variant_group_is_sold_out = false,
         updated_at = now()
     where recipe_area = target_area
       and outlet_id = actor_outlet_id
@@ -3496,6 +3498,8 @@ begin
     update public.products
     set variant_stock_limit = p_stock,
         variant_stock_remaining = p_stock,
+        is_sold_out = false,
+        variant_group_is_sold_out = false,
         updated_at = now()
     where recipe_area = target_area
       and outlet_id = actor_outlet_id
@@ -3510,8 +3514,6 @@ begin
   elsif p_action = 'cancel_sold_out' then
     update public.products
     set is_sold_out = false,
-        menu_stock_limit = case when target_group is null then 0 else menu_stock_limit end,
-        menu_stock_remaining = case when target_group is null then 0 else menu_stock_remaining end,
         updated_at = now()
     where recipe_area = target_area
       and outlet_id = actor_outlet_id
