@@ -1,9 +1,30 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  ArrowRight,
+  Bookmark,
+  CalendarDays,
+  Clock3,
+  Coffee,
+  Menu,
+  Package,
+  Power,
+  Printer,
+  ReceiptText,
+  RefreshCw,
+  Settings
+} from "@lucide/vue";
+import "./kasirLayout.css";
+import "./kasirWorkspaceViews.css";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
-import { isCashPaymentMethod, resolvePaymentMethodType } from "../domain/paymentMethods.js";
+import {
+  isCashPaymentMethod,
+  isCashPaymentTitle,
+  resolvePaymentMethodIcon,
+  resolvePaymentMethodType
+} from "../domain/paymentMethods.js";
 import { formatRupiah, getOutletCurrencySymbol } from "../domain/currency.js";
 import { formatCashInput as formatCashInputValue, parseCashInput } from "../domain/cashInput.js";
 import {
@@ -93,6 +114,9 @@ import {
   getOutletReceiptQrUrl,
   normalizeOutletBranding
 } from "../domain/outletBranding.js";
+import { getShiftPeriod } from "../domain/shiftPeriod.js";
+import { getBookkeepingDateRange, getJakartaDate } from "../domain/bookkeeping.js";
+import { sumDailyNetSales } from "../domain/dailySales.js";
 import KasirPaymentPage from "./KasirPaymentPage.vue";
 import ReservationsPage from "./ReservationsPage.vue";
 import OrderDetailsDialog from "./OrderDetailsDialog.vue";
@@ -108,6 +132,8 @@ const MAX_KASIR_MENU_STOCK = 2147483647;
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
 let cashierShiftHistorySyncRequest = 0;
+let todaySalesRequestId = 0;
+let todaySalesRefreshTimer = null;
 
 const props = defineProps({
   employeeName: { type: String, default: "Kasir" },
@@ -143,6 +169,11 @@ const shiftReceiptLogoUrl = computed(() => receiptLogoUrlFor("shift"));
 const refundReceiptLogoUrl = computed(() => receiptLogoUrlFor("refund"));
 
 const activeView = ref("menu");
+const kasirSidebarOpen = ref(false);
+function setCashierView(view) {
+  activeView.value = view;
+  kasirSidebarOpen.value = false;
+}
 const menuStockDrafts = ref({});
 const variantStockDrafts = ref({});
 const stockActionPending = ref(false);
@@ -178,6 +209,7 @@ const chargesLoaded = ref(false);
 const chargesLoading = ref(false);
 const chargesError = ref("");
 const paymentMethods = ref([]);
+const cashClosingMethods = ref([]);
 const paymentMethodsLoading = ref(false);
 const paymentMethodsError = ref("");
 const paymentMethodsLoaded = ref(false);
@@ -425,6 +457,14 @@ const isOnline = ref(typeof navigator !== "undefined" ? navigator.onLine : false
 
 const loadingProducts = ref(false);
 const loadingOrders = ref(false);
+const loadingTodaySales = ref(false);
+const todaySalesError = ref("");
+const todaySalesOrders = ref([]);
+const todayRefunds = ref([]);
+const todaySalesDate = ref(getJakartaDate());
+const todaySalesTotal = computed(() =>
+  sumDailyNetSales(todaySalesOrders.value, todayRefunds.value)
+);
 const checkingOut = ref(false);
 const checkoutRequestId = ref("");
 const reservationSaveRequest = ref({ id: "", signature: "" });
@@ -625,6 +665,10 @@ const subtotal = computed(() => cart.value.reduce(
   (total, item) => total + Number(item.price) * item.quantity,
   0
 ));
+const cartQuantityTotal = computed(() => cart.value.reduce(
+  (total, item) => total + Number(item.quantity || 0),
+  0
+));
 const promotionCalculation = computed(() =>
   calculatePromotion(appliedPromotion.value, cart.value)
 );
@@ -782,6 +826,26 @@ const filteredOrders = computed(() => {
 const currentShift = computed(() =>
   shiftSessions.value.find(item => item.status === "open") || null
 );
+const currentShiftOrders = computed(() =>
+  filterOrdersForShift(orders.value, currentShift.value, props.employeeId)
+);
+const currentShiftSales = computed(() =>
+  summarizeShiftSales(currentShiftOrders.value)
+);
+const currentShiftRevenue = computed(() => {
+  const shift = currentShift.value;
+  if (!shift) return null;
+  return currentShiftOrders.value.reduce(
+    (total, order) => total + Math.max(
+      0,
+      (Number(order.total) || 0) - refundedAmountForShift(order, shift)
+    ),
+    0
+  );
+});
+const currentShiftPeriod = computed(() =>
+  getShiftPeriod(currentShift.value?.startedAt)
+);
 const visibleShiftHistory = computed(() =>
   filterCompletedShiftSessions(
     shiftSessions.value,
@@ -794,7 +858,8 @@ const endShiftSummary = computed(() =>
     endShiftOrders.value,
     paymentMethods.value,
     endShiftRefunds.value,
-    endShiftDeposits.value
+    endShiftDeposits.value,
+    cashClosingMethods.value
   )
 );
 const recipeModifierGroups = computed(() => {
@@ -844,8 +909,11 @@ const shiftReceiptPreview = computed(() => {
       : shift?.endShiftReport || {};
   const paymentTotals = report?.paymentTotals || [];
   const itemSales = report?.itemSales || [];
-  const cashPayment = paymentTotals.find(payment =>
-    String(payment.title || "").trim().toLocaleLowerCase("id-ID") === "tunai"
+  const cashPayment = paymentTotals.reduce(
+    (total, payment) => isCashPaymentTitle(payment.title, cashClosingMethods.value)
+      ? total + (Number(payment.amount) || 0)
+      : total,
+    0
   );
   const soldQuantity = itemSales.reduce(
     (total, item) => total + (Number(item.quantity) || 0),
@@ -891,7 +959,7 @@ const shiftReceiptPreview = computed(() => {
     refundTotal: Number(report?.refundTotal) || 0,
     discountTotal: Math.max(0, Number(report?.discountTotal) || 0),
     promotionTotals: Array.isArray(report?.promotionTotals) ? report.promotionTotals : [],
-    cashPayment: Number(cashPayment?.amount) || 0,
+    cashPayment,
     expectedCash,
     actualCash,
     cashVariance,
@@ -2553,8 +2621,9 @@ async function loadBestSellerStats() {
 }
 
 async function refreshMenu() {
-  if (selectedMenuGroup.value !== "Best Seller") return loadProducts();
-  const results = await Promise.all([loadProducts(), loadBestSellerStats()]);
+  const requests = [loadProducts(), loadTodaySales()];
+  if (selectedMenuGroup.value === "Best Seller") requests.push(loadBestSellerStats());
+  const results = await Promise.all(requests);
   return results.every(Boolean);
 }
 
@@ -2904,6 +2973,7 @@ async function loadPaymentMethods() {
   if (!supabase) {
     paymentMethodsError.value = "Layanan aplikasi belum tersedia.";
     paymentMethods.value = [];
+    cashClosingMethods.value = [];
     paymentMethodsLoaded.value = false;
     selectedPaymentMethodId.value = null;
     return false;
@@ -2915,12 +2985,11 @@ async function loadPaymentMethods() {
   try {
     const { data, error } = await supabase
       .from("payment_methods")
-      .select("id, title, is_active, sort_order, payment_type, qr_image_path")
-      .eq("is_active", true)
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
     if (error) throw error;
-    const loadedMethods = (data || []).map(method => {
+    const configuredMethods = (data || []).map(method => {
       const id = Number(method.id);
       const title = String(method.title || "").trim();
       if (!Number.isSafeInteger(id) || id <= 0 || !title) {
@@ -2934,10 +3003,16 @@ async function loadPaymentMethods() {
         ...method,
         id,
         title,
+        icon_key: resolvePaymentMethodIcon(method),
         payment_type: resolvePaymentMethodType(method),
+        include_in_cash_closing: typeof method.include_in_cash_closing === "boolean"
+          ? method.include_in_cash_closing
+          : resolvePaymentMethodType(method) === "cash",
         qr_image_url: qrImageUrl
       };
     });
+    const loadedMethods = configuredMethods.filter(method => method.is_active);
+    cashClosingMethods.value = configuredMethods;
     paymentMethods.value = loadedMethods;
     paymentMethodsLoaded.value = true;
     if (!loadedMethods.some(method => String(method.id) === String(selectedPaymentMethodId.value))) {
@@ -3408,14 +3483,26 @@ function returnToCart() {
   errorMessage.value = "";
 }
 
+function upsertShiftSummaryOrder(order) {
+  orders.value = [
+    order,
+    ...orders.value.filter(existing => String(existing.id) !== String(order.id))
+  ];
+}
+
 async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
+      .select("id, created_by, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
+    upsertShiftSummaryOrder({
+      ...savedOrder,
+      created_by: savedOrder.created_by || props.employeeId
+    });
+    upsertTodaySalesOrder(savedOrder);
     if (checkoutRequestId.value !== requestId || completedOrder.value?.orderId !== orderId) return;
     completedOrder.value = {
       ...fallbackReceipt,
@@ -3536,6 +3623,7 @@ async function confirmPayment() {
   checkingOut.value = true;
   errorMessage.value = "";
   receiptWarning.value = "";
+  let savedCheckoutResult = null;
   try {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     if (!checkoutRequestId.value) checkoutRequestId.value = crypto.randomUUID();
@@ -3579,22 +3667,14 @@ async function confirmPayment() {
       : await supabase.rpc("checkout_kasir_order", checkoutArguments);
     if (error) throw error;
     if (!result?.order_id) throw new Error("Data checkout tidak valid.");
+    savedCheckoutResult = result;
 
     const assignedNumber = Number(result.display_order_number);
     let displayOrderNumber = Number.isSafeInteger(assignedNumber) && assignedNumber > 0
       ? assignedNumber
       : result.order_id;
-    if (Number.isSafeInteger(assignedNumber) && assignedNumber > 0) {
-      const savedNumber = recordShiftOrderNumber(result.order_id, assignedNumber);
-      if (savedNumber === null) {
-        receiptWarning.value = "Pembayaran tersimpan, tetapi nomor urut shift tidak dapat disimpan di perangkat.";
-      }
-    } else if (role.value === "Kasir") {
-      receiptWarning.value =
-        "Pembayaran tersimpan, tetapi nomor urut shift belum tersedia. Muat ulang data sebelum transaksi berikutnya.";
-    }
-
     const preview = paymentPreview.value;
+    const resultCreatedAt = new Date(result.created_at);
     const fallbackReceipt = {
       ...preview,
       orderId: result.order_id,
@@ -3602,7 +3682,9 @@ async function confirmPayment() {
       customerName: result.customer_name || customerName.value,
       reservationName: result.reservation_name || activeReservation.value?.customer_name || "",
       orderType: result.order_type || orderType.value,
-      createdAt: result.created_at || new Date().toISOString(),
+      createdAt: result.created_at && !Number.isNaN(resultCreatedAt.getTime())
+        ? resultCreatedAt.toISOString()
+        : new Date().toISOString(),
       subtotal: Number(result.subtotal ?? subtotal.value),
       discountAmount: Number(result.discount_amount ?? promotionDiscountAmount.value),
       promoCode: result.promo_code || (promotionCalculation.value.valid ? appliedPromotion.value?.code : "") || "",
@@ -3617,6 +3699,17 @@ async function confirmPayment() {
         "DP Reservasi",
       recipeMismatchCount: Number(result.recipe_mismatch_count) || 0
     };
+    completedOrder.value = fallbackReceipt;
+    if (Number.isSafeInteger(assignedNumber) && assignedNumber > 0) {
+      const savedNumber = recordShiftOrderNumber(result.order_id, assignedNumber);
+      if (savedNumber === null) {
+        receiptWarning.value = "Pembayaran tersimpan, tetapi nomor urut shift tidak dapat disimpan di perangkat.";
+      }
+    } else if (role.value === "Kasir") {
+      receiptWarning.value =
+        "Pembayaran tersimpan, tetapi nomor urut shift belum tersedia. Muat ulang data sebelum transaksi berikutnya.";
+    }
+
     if (activeReservation.value && result.reservation_id === activeReservation.value.id) {
       activeReservation.value = {
         ...activeReservation.value,
@@ -3635,12 +3728,37 @@ async function confirmPayment() {
         `Ada ${fallbackReceipt.recipeMismatchCount} bagian resep yang belum cocok. Checkout tetap berhasil; bahan yang cocok tetap dicatat ke Out inventory, sedangkan bagian yang tidak cocok dilewati.`
       ].filter(Boolean).join(" ");
     }
-    completedOrder.value = fallbackReceipt;
+    upsertTodaySalesOrder({
+      id: fallbackReceipt.orderId,
+      created_at: fallbackReceipt.createdAt,
+      total: fallbackReceipt.total
+    });
+    upsertShiftSummaryOrder({
+      id: fallbackReceipt.orderId,
+      created_by: props.employeeId,
+      created_at: fallbackReceipt.createdAt,
+      total: fallbackReceipt.total,
+      order_items: fallbackReceipt.items.map(item => ({
+        product_name: item.name,
+        quantity: item.quantity,
+        subtotal: item.subtotal,
+        order_item_refunds: []
+      }))
+    });
     resetPromotionSelection();
     void loadSavedOrderDetails(result.order_id, checkoutRequestId.value, fallbackReceipt);
   } catch (error) {
-    console.error("Checkout Kasir gagal:", error);
-    errorMessage.value = `Pembayaran gagal disimpan: ${error.message}`;
+    if (savedCheckoutResult) {
+      console.error("Pembayaran tersimpan, tetapi pemrosesan pasca-checkout gagal:", error);
+      errorMessage.value = "";
+      receiptWarning.value = [
+        receiptWarning.value,
+        `Pembayaran tersimpan, tetapi pembaruan nota atau ringkasan gagal: ${error.message}`
+      ].filter(Boolean).join(" ");
+    } else {
+      console.error("Checkout Kasir gagal:", error);
+      errorMessage.value = `Pembayaran gagal disimpan: ${error.message}`;
+    }
   } finally {
     checkingOut.value = false;
   }
@@ -3662,6 +3780,18 @@ async function finishPayment() {
     await nextTick();
     errorMessage.value = "Pembayaran berhasil, tetapi order lokal tidak dapat dihapus. Hapus order tersebut dari daftar Order.";
   }
+}
+
+async function loadAllPages(request) {
+  const rows = [];
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await request.range(offset, offset + 499);
+    if (error) throw error;
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < 500) break;
+  }
+  return rows;
 }
 
 async function loadOrders() {
@@ -3689,14 +3819,7 @@ async function loadOrders() {
       request = request.limit(100);
     }
 
-    const loadedOrders = [];
-    for (let offset = 0; ; offset += 500) {
-      const { data, error } = await request.range(offset, offset + 499);
-      if (error) throw error;
-      const page = data || [];
-      loadedOrders.push(...page);
-      if (page.length < 500) break;
-    }
+    const loadedOrders = await loadAllPages(request);
     if (requestId !== orderLoadRequestId) return true;
     orders.value = loadedOrders;
     return true;
@@ -3708,6 +3831,77 @@ async function loadOrders() {
   } finally {
     if (requestId === orderLoadRequestId) loadingOrders.value = false;
   }
+}
+
+async function loadTodaySales() {
+  const requestId = ++todaySalesRequestId;
+  loadingTodaySales.value = true;
+  todaySalesError.value = "";
+
+  try {
+    if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
+    const date = getJakartaDate();
+    const range = getBookkeepingDateRange(date, date);
+    const ordersRequest = supabase
+      .from("orders")
+      .select("id, total")
+      .gte("created_at", range.start)
+      .lt("created_at", range.end)
+      .order("created_at", { ascending: true });
+    const refundsRequest = supabase
+      .from("order_item_refunds")
+      .select("id, amount")
+      .gte("created_at", range.start)
+      .lt("created_at", range.end)
+      .order("created_at", { ascending: true });
+    const [loadedOrders, loadedRefunds] = await Promise.all([
+      loadAllPages(ordersRequest),
+      loadAllPages(refundsRequest)
+    ]);
+    if (requestId !== todaySalesRequestId) return false;
+
+    todaySalesDate.value = date;
+    todaySalesOrders.value = loadedOrders;
+    todayRefunds.value = loadedRefunds;
+    return true;
+  } catch (error) {
+    if (requestId !== todaySalesRequestId) return false;
+    console.error("Gagal memuat total penjualan hari ini:", error);
+    todaySalesError.value = `Total penjualan hari ini gagal dimuat: ${error.message}`;
+    return false;
+  } finally {
+    if (requestId === todaySalesRequestId) loadingTodaySales.value = false;
+  }
+}
+
+function upsertTodaySalesOrder(order) {
+  const orderDate = getJakartaDate(order.created_at);
+  if (!orderDate) {
+    console.error("Waktu transaksi tidak valid untuk ringkasan penjualan.", order.created_at);
+    void loadTodaySales();
+    return;
+  }
+  if (orderDate !== todaySalesDate.value) {
+    void loadTodaySales();
+    return;
+  }
+  todaySalesOrders.value = [
+    order,
+    ...todaySalesOrders.value.filter(existing => String(existing.id) !== String(order.id))
+  ];
+}
+
+function scheduleTodaySalesRefresh() {
+  if (todaySalesRefreshTimer !== null) {
+    window.clearTimeout(todaySalesRefreshTimer);
+  }
+  const date = getJakartaDate();
+  const { end } = getBookkeepingDateRange(date, date);
+  const delay = Math.max(1000, Date.parse(end) - Date.now() + 100);
+  todaySalesRefreshTimer = window.setTimeout(() => {
+    void loadTodaySales();
+    scheduleTodaySalesRefresh();
+  }, delay);
 }
 
 async function loadEndShiftReport(reportShift = currentShift.value) {
@@ -3762,17 +3956,6 @@ async function loadEndShiftReport(reportShift = currentShift.value) {
       .eq("kasir_shift_id", shift.id)
       .order("created_at", { ascending: true });
 
-    const loadAllPages = async request => {
-      const rows = [];
-      for (let offset = 0; ; offset += 500) {
-        const { data, error } = await request.range(offset, offset + 499);
-        if (error) throw error;
-        const page = data || [];
-        rows.push(...page);
-        if (page.length < 500) break;
-      }
-      return rows;
-    };
     const [timeBasedOrders, linkedOrders, loadedRefundRows, loadedDeposits] = await Promise.all([
       loadAllPages(ordersRequest),
       loadAllPages(linkedOrdersRequest),
@@ -3985,6 +4168,9 @@ function finishCrewPrint() {
 }
 
 function onSharedDataUpdated(event) {
+  if (["orders", "order_item_refunds"].includes(event.detail?.table)) {
+    void loadTodaySales();
+  }
   if (event.detail?.table === "kasir_shifts") {
     const hadOpenShift = Boolean(currentShift.value);
     void syncSharedCashierShift()
@@ -4082,6 +4268,7 @@ function onSharedDataUpdated(event) {
 }
 
 watch(activeView, view => {
+  kasirSidebarOpen.value = false;
   errorMessage.value = "";
   statusMessage.value = "";
   if (view === "settings" && nativeBluetoothPrinting) void loadBluetoothPrinters();
@@ -4113,6 +4300,8 @@ watch(promotionCalculation, calculation => {
 onMounted(() => {
   loadDeviceData();
   void loadKasirPromotions();
+  void loadTodaySales();
+  scheduleTodaySalesRefresh();
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   window.addEventListener("afterprint", finishCrewPrint);
   window.addEventListener("online", updateOnlineStatus);
@@ -4120,6 +4309,10 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (todaySalesRefreshTimer !== null) {
+    window.clearTimeout(todaySalesRefreshTimer);
+    todaySalesRefreshTimer = null;
+  }
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   window.removeEventListener("afterprint", finishCrewPrint);
   window.removeEventListener("online", updateOnlineStatus);
@@ -4179,7 +4372,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 </script>
 
 <template>
-  <main v-if="!cashierReady" class="kasir-startup-page">
+  <main v-if="!cashierReady" class="kasir-startup-page kasir-startup-entry">
     <header class="kasir-startup-header">
       <img
         :src="outletAppLogoUrl"
@@ -4192,7 +4385,13 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
 
     <section class="kasir-startup-card">
       <form v-if="cashierStartupPhase === 'openingCash'" @submit.prevent="startShift">
-        <h2>{{ translate("Kas Awal") }}</h2>
+        <div class="kasir-startup-heading">
+          <span class="kasir-startup-currency-badge" aria-hidden="true">{{ getOutletCurrencySymbol() }}</span>
+          <div>
+            <p class="kasir-startup-eyebrow">{{ translate("Persiapan shift") }}</p>
+            <h2>{{ translate("Kas Awal") }}</h2>
+          </div>
+        </div>
         <p>{{ translate("Hitung dan masukkan total uang fisik di mesin kasir sebelum memulai shift.") }}</p>
         <p v-if="errorMessage" class="kasir-notice error">{{ translate(errorMessage) }}</p>
         <label>
@@ -4254,16 +4453,101 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
     class="kasir-page"
     :class="{
       'kasir-menu-view': activeView === 'menu',
-      'kasir-payment-view': activeView === 'payment'
+      'kasir-payment-view': activeView === 'payment',
+      'kasir-view-reservations': activeView === 'reservations',
+      'kasir-view-history': activeView === 'history',
+      'kasir-view-shift': activeView === 'shift',
+      'kasir-view-settings': activeView === 'settings'
     }"
   >
-    <aside class="kasir-sidebar">
-      <img
-        :src="outletAppLogoUrl"
-        :alt="resolvedOutletBranding.name"
-        class="kasir-sidebar-logo"
-        :class="{ 'kasir-default-logo': !props.websiteLogoUrl }"
-      />
+    <header class="kasir-topbar">
+      <div class="kasir-topbar-brand">
+        <button
+          class="kasir-mobile-nav-toggle"
+          type="button"
+          :aria-label="translate('Navigasi Kasir')"
+          :aria-expanded="kasirSidebarOpen"
+          aria-controls="kasir-sidebar"
+          @click="kasirSidebarOpen = !kasirSidebarOpen"
+        >
+          <Menu aria-hidden="true" />
+        </button>
+        <img
+          :src="outletAppLogoUrl"
+          alt=""
+          aria-hidden="true"
+          class="kasir-topbar-logo"
+          :class="{ 'kasir-default-logo': !props.websiteLogoUrl }"
+        />
+        <div class="kasir-topbar-copy">
+          <strong>{{ resolvedOutletBranding.name }}</strong>
+          <span v-if="currentShiftPeriod" class="kasir-shift-chip" role="status">
+            <Clock3 aria-hidden="true" />
+            <span>{{ translate("Shift") }}: {{ translate(currentShiftPeriod) }}</span>
+          </span>
+        </div>
+      </div>
+      <div
+        v-if="currentShift"
+        class="kasir-topbar-summary"
+        :aria-label="translate('Ringkasan penjualan')"
+      >
+        <div class="kasir-topbar-summary-item">
+          <ReceiptText aria-hidden="true" />
+          <span>
+            <small>{{ translate("Transaksi") }}</small>
+            <strong>{{ loadingOrders ? translate("Memuat...") : currentShiftSales.orderCount }}</strong>
+          </span>
+        </div>
+        <span class="kasir-topbar-summary-divider" aria-hidden="true"></span>
+        <div class="kasir-topbar-summary-item">
+          <span>
+            <small>{{ translate("Penjualan shift") }}</small>
+            <strong>{{ loadingOrders ? translate("Memuat...") : formatRupiah(currentShiftRevenue || 0) }}</strong>
+          </span>
+        </div>
+        <span class="kasir-topbar-summary-divider" aria-hidden="true"></span>
+        <div class="kasir-topbar-summary-item">
+          <span>
+            <small>{{ translate("Total penjualan hari ini") }}</small>
+            <strong>{{ loadingTodaySales ? translate("Memuat...") : todaySalesError ? "—" : formatRupiah(todaySalesTotal) }}</strong>
+            <small v-if="todaySalesError" class="kasir-topbar-summary-error" role="alert">
+              {{ translate("Gagal memuat") }}
+            </small>
+          </span>
+        </div>
+      </div>
+      <div class="kasir-topbar-actions">
+        <span class="kasir-topbar-status" :class="{ offline: !isOnline }" role="status">
+          <span class="kasir-topbar-status-dot" aria-hidden="true"></span>
+          {{ isOnline ? "Online" : "Offline" }}
+        </span>
+        <button
+          class="kasir-topbar-refresh"
+          type="button"
+          :disabled="loadingProducts || bestSellerLoading || loadingTodaySales"
+          :aria-label="translate('Muat ulang')"
+          @click="refreshMenu"
+        >
+          <RefreshCw aria-hidden="true" />
+          <span>{{ translate("Muat ulang") }}</span>
+        </button>
+      </div>
+    </header>
+
+    <button
+      v-if="kasirSidebarOpen"
+      class="kasir-sidebar-backdrop"
+      type="button"
+      :aria-label="translate('Tutup navigasi')"
+      @click="kasirSidebarOpen = false"
+    ></button>
+
+    <aside
+      id="kasir-sidebar"
+      class="kasir-sidebar"
+      :class="{ open: kasirSidebarOpen }"
+    >
       <nav class="kasir-sidebar-nav" :aria-label="translate('Navigasi Kasir')">
         <button
           type="button"
@@ -4271,9 +4555,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: activeView === 'menu' || activeView === 'payment' }"
           :aria-label="translate('Menu')"
           :aria-current="activeView === 'menu' || activeView === 'payment' ? 'page' : undefined"
-          @click="activeView = 'menu'"
+          @click="setCashierView('menu')"
         >
-          <span class="kasir-sidebar-icon" aria-hidden="true">☕</span>
+          <Coffee class="kasir-sidebar-icon" aria-hidden="true" />
           <span>{{ translate("Menu") }}</span>
         </button>
         <button
@@ -4282,9 +4566,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: activeView === 'stock' }"
           :aria-label="translate('Stok Menu')"
           :aria-current="activeView === 'stock' ? 'page' : undefined"
-          @click="activeView = 'stock'"
+          @click="setCashierView('stock')"
         >
-          <span class="kasir-sidebar-icon" aria-hidden="true">▦</span>
+          <Package class="kasir-sidebar-icon" aria-hidden="true" />
           <span>{{ translate("Stok Menu") }}</span>
         </button>
         <button
@@ -4293,9 +4577,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: activeView === 'reservations' }"
           :aria-label="translate('Reservasi')"
           :aria-current="activeView === 'reservations' ? 'page' : undefined"
-          @click="activeView = 'reservations'"
+          @click="setCashierView('reservations')"
         >
-          <span class="kasir-sidebar-icon" aria-hidden="true">▣</span>
+          <CalendarDays class="kasir-sidebar-icon" aria-hidden="true" />
           <span>{{ translate("Reservasi") }}</span>
         </button>
         <button
@@ -4304,9 +4588,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: activeView === 'history' }"
           :aria-label="translate('Transaksi')"
           :aria-current="activeView === 'history' ? 'page' : undefined"
-          @click="activeView = 'history'"
+          @click="setCashierView('history')"
         >
-          <span class="kasir-sidebar-icon" aria-hidden="true">▤</span>
+          <ReceiptText class="kasir-sidebar-icon" aria-hidden="true" />
           <span>{{ translate("Transaksi") }}</span>
         </button>
         <button
@@ -4315,9 +4599,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: activeView === 'shift' }"
           :aria-label="translate('Shift karyawan')"
           :aria-current="activeView === 'shift' ? 'page' : undefined"
-          @click="activeView = 'shift'"
+          @click="setCashierView('shift')"
         >
-          <span class="kasir-sidebar-icon" aria-hidden="true">◷</span>
+          <Clock3 class="kasir-sidebar-icon" aria-hidden="true" />
           <span>{{ translate("Shift karyawan") }}</span>
         </button>
         <button
@@ -4326,9 +4610,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: activeView === 'settings' }"
           :aria-label="translate('Pengaturan')"
           :aria-current="activeView === 'settings' ? 'page' : undefined"
-          @click="activeView = 'settings'"
+          @click="setCashierView('settings')"
         >
-          <span class="kasir-sidebar-icon" aria-hidden="true">⚙</span>
+          <Settings class="kasir-sidebar-icon" aria-hidden="true" />
           <span>{{ translate("Pengaturan") }}</span>
         </button>
       </nav>
@@ -4336,8 +4620,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         class="kasir-sidebar-end-shift"
         type="button"
         :disabled="!currentShift"
-        @click="activeView = 'endShift'"
+        @click="setCashierView('endShift')"
       >
+        <Power class="kasir-sidebar-icon" aria-hidden="true" />
         {{ translate("Akhiri Shift") }}
       </button>
       <label class="kasir-language-control">
@@ -4940,6 +5225,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`${translate('Kurangi')} ${item.name}`" @click="changeQuantity(item.cartItemId, -1)">−</button>
               <span>{{ item.quantity }}</span>
               <button type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`${translate('Tambah')} ${item.name}`" @click="changeQuantity(item.cartItemId, 1)">+</button>
+              <strong class="kasir-cart-line-total">{{ formatRupiah(item.price * item.quantity) }}</strong>
               <button class="remove" type="button" :disabled="Boolean(item.pendingOrderId)" :aria-label="`${translate('Hapus')} ${item.name}`" @click="removeFromCart(item.cartItemId)">×</button>
             </div>
           </article>
@@ -4954,6 +5240,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :disabled="!cart.length || checkingOut"
             @click="saveOrCancelCurrentOrder"
           >
+            <Bookmark v-if="!activeDraftOrderId" aria-hidden="true" />
             {{ translate(activeDraftOrderId ? "Batalkan order" : "Simpan order") }}
           </button>
           <button
@@ -4965,6 +5252,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             {{ translate("Simpan Reservasi") }}
           </button>
           <button type="button" :disabled="!cart.length || checkingOut || printerActionPending === 'crew'" @click="printCrewOrder">
+            <Printer aria-hidden="true" />
             {{ translate(printerActionPending === "crew" ? "Mencetak order..." : "Cetak order") }}
           </button>
         </div>
@@ -5005,7 +5293,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               aria-controls="kasir-cart-summary-details"
               @click="cartSummaryExpanded = !cartSummaryExpanded"
             >
-              <span>{{ translate("Total") }}</span>
+              <span class="kasir-summary-total-copy">
+                <strong>{{ translate("Total Tagihan") }}</strong>
+                <small>{{ cartQuantityTotal }} {{ cartQuantityTotal === 1 ? "item" : translate("item") }}</small>
+              </span>
               <svg
                 class="kasir-summary-toggle-caret"
                 :class="{ expanded: cartSummaryExpanded }"
@@ -5024,6 +5315,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             @click="checkout"
           >
             {{ !isOnline ? translate("Checkout setelah online") : checkingOut ? "Memproses..." : "Checkout" }}
+            <ArrowRight aria-hidden="true" />
           </button>
         </div>
       </aside>

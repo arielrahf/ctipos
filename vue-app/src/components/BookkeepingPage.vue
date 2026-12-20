@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
+import { Download, FileSpreadsheet } from "@lucide/vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { getOutletCurrencySymbol } from "../domain/currency.js";
@@ -540,6 +541,7 @@ onMounted(() => {
           :disabled="loading || exporting"
           @click="exportReport"
         >
+          <FileSpreadsheet class="bookkeeping-action-icon" aria-hidden="true" />
           {{ exporting ? translate("Membuat Excel...") : translate("Export Excel") }}
         </button>
         <button
@@ -548,6 +550,7 @@ onMounted(() => {
           :disabled="loading || exporting || monthlyExporting"
           @click="openMonthlyExport"
         >
+          <Download class="bookkeeping-action-icon" aria-hidden="true" />
           {{ translate("Export Laporan Bulanan") }}
         </button>
       </div>
@@ -580,7 +583,7 @@ onMounted(() => {
       >
     <template v-if="selectedRecap === 'sales-summary'">
     <section class="card bookkeeping-card bookkeeping-sales-summary">
-      <div class="bookkeeping-card-heading">
+      <div class="bookkeeping-card-heading bookkeeping-summary-heading">
         <div>
           <h2>{{ translate("Ringkasan Penjualan") }}</h2>
           <p>{{ translate("Ringkasan penjualan untuk rentang tanggal yang dipilih.") }}</p>
@@ -1292,22 +1295,24 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.bookkeeping-page { display: grid; gap: 16px; }
+.bookkeeping-page { display: grid; gap: 20px; }
 .bookkeeping-heading { margin-bottom: 0; }
 .bookkeeping-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .bookkeeping-heading > div:first-child { flex: 1 1 320px; }
 .bookkeeping-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .bookkeeping-export-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .bookkeeping-export-actions .bookkeeping-export, .bookkeeping-export-actions .bookkeeping-monthly-trigger { flex: 0 0 auto; }
-.bookkeeping-filter { display: flex; flex: 1 1 420px; align-items: center; gap: 12px; padding: 10px 14px; }
+.bookkeeping-filter { display: flex; flex: 1 1 420px; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
 .bookkeeping-filter :deep(.date-range-picker) { flex: 1 1 360px; max-width: 520px; }
-.bookkeeping-recap-nav { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #d5d5d5; }
-.bookkeeping-recap-tab { min-width: 0; min-height: 36px; padding: 7px 9px; border: 0; border-radius: 3px 3px 0 0; background: #fafafa; color: #30445b; box-shadow: 0 -2px 6px rgb(0 0 0 / 12%); cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; }
-.bookkeeping-recap-tab[aria-pressed="true"] { background: #16735f; color: #fff; }
-.bookkeeping-recap-tab[aria-pressed="true"]:hover { background: #105d4d; }
-.bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 9px; background: #176b58; color: white; cursor: pointer; font: inherit; font-weight: 700; }
+.bookkeeping-recap-nav { display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 2px 0 4px; }
+.bookkeeping-recap-tab { min-width: max-content; min-height: 38px; padding: 8px 14px; border: 1px solid #e2e8f0; border-radius: 999px; background: #fff; color: #475569; box-shadow: none; cursor: pointer; font: inherit; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.bookkeeping-recap-tab[aria-pressed="true"] { border-color: #059669; background: #059669; color: #fff; box-shadow: 0 4px 10px rgb(5 150 105 / 14%); }
+.bookkeeping-recap-tab[aria-pressed="true"]:hover { background: #047857; }
+.bookkeeping-export, .bookkeeping-monthly-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.bookkeeping-action-icon { width: 16px; height: 16px; stroke-width: 1.8; }
+.bookkeeping-export { min-height: 40px; padding: 9px 14px; border: 0; border-radius: 10px; background: #059669; color: white; cursor: pointer; font: inherit; font-weight: 700; }
 .bookkeeping-export:disabled { cursor: wait; opacity: .6; }
-.bookkeeping-monthly-trigger, .bookkeeping-cancel { min-height: 40px; padding: 9px 14px; border: 1px solid #cbd9d2; border-radius: 9px; background: #fff; color: #176b58; cursor: pointer; font: inherit; font-weight: 700; }
+.bookkeeping-monthly-trigger, .bookkeeping-cancel { min-height: 40px; padding: 9px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; color: #334155; cursor: pointer; font: inherit; font-weight: 700; }
 .bookkeeping-monthly-trigger:disabled, .bookkeeping-cancel:disabled { cursor: wait; opacity: .6; }
 .bookkeeping-modal-backdrop { position: fixed; z-index: 1200; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 16px; background: rgb(12 24 20 / 62%); }
 .bookkeeping-modal { display: grid; width: min(100%, 520px); max-height: min(90vh, 720px); gap: 18px; overflow-y: auto; padding: 22px; border: 1px solid #e3ebe7; border-radius: 16px; background: #fff; box-shadow: 0 24px 70px rgb(0 0 0 / 28%); }
@@ -1333,51 +1338,52 @@ onMounted(() => {
 .bookkeeping-modal-enter-from .bookkeeping-modal, .bookkeeping-modal-leave-to .bookkeeping-modal { opacity: 0; transform: translateY(10px) scale(.97); }
 .bookkeeping-message { margin: 0; color: #176b58; font-size: 13px; }
 .bookkeeping-error { color: #a33; }
-.bookkeeping-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.bookkeeping-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .bookkeeping-recap-view { display: grid; gap: 16px; }
 .bookkeeping-recap-enter-active, .bookkeeping-recap-leave-active { transition: opacity .18s ease; }
 .bookkeeping-recap-enter-from, .bookkeeping-recap-leave-to { opacity: 0; }
-.bookkeeping-stat { display: grid; min-width: 0; gap: 8px; }
-.bookkeeping-stat small { color: #64746d; }
+.bookkeeping-stat { display: grid; min-width: 0; gap: 8px; padding: 18px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
+.bookkeeping-stat small { color: #64748b; }
 .bookkeeping-stat strong { overflow-wrap: anywhere; font-size: clamp(17px, 2vw, 22px); }
 .bookkeeping-sales-summary-list { display: grid; margin: 0; padding: 8px 18px; border-radius: 10px; background: #fff; }
 .bookkeeping-sales-summary-list > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 4px; border-bottom: 1px solid #edf0ef; }
 .bookkeeping-sales-summary-list > div:last-child { border-bottom: 0; }
-.bookkeeping-sales-summary-list dt { color: #66758a; font-size: 13px; }
-.bookkeeping-sales-summary-list dd { margin: 0; color: #263b52; font-size: 13px; font-weight: 650; text-align: right; }
+.bookkeeping-sales-summary-list dt { color: #64748b; font-size: 13px; }
+.bookkeeping-sales-summary-list dd { margin: 0; color: #0f172a; font-size: 13px; font-weight: 650; text-align: right; }
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis { margin-top: 4px; padding-top: 14px; border-top: 1px solid #dce3e1; }
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dt,
-.bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dd { color: #263b52; font-weight: 750; }
+.bookkeeping-sales-summary-list .bookkeeping-sales-summary-emphasis dd { color: #0f172a; font-weight: 750; }
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-tax-refund { padding-top: 4px; padding-bottom: 4px; border-bottom: 0; }
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-tax-refund dt { padding-left: 18px; font-size: 12px; }
 .bookkeeping-sales-summary-list .bookkeeping-sales-summary-tax-refund dd { font-size: 12px; font-weight: 500; }
-.bookkeeping-card { display: grid; gap: 14px; }
+.bookkeeping-card { display: grid; gap: 14px; padding: 18px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
 .bookkeeping-card-heading h2 { margin: 0; font-size: 17px; }
-.bookkeeping-card-heading p { margin: 5px 0 0; color: #64746d; font-size: 12px; }
+.bookkeeping-card-heading p { margin: 5px 0 0; color: #64748b; font-size: 12px; }
+.bookkeeping-summary-heading { margin: -18px -18px 0; padding: 16px 22px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
 .bookkeeping-chart-wrap { overflow-x: auto; }
 .bookkeeping-chart { display: block; width: 100%; min-width: 540px; height: auto; }
 .bookkeeping-yearly-heading { display: flex; align-items: end; justify-content: space-between; gap: 14px; }
 .bookkeeping-yearly-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .bookkeeping-yearly-controls .bookkeeping-year-picker { min-width: 140px; }
 .bookkeeping-yearly-chart { min-width: 760px; }
-.bookkeeping-yearly-baseline { stroke: #91a69b; stroke-width: 1.5; }
-.bookkeeping-yearly-bar { fill: #176b58; }
+.bookkeeping-yearly-baseline { stroke: #cbd5e1; stroke-width: 1.5; }
+.bookkeeping-yearly-bar { fill: #059669; }
 .bookkeeping-yearly-bar-negative { fill: #bd554b; }
 .bookkeeping-yearly-month-label { text-transform: capitalize; }
 .bookkeeping-monthly-sales-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.bookkeeping-monthly-sales-grid > div { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid #e3ebe7; border-radius: 9px; }
-.bookkeeping-monthly-sales-grid span { color: #64746d; font-size: 12px; text-transform: capitalize; }
+.bookkeeping-monthly-sales-grid > div { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; }
+.bookkeeping-monthly-sales-grid span { color: #64748b; font-size: 12px; text-transform: capitalize; }
 .bookkeeping-monthly-sales-grid strong { font-size: 13px; overflow-wrap: anywhere; }
-.bookkeeping-chart-grid { stroke: #e3ebe7; stroke-width: 1; }
-.bookkeeping-chart-axis { fill: #64746d; font-size: 11px; }
-.bookkeeping-chart-line { stroke: #16735f; stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
-.bookkeeping-chart-point { fill: #fff; stroke: #16735f; stroke-width: 2; }
+.bookkeeping-chart-grid { stroke: #e2e8f0; stroke-width: 1; }
+.bookkeeping-chart-axis { fill: #64748b; font-size: 11px; }
+.bookkeeping-chart-line { stroke: #059669; stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
+.bookkeeping-chart-point { fill: #fff; stroke: #059669; stroke-width: 2; }
 .bookkeeping-table-wrap { overflow-x: auto; }
 .bookkeeping-table-wrap--scroll { max-height: 430px; overflow: auto; }
 .bookkeeping-table-wrap--scroll .bookkeeping-table thead th { position: sticky; top: 0; z-index: 1; }
 .bookkeeping-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.bookkeeping-table th, .bookkeeping-table td { padding: 10px 12px; border-bottom: 1px solid #e8eeeb; text-align: left; white-space: nowrap; }
-.bookkeeping-table thead th { background: #f0f6f3; color: #36544a; font-size: 11px; }
+.bookkeeping-table th, .bookkeeping-table td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; text-align: left; white-space: nowrap; }
+.bookkeeping-table thead th { background: #f8fafc; color: #64748b; font-size: 11px; }
 .bookkeeping-table td:nth-child(n+4), .bookkeeping-table th:nth-child(n+4) { text-align: right; }
 .bookkeeping-tax-table td:nth-child(n+2), .bookkeeping-tax-table th:nth-child(n+2) { text-align: right; }
 .bookkeeping-table tfoot th { background: #f7faf8; border-top: 1px solid #cbd9d2; font-weight: 750; }
@@ -1392,10 +1398,9 @@ onMounted(() => {
   .bookkeeping-yearly-controls .bookkeeping-year-picker { width: 100%; max-width: none; }
   .bookkeeping-filter { flex: 0 0 auto; align-items: stretch; flex-direction: column; }
   .bookkeeping-filter :deep(.date-range-picker) { width: 100%; min-width: 0; max-width: none; flex: 0 0 auto; }
-  .bookkeeping-recap-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bookkeeping-recap-nav { gap: 6px; }
 }
 @media (max-width: 560px) {
-  .bookkeeping-recap-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bookkeeping-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bookkeeping-stat { padding: 13px; }
   .bookkeeping-monthly-sales-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

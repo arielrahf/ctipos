@@ -1646,22 +1646,36 @@ onUnmounted(() => {
             <tr>
               <th>{{ translate("Periode") }}</th>
               <th>{{ translate("Opening") }}</th>
-              <th>{{ translate("Waktu Opening") }}</th>
               <th>{{ translate("Closing") }}</th>
-              <th>{{ translate("Waktu Closing") }}</th>
-              <th v-if="canExportDay">{{ translate("Export") }}</th>
-              <th>{{ translate("Lihat") }}</th>
+              <th class="actions-heading">{{ translate("Aksi") }}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>{{ currentMonthlyPeriod.periodLabel }}</td>
-              <td>{{ currentMonthlyPeriod.openingBy || translate("Belum") }}</td>
-              <td>{{ formatTimestamp(currentMonthlyPeriod.openingSubmittedAt) }}</td>
-              <td>{{ currentMonthlyPeriod.closingBy ? displayName(currentMonthlyPeriod.closingBy) : translate("Belum") }}</td>
-              <td>{{ formatTimestamp(currentMonthlyPeriod.closingSubmittedAt) }}</td>
-              <td v-if="canExportDay">
+              <td class="date-cell">{{ currentMonthlyPeriod.periodLabel }}</td>
+              <td>
+                <div class="submission-cell">
+                  <span class="submission-name opening" :class="{ missing: !currentMonthlyPeriod.openingBy }">
+                    {{ currentMonthlyPeriod.openingBy || translate("Belum") }}
+                  </span>
+                  <small v-if="currentMonthlyPeriod.openingSubmittedAt">
+                    {{ formatTimestamp(currentMonthlyPeriod.openingSubmittedAt) }}
+                  </small>
+                </div>
+              </td>
+              <td>
+                <div class="submission-cell">
+                  <span class="submission-name closing" :class="{ missing: !currentMonthlyPeriod.closingBy }">
+                    {{ currentMonthlyPeriod.closingBy ? displayName(currentMonthlyPeriod.closingBy) : translate("Belum") }}
+                  </span>
+                  <small v-if="currentMonthlyPeriod.closingSubmittedAt">
+                    {{ formatTimestamp(currentMonthlyPeriod.closingSubmittedAt) }}
+                  </small>
+                </div>
+              </td>
+              <td class="row-actions">
                 <button
+                  v-if="canExportDay"
                   type="button"
                   class="export-button"
                   :disabled="exporting"
@@ -1670,8 +1684,6 @@ onUnmounted(() => {
                 >
                   {{ exporting ? translate("Menyiapkan…") : translate("Excel") }}
                 </button>
-              </td>
-              <td>
                 <button
                   type="button"
                   class="view-button"
@@ -1718,32 +1730,46 @@ onUnmounted(() => {
             <tr>
               <th>{{ translate("Tanggal") }}</th>
               <th>{{ translate("Opening") }}</th>
-              <th>{{ translate("Waktu Opening") }}</th>
               <th>{{ translate("Closing") }}</th>
-              <th>{{ translate("Waktu Closing") }}</th>
               <template v-if="showLegacyDaily">
                 <th>{{ translate("Daily (versi lama)") }}</th>
-                <th>{{ translate("Waktu Daily") }}</th>
               </template>
-              <th v-if="canExportDay">{{ translate("Export") }}</th>
-              <th>{{ translate("Lihat") }}</th>
-              <th v-if="canDelete">{{ translate("Aksi") }}</th>
+              <th class="actions-heading">{{ translate("Aksi") }}</th>
             </tr>
           </thead>
           <tbody>
             <template v-for="day in days" :key="`${area}-${day.date}`">
               <tr>
-                <td>{{ day.date }}</td>
-                <td>{{ day.openingBy ? displayName(day.openingBy) : translate("Belum") }}</td>
-                <td>{{ formatTimestamp(day.openingSubmittedAt) }}</td>
-                <td>{{ day.closingBy ? displayName(day.closingBy) : translate("Belum") }}</td>
-                <td>{{ formatTimestamp(day.closingSubmittedAt) }}</td>
+                <td class="date-cell">{{ day.date }}</td>
+                <td>
+                  <div class="submission-cell">
+                    <span class="submission-name opening" :class="{ missing: !day.openingBy }">
+                      {{ day.openingBy ? displayName(day.openingBy) : translate("Belum") }}
+                    </span>
+                    <small v-if="day.openingSubmittedAt">{{ formatTimestamp(day.openingSubmittedAt) }}</small>
+                  </div>
+                </td>
+                <td>
+                  <div class="submission-cell">
+                    <span class="submission-name closing" :class="{ missing: !day.closingBy }">
+                      {{ day.closingBy ? displayName(day.closingBy) : translate("Belum") }}
+                    </span>
+                    <small v-if="day.closingSubmittedAt">{{ formatTimestamp(day.closingSubmittedAt) }}</small>
+                  </div>
+                </td>
                 <template v-if="showLegacyDaily">
-                  <td>{{ day.dailyBy ? displayName(day.dailyBy) : "—" }}</td>
-                  <td>{{ formatTimestamp(day.dailySubmittedAt) }}</td>
+                  <td>
+                    <div class="submission-cell">
+                      <span class="submission-name opening" :class="{ missing: !day.dailyBy }">
+                        {{ day.dailyBy ? displayName(day.dailyBy) : "—" }}
+                      </span>
+                      <small v-if="day.dailySubmittedAt">{{ formatTimestamp(day.dailySubmittedAt) }}</small>
+                    </div>
+                  </td>
                 </template>
-                <td v-if="canExportDay">
+                <td class="row-actions">
                   <button
+                    v-if="canExportDay"
                     type="button"
                     class="export-button"
                     :disabled="exporting"
@@ -1752,8 +1778,6 @@ onUnmounted(() => {
                   >
                     {{ exportingDate === day.date ? translate("Menyiapkan…") : translate("Excel") }}
                   </button>
-                </td>
-                <td>
                   <button
                     type="button"
                     class="view-button"
@@ -1763,9 +1787,8 @@ onUnmounted(() => {
                   >
                     <span aria-hidden="true">◉</span>
                   </button>
-                </td>
-                <td v-if="canDelete">
                   <button
+                    v-if="canDelete"
                     type="button"
                     class="delete-button"
                     :disabled="pending"
@@ -2352,8 +2375,8 @@ onUnmounted(() => {
 <style scoped>
 .history-page {
   display: grid;
-  gap: 1rem;
-  color: #23332d;
+  gap: 1.75rem;
+  color: #382a25;
 }
 
 .page-heading,
@@ -2371,11 +2394,16 @@ onUnmounted(() => {
 .page-heading h1 {
   margin: 0.15rem 0 0.35rem;
   font-size: clamp(1.6rem, 3vw, 2rem);
+  letter-spacing: -0.025em;
+}
+
+.page-heading {
+  align-items: flex-end;
 }
 
 .cashier-history-section {
   display: grid;
-  gap: 0.85rem;
+  gap: 1rem;
 }
 
 .cashier-history-heading {
@@ -2390,6 +2418,23 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0.25rem;
+  border: 1px solid #e6ddd4;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0.2rem 0.7rem rgb(56 42 37 / 4%);
+}
+
+.cashier-history-tabs button {
+  min-height: 2.2rem;
+  padding: 0.35rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: #746b66;
+  font-size: 0.82rem;
 }
 
 .cashier-history-tabs button.active,
@@ -2399,14 +2444,20 @@ onUnmounted(() => {
   color: #fff;
 }
 
+.history-panel {
+  border-color: #e6ddd4;
+  border-radius: 1rem;
+  box-shadow: 0 0.35rem 1.2rem rgb(56 42 37 / 5%);
+}
+
 .cashier-date-filter {
   display: flex;
   align-items: flex-end;
   flex-wrap: wrap;
   gap: 0.8rem;
   padding: 1rem;
-  border: 1px solid #e5ebe7;
-  border-radius: 0.75rem;
+  border: 1px solid #e6ddd4;
+  border-radius: 0.85rem;
   background: #fff;
 }
 
@@ -2415,7 +2466,7 @@ onUnmounted(() => {
 .cashier-date-note {
   flex-basis: 100%;
   margin: 0;
-  color: #66756e;
+  color: #746b66;
   font-size: 0.82rem;
 }
 
@@ -2426,14 +2477,14 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 0.75rem;
   padding: 0.75rem 1rem;
-  border: 1px solid #e5ebe7;
-  border-radius: 0.75rem;
+  border: 1px solid #e6ddd4;
+  border-radius: 0.85rem;
   background: #fff;
 }
 
 .cashier-pagination-range {
   margin: 0;
-  color: #66756e;
+  color: #746b66;
   font-size: 0.84rem;
 }
 
@@ -2441,7 +2492,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: #52635b;
+  color: #655b55;
   font-size: 0.84rem;
   font-weight: 650;
 }
@@ -2449,10 +2500,10 @@ onUnmounted(() => {
 .cashier-page-size select {
   min-height: 2.4rem;
   padding: 0.35rem 0.6rem;
-  border: 1px solid #ced8d2;
+  border: 1px solid #e6ddd4;
   border-radius: 0.55rem;
   background: #fff;
-  color: #23332d;
+  color: #382a25;
   font: inherit;
 }
 
@@ -2462,14 +2513,14 @@ onUnmounted(() => {
 }
 
 .cashier-pagination-controls span {
-  color: #66756e;
+  color: #746b66;
   font-size: 0.84rem;
   white-space: nowrap;
 }
 
 .eyebrow {
   margin: 0;
-  color: #64746d;
+  color: #176b58;
   font-size: 0.73rem;
   font-weight: 750;
   letter-spacing: 0.12em;
@@ -2477,14 +2528,14 @@ onUnmounted(() => {
 
 .intro {
   margin: 0;
-  color: #62726b;
+  color: #746b66;
 }
 
 .area-picker {
   display: grid;
   gap: 0.35rem;
   min-width: 12rem;
-  color: #52635b;
+  color: #655b55;
   font-size: 0.84rem;
   font-weight: 650;
 }
@@ -2492,10 +2543,10 @@ onUnmounted(() => {
 .area-picker select,
 .history-page button {
   min-height: 2.45rem;
-  border: 1px solid #ced8d2;
-  border-radius: 0.55rem;
+  border: 1px solid #e6ddd4;
+  border-radius: 0.65rem;
   background: #fff;
-  color: #23332d;
+  color: #382a25;
   font: inherit;
 }
 
@@ -2505,8 +2556,8 @@ onUnmounted(() => {
 }
 
 .export-button {
-  background: #eaf3ed !important;
-  border-color: #b6d0bf !important;
+  background: #eff8f1 !important;
+  border-color: #cfe2d4 !important;
   color: #285d40 !important;
   white-space: nowrap;
 }
@@ -2522,8 +2573,8 @@ onUnmounted(() => {
 }
 
 .history-page button:hover:not(:disabled) {
-  border-color: #6a9681;
-  background: #f3f8f5;
+  border-color: #d3c5b8;
+  background: #faf7f2;
 }
 
 .history-page button:disabled {
@@ -2533,15 +2584,15 @@ onUnmounted(() => {
 
 .panel {
   overflow: hidden;
-  border: 1px solid #e0e7e2;
-  border-radius: 0.85rem;
+  border: 1px solid #e6ddd4;
+  border-radius: 1rem;
   background: #fff;
-  box-shadow: 0 0.35rem 1.2rem rgb(35 51 45 / 5%);
+  box-shadow: 0 0.35rem 1.2rem rgb(56 42 37 / 5%);
 }
 
 .state-message {
   padding: 1.5rem;
-  color: #64746d;
+  color: #746b66;
 }
 
 .notice {
@@ -2567,14 +2618,16 @@ onUnmounted(() => {
 
 .week-toolbar {
   flex-wrap: wrap;
-  padding: 1rem;
-  border-bottom: 1px solid #e5ebe7;
+  padding: 0.9rem 1.25rem;
+  border-bottom: 1px solid #e6ddd4;
+  background: #faf7f2;
+  color: #382a25;
 }
 
 .pagination {
   flex-wrap: wrap;
   justify-content: flex-end;
-  color: #66756e;
+  color: #746b66;
   font-size: 0.86rem;
 }
 
@@ -2590,7 +2643,7 @@ onUnmounted(() => {
 }
 
 .history-table {
-  min-width: 720px;
+  min-width: 760px;
 }
 
 .cashier-orders-table {
@@ -2643,15 +2696,83 @@ onUnmounted(() => {
 
 .history-table th,
 .items-table th {
-  background: #f5f8f6;
-  color: #52635b;
-  font-size: 0.78rem;
+  background: #faf7f2;
+  color: #655b55;
+  font-size: 0.72rem;
   font-weight: 750;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
 .history-table td {
   font-size: 0.88rem;
+  color: #4c403a;
+}
+
+.history-table tbody tr {
+  transition: background-color 140ms ease;
+}
+
+.history-table tbody tr:hover {
+  background: #fcfaf7;
+}
+
+.history-table .date-cell {
+  color: #382a25;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.submission-cell {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+
+.submission-name {
+  display: inline-flex;
+  max-width: 15rem;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid #d5e7d9;
+  border-radius: 999px;
+  background: #eff8f1;
+  color: #285d40;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.submission-name.closing {
+  border-color: #e6ddd4;
+  background: #f6f1eb;
+  color: #493830;
+}
+
+.submission-name.missing {
+  border-color: #efd0cb;
+  background: #fff2f0;
+  color: #a4352a;
+}
+
+.submission-cell small {
+  color: #918780;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.actions-heading {
+  text-align: right !important;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  white-space: nowrap;
 }
 
 .view-button {

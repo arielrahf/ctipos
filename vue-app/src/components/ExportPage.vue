@@ -622,9 +622,9 @@ watch(area, () => {
   <section class="export-page">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">{{ translate("LAPORAN INVENTORY") }}</p>
+        <p class="eyebrow">{{ translate("Pusat Unduhan") }}</p>
         <h1>Export Excel</h1>
-        <p class="intro">{{ translate("Unduh laporan inventory yang sudah disubmit dalam format .xlsx.") }}</p>
+        <p class="intro">{{ translate("Pilih rentang tanggal dan kategori laporan yang ingin diunduh dalam format .xlsx.") }}</p>
       </div>
       <label v-if="canSelectArea" class="area-picker">
         <span>{{ translate("Area inventory") }}</span>
@@ -646,14 +646,30 @@ watch(area, () => {
           @select="handleExportDateRange"
           @clear="clearExportDateRange"
         />
-        <button class="primary-button" type="button" :disabled="!canExport" @click="exportExcel">
+      </div>
+    </div>
+
+    <div class="export-grid">
+      <article class="panel export-card">
+        <div class="export-card-content">
+          <div class="export-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M5 3.75h9l5 5v11.5H5V3.75Z" />
+              <path d="M14 3.75v5h5M8 13h8M8 16.5h8" />
+            </svg>
+          </div>
+          <div>
+            <h2>{{ translate("Daily Inventory") }}</h2>
+            <p class="export-card-description">
+              {{ translate("Area:") }} <strong>{{ areaLabel }}</strong>
+              <template v-if="isTester"> · {{ translate("Mode Testing (data lokal)") }}</template>
+            </p>
+          </div>
+        </div>
+        <button class="primary-button export-card-button" type="button" :disabled="!canExport" @click="exportExcel">
           {{ exporting ? translate("Menyiapkan...") : translate("Download Excel") }}
         </button>
-      </div>
-      <p class="muted">
-        {{ translate("Area:") }} <strong>{{ areaLabel }}</strong>
-        <template v-if="isTester"> · {{ translate("Mode Testing (data lokal)") }}</template>
-      </p>
+      </article>
     </div>
 
     <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
@@ -661,18 +677,145 @@ watch(area, () => {
 </template>
 
 <style scoped>
-.export-page { display: grid; gap: 14px; }
+.export-page {
+  display: grid;
+  gap: 1.5rem;
+  padding-bottom: 1rem;
+  color: #382a25;
+}
 .page-heading,
 .export-toolbar {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
+  gap: 1rem;
   flex-wrap: wrap;
 }
+.page-heading h1 {
+  margin: 0.15rem 0 0.35rem;
+  color: #382a25;
+  font-size: clamp(1.6rem, 3vw, 2rem);
+  letter-spacing: -0.025em;
+}
+.eyebrow {
+  margin: 0;
+  color: #176b58;
+  font-size: 0.73rem;
+  font-weight: 750;
+  letter-spacing: 0.12em;
+}
+.intro {
+  margin: 0;
+  color: #746b66;
+}
+.area-picker {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 12rem;
+  color: #655b55;
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+.area-picker select {
+  min-height: 2.5rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #e6ddd4;
+  border-radius: 0.7rem;
+  background: #fff;
+  color: #382a25;
+  font: inherit;
+}
+.export-panel {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.1rem;
+  border-color: #e6ddd4;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 0.35rem 1.2rem rgb(56 42 37 / 5%);
+}
 .export-toolbar { justify-content: flex-start; }
-.area-picker { display: grid; gap: 6px; min-width: 180px; }
-.export-toolbar .date-range-picker { width: min(100%, 320px); }
-.export-panel { display: grid; gap: 10px; }
-.muted { margin: 0; color: var(--muted, #667085); }
+.export-toolbar .date-range-picker { width: min(100%, 360px); }
+.muted {
+  margin: 0;
+  color: #746b66;
+  font-size: 0.84rem;
+}
+.export-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+.export-card {
+  display: flex;
+  min-height: 13rem;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.25rem;
+  padding: 1.25rem;
+  border-color: #e6ddd4;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 0.35rem 1.2rem rgb(56 42 37 / 5%);
+}
+.export-card-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+}
+.export-icon {
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 0.8rem;
+  background: #eaf5ee;
+  color: #176b58;
+}
+.export-icon svg {
+  width: 1.4rem;
+  height: 1.4rem;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+.export-card h2 {
+  margin: 0.15rem 0 0.35rem;
+  color: #382a25;
+  font-size: 1rem;
+}
+.export-card-description {
+  margin: 0;
+  color: #746b66;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.export-card-description strong { color: #382a25; }
+.export-card-button {
+  width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid #cfe2d4;
+  border-radius: 0.7rem;
+  background: #eff8f1;
+  color: #285d40;
+  font-weight: 700;
+}
+.export-card-button:hover:not(:disabled) {
+  background: #e1f1e5;
+}
+.export-card-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+@media (max-width: 900px) {
+  .export-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .page-heading { align-items: stretch; flex-direction: column; }
+  .area-picker,
+  .export-toolbar .date-range-picker { width: 100%; }
+  .export-grid { grid-template-columns: 1fr; }
+}
 </style>

@@ -2240,7 +2240,63 @@ create unique index if not exists payment_methods_title_ci_uidx
   on public.payment_methods(lower(trim(title)));
 alter table public.payment_methods
   add column if not exists payment_type text,
-  add column if not exists qr_image_path text;
+  add column if not exists include_in_cash_closing boolean,
+  add column if not exists qr_image_path text,
+  add column if not exists icon_key text;
+do $$
+declare
+  enforcement_trigger_state text;
+begin
+  select trigger_row.tgenabled::text
+  into enforcement_trigger_state
+  from pg_trigger as trigger_row
+  where trigger_row.tgrelid = 'public.payment_methods'::regclass
+    and trigger_row.tgname = 'trg_enforce_current_outlet'
+    and not trigger_row.tgisinternal;
+
+  if enforcement_trigger_state is not null and enforcement_trigger_state <> 'D' then
+    alter table public.payment_methods disable trigger trg_enforce_current_outlet;
+  end if;
+
+  update public.payment_methods
+  set icon_key = case
+    when payment_type = 'cash' or lower(trim(title)) like '%tunai%' or lower(trim(title)) like '%cash%'
+      then 'cash'
+    when payment_type = 'qr_static' or lower(trim(title)) ~ '(^|[^a-z])(qris|qr)([^a-z]|$)'
+      then 'qris'
+    when lower(trim(title)) like '%transfer%' or lower(trim(title)) like '%bank%'
+      then 'transfer'
+    when lower(trim(title)) like '%wallet%' or lower(trim(title)) like '%ovo%'
+      or lower(trim(title)) like '%gopay%' or lower(trim(title)) like '%dana%'
+      or lower(trim(title)) like '%shopeepay%' or lower(trim(title)) like '%linkaja%'
+      then 'ewallet'
+    when lower(trim(title)) like '%edc%' or lower(trim(title)) like '%kartu%'
+      or lower(trim(title)) like '%card%'
+      then 'edc'
+    else 'other'
+  end
+  where icon_key is null;
+
+  update public.payment_methods
+  set include_in_cash_closing =
+    coalesce(payment_type = 'cash', false) or lower(trim(title)) in ('tunai', 'cash')
+  where include_in_cash_closing is null;
+
+  if enforcement_trigger_state = 'O' then
+    alter table public.payment_methods enable trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'R' then
+    alter table public.payment_methods enable replica trigger trg_enforce_current_outlet;
+  elsif enforcement_trigger_state = 'A' then
+    alter table public.payment_methods enable always trigger trg_enforce_current_outlet;
+  end if;
+end;
+$$;
+alter table public.payment_methods
+  alter column include_in_cash_closing set default false,
+  alter column include_in_cash_closing set not null;
+alter table public.payment_methods
+  alter column icon_key set default 'other',
+  alter column icon_key set not null;
 do $$
 begin
   if not exists (
@@ -2252,6 +2308,16 @@ begin
     alter table public.payment_methods
       add constraint payment_methods_payment_type_check
       check (payment_type is null or payment_type in ('cash', 'manual', 'qr_static'));
+  end if;
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'payment_methods_icon_key_check'
+      and conrelid = 'public.payment_methods'::regclass
+  ) then
+    alter table public.payment_methods
+      add constraint payment_methods_icon_key_check
+      check (icon_key in ('cash', 'qris', 'transfer', 'ewallet', 'edc', 'other'));
   end if;
 end;
 $$;
@@ -4820,11 +4886,16 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  with recipe_entries as (
+  with actor_outlet as (
+    select public.current_outlet_id() as outlet_id
+  ),
+  recipe_entries as (
     select
       recipe.recipe_area,
       entry.value as ingredient
-    from public.barista_recipes_shared as recipe
+    from actor_outlet
+    join public.barista_recipes_shared as recipe
+      on recipe.outlet_id = actor_outlet.outlet_id
     cross join lateral jsonb_array_elements(recipe.ingredients) as entry(value)
     where recipe.is_active is distinct from false
   ),
@@ -4864,6 +4935,8 @@ as $$
   cross join lateral (
     select candidate.name, candidate.area
     from public.inventory_catalog_items as candidate
+    join actor_outlet
+      on candidate.outlet_id = actor_outlet.outlet_id
     where lower(trim(candidate.area)) = ingredient_names.area
       and (
         public.normalize_kasir_recipe_name(candidate.name) =
@@ -4881,6 +4954,7 @@ as $$
   ) as catalog_item
   where auth.uid() is not null
     and lower(trim(p_area)) in ('waiter', 'barista', 'kitchen')
+    and lower(trim(ingredient_names.area)) = lower(trim(p_area))
     and lower(trim(catalog_item.area)) = lower(trim(p_area));
 $$;
 
@@ -10448,6 +10522,10 @@ alter table public.inventory_area_columns
   drop constraint if exists inventory_area_columns_pkey;
 alter table public.inventory_area_columns
   add constraint inventory_area_columns_pkey primary key (outlet_id, area);
+create index if not exists inventory_catalog_items_outlet_area_name_uidx
+  on public.inventory_catalog_items (outlet_id, area, name);
+create index if not exists barista_recipes_shared_outlet_active_area_uidx
+  on public.barista_recipes_shared (outlet_id, is_active, recipe_area);
 alter table public.barista_recipes_shared
   drop constraint if exists barista_recipes_shared_pkey;
 alter table public.barista_recipes_shared

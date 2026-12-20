@@ -1,0 +1,959 @@
+.kasir-page {
+  grid-template-columns: 96px minmax(0, 1fr) !important;
+  grid-template-rows: 64px minmax(0, 1fr) !important;
+  height: 100dvh !important;
+  min-height: 100dvh !important;
+  overflow: hidden !important;
+  background: #f1f5f9 !important;
+}
+
+.kasir-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  display: flex;
+  min-width: 0;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  border-bottom: 1px solid #1e293b;
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+.kasir-topbar-brand,
+.kasir-topbar-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.kasir-topbar-brand { gap: 11px; }
+.kasir-topbar-actions { flex: 0 0 auto; gap: 10px; }
+
+.kasir-topbar-logo {
+  display: block;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  padding: 3px;
+  border-radius: 11px;
+  background: #fff;
+  object-fit: contain;
+}
+
+.kasir-topbar-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.kasir-topbar-copy strong {
+  overflow: hidden;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: -.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kasir-shift-chip {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid rgba(56, 189, 248, .25);
+  border-radius: 999px;
+  background: rgba(14, 165, 233, .12);
+  color: #bae6fd;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.kasir-shift-chip svg { width: 11px; height: 11px; flex: 0 0 11px; }
+
+.kasir-topbar-summary {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin: 0 12px;
+}
+
+.kasir-topbar-summary-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.kasir-topbar-summary-item > svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: #7dd3fc;
+}
+
+.kasir-topbar-summary-item > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.kasir-topbar-summary-item small {
+  color: #94a3b8;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.kasir-topbar-summary-error { color: #fca5a5 !important; }
+
+.kasir-topbar-summary-item strong {
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.kasir-topbar-summary-divider {
+  width: 1px;
+  height: 26px;
+  flex: 0 0 1px;
+  background: #334155;
+}
+
+.kasir-mobile-nav-toggle {
+  display: none;
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  background: #1e293b;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.kasir-mobile-nav-toggle svg,
+.kasir-topbar-refresh svg { width: 17px; height: 17px; }
+
+.kasir-topbar-status {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #1e293b;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.kasir-topbar-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgb(52 211 153 / 14%);
+}
+
+.kasir-topbar-status.offline .kasir-topbar-status-dot {
+  background: #f87171;
+  box-shadow: 0 0 0 3px rgb(248 113 113 / 14%);
+}
+
+.kasir-topbar-refresh {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.kasir-topbar-refresh:hover:not(:disabled),
+.kasir-mobile-nav-toggle:hover { background: #334155; color: #fff; }
+.kasir-topbar-refresh:disabled { cursor: wait; opacity: .6; }
+.kasir-topbar-refresh:focus-visible,
+.kasir-mobile-nav-toggle:focus-visible { outline: 2px solid #6ee7b7; outline-offset: 2px; }
+
+.kasir-sidebar {
+  position: sticky !important;
+  top: 64px !important;
+  z-index: 20;
+  grid-column: 1;
+  grid-row: 2;
+  height: 100% !important;
+  align-self: stretch !important;
+  min-height: 0;
+  gap: 12px !important;
+  margin: 0 !important;
+  padding: 14px 8px !important;
+  border: 0 !important;
+  border-right: 1px solid #e2e8f0 !important;
+  border-radius: 0 !important;
+  background: #fff !important;
+  box-shadow: 2px 0 12px rgb(15 23 42 / 3%);
+}
+
+.kasir-sidebar-nav { gap: 6px !important; }
+.kasir-sidebar-link { min-height: 60px !important; border-radius: 12px !important; }
+.kasir-sidebar-link.active {
+  border-color: #a7f3d0 !important;
+  background: #ecfdf5 !important;
+  color: #047857 !important;
+}
+.kasir-sidebar-icon { width: 19px; height: 19px; flex: 0 0 19px; stroke-width: 1.8; }
+.kasir-page .kasir-sidebar .kasir-sidebar-end-shift {
+  display: flex;
+  min-width: 0;
+  min-height: 54px !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 2px !important;
+  border-radius: 11px !important;
+  font-size: 9px;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.kasir-page .kasir-sidebar .kasir-sidebar-end-shift .kasir-sidebar-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+.kasir-language-control select { min-height: 34px; border-radius: 9px; }
+
+.kasir-main-content {
+  grid-column: 2;
+  grid-row: 2;
+  height: calc(100dvh - 64px);
+  min-height: 0 !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+}
+
+.kasir-offline-notice { margin: 12px 16px 0 !important; }
+
+.kasir-layout {
+  min-height: 0 !important;
+  height: auto;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 390px) !important;
+  gap: 0 !important;
+}
+
+.kasir-menu {
+  min-width: 0;
+  min-height: 0;
+  padding: 20px;
+  overflow: hidden;
+}
+
+.kasir-page .kasir-cart {
+  min-width: 0;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  border-left: 1px solid #e2e8f0;
+  background: #fff;
+  box-shadow: -4px 0 16px rgb(15 23 42 / 3%);
+}
+
+.kasir-page .kasir-cart .kasir-cart-actions {
+  grid-template-columns: minmax(0, 1fr) 64px 104px;
+  gap: 7px;
+  margin: 0;
+  padding: 14px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.kasir-page .kasir-cart .kasir-customer-trigger {
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid #bae6fd;
+  border-radius: 11px;
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.kasir-page .kasir-cart .kasir-customer-trigger:hover { background: #dbeafe; }
+
+.kasir-page .kasir-cart .kasir-orders-trigger,
+.kasir-page .kasir-cart .kasir-promo-trigger {
+  min-height: 38px;
+  padding: 6px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  background: #fff;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.kasir-page .kasir-cart .kasir-promo-trigger {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.kasir-page .kasir-cart .kasir-promo-trigger.active { background: #d1fae5; }
+
+.kasir-page .kasir-cart .kasir-reservation-context {
+  margin: 12px 14px 0;
+}
+
+.kasir-page .kasir-cart .kasir-cart-items {
+  min-height: 0 !important;
+  flex: 1 1 0;
+  overflow-y: auto;
+  padding: 14px;
+  overscroll-behavior: contain;
+}
+
+.kasir-page .kasir-cart .kasir-cart-item {
+  position: relative;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 4%);
+}
+
+.kasir-page .kasir-cart .kasir-cart-item-customize {
+  gap: 5px;
+  padding-right: 34px;
+}
+
+.kasir-page .kasir-cart .kasir-cart-item-customize strong {
+  color: #0f172a;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.kasir-page .kasir-cart .kasir-cart-item-customize small {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.kasir-page .kasir-cart .kasir-cart-item-customize > span:not(.kasir-pending-item-label):not(.kasir-promo-gift-label) {
+  overflow: hidden;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #a16207;
+  font-size: 10px;
+  text-overflow: ellipsis;
+}
+
+.kasir-page .kasir-cart .kasir-quantity {
+  display: grid;
+  grid-template-columns: 32px 36px 32px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.kasir-page .kasir-cart .kasir-quantity > button:not(.remove) {
+  width: 32px;
+  height: 32px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.kasir-page .kasir-cart .kasir-quantity > span {
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 750;
+  text-align: center;
+}
+
+.kasir-page .kasir-cart .kasir-cart-line-total {
+  justify-self: end;
+  color: #0f172a;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kasir-page .kasir-cart .kasir-quantity > .remove {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #e11d48;
+  font-size: 17px;
+}
+
+.kasir-page .kasir-cart .kasir-cart-order-tools {
+  gap: 9px;
+  margin: 0;
+  padding: 0 14px 12px;
+}
+
+.kasir-page .kasir-cart .kasir-cart-order-tools button {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  background: #fff;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.kasir-page .kasir-cart .kasir-cart-order-tools button:last-child {
+  border-color: #fbbf24;
+  background: #f59e0b;
+  color: #fff;
+  font-weight: 750;
+}
+
+.kasir-page .kasir-cart .kasir-cart-order-tools button.cancel {
+  border-color: #fecaca;
+  background: #fff1f2;
+  color: #b91c1c;
+}
+
+.kasir-page .kasir-cart .kasir-cart-order-tools svg { width: 14px; height: 14px; flex: 0 0 14px; }
+
+.kasir-page .kasir-cart .kasir-summary {
+  max-height: 48%;
+  flex: 0 0 auto;
+  margin: 0 !important;
+  overflow-y: auto;
+  padding: 14px;
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+  border-radius: 0 !important;
+  background: #f8fafc;
+}
+
+.kasir-page .kasir-cart .kasir-summary-row.total {
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+}
+
+.kasir-page .kasir-cart .kasir-summary-toggle {
+  gap: 7px;
+  color: #64748b;
+  text-align: left;
+}
+
+.kasir-page .kasir-cart .kasir-summary-total-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.kasir-page .kasir-cart .kasir-summary-total-copy strong {
+  color: #64748b;
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.kasir-page .kasir-cart .kasir-summary-total-copy small {
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.kasir-page .kasir-cart .kasir-summary-row.total > strong {
+  color: #0f172a;
+  font-size: 23px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kasir-page .kasir-cart .kasir-checkout {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin: 0;
+  border-radius: 12px;
+  background: #059669;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.kasir-page .kasir-cart .kasir-checkout:hover:not(:disabled) { background: #047857; }
+.kasir-page .kasir-cart .kasir-checkout svg { width: 17px; height: 17px; }
+
+.kasir-payment-toolbar { margin: 16px 20px 12px !important; }
+
+.kasir-page .kasir-main-content .kasir-payment-layout {
+  min-height: 0;
+  grid-template-columns: minmax(260px, .7fr) minmax(0, 1.3fr);
+  gap: 22px;
+  align-items: stretch;
+  padding: 4px 20px 18px;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-receipt-column {
+  align-content: start;
+  justify-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-receipt {
+  width: min(100%, 360px);
+  padding: 22px 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 10px 28px rgb(15 23 42 / 8%);
+}
+
+.kasir-page .kasir-main-content .kasir-payment-panel {
+  display: grid;
+  align-content: start;
+  justify-items: stretch;
+  gap: 18px;
+  padding: 8px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-panel h1 {
+  margin: 0;
+  color: #0f172a;
+  font-size: clamp(22px, 2.4vw, 30px);
+  letter-spacing: -.035em;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-eyebrow {
+  color: #059669;
+  font-size: 10px;
+  letter-spacing: .13em;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-hint {
+  max-width: 680px;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-methods {
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-method {
+  min-height: 104px;
+  padding: 14px 28px 12px;
+  border-color: #e2e8f0;
+  border-radius: 14px;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 3%);
+}
+
+.kasir-page .kasir-main-content .kasir-payment-method.active {
+  border-color: #059669;
+  background: #ecfdf5;
+  box-shadow: 0 0 0 2px rgb(5 150 105 / 10%);
+}
+
+.kasir-page .kasir-main-content .kasir-payment-radio { display: none !important; }
+
+.kasir-page .kasir-main-content .kasir-payment-method-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-method.active .kasir-payment-method-icon {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-entry {
+  width: 100%;
+  max-width: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-display {
+  grid-column: 1;
+  grid-row: 1;
+  align-content: center;
+  min-height: 112px;
+  padding: 16px;
+  border: 2px solid #059669;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 3px 10px rgb(15 23 42 / 4%);
+}
+
+.kasir-page .kasir-main-content .kasir-cash-display-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-reset {
+  min-height: 30px;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: #fff1f2;
+  color: #be123c;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-reset:hover:not(:disabled) { background: #ffe4e6; }
+
+.kasir-page .kasir-main-content .kasir-cash-display span,
+.kasir-page .kasir-main-content .kasir-cash-change {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-display output {
+  min-height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0f172a;
+  font-size: clamp(22px, 2.5vw, 30px);
+  text-align: left;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-change {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  align-items: center;
+  min-height: 112px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid #fecaca;
+  border-radius: 16px;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 16px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-change:not(.insufficient) {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-quick-amounts {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-quick-amounts button {
+  min-height: 38px;
+  padding: 7px 15px;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-quick-amounts button:hover:not(:disabled) {
+  border-color: #059669;
+  background: #ecfdf5;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-quick-amounts .kasir-cash-exact {
+  border-color: #059669;
+  background: #059669;
+  color: #fff;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-quick-amounts .kasir-cash-exact:hover:not(:disabled) {
+  border-color: #047857;
+  background: #047857;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-keypad {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  gap: 9px;
+}
+
+.kasir-page .kasir-main-content .kasir-cash-keypad button {
+  min-height: 54px;
+  border-color: #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 3%);
+}
+
+.kasir-page .kasir-main-content .kasir-cash-keypad button:hover:not(:disabled) {
+  border-color: #059669;
+  background: #ecfdf5;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: auto -8px 0;
+  padding: 12px 8px;
+  border-top: 1px solid #e2e8f0;
+  background: rgb(255 255 255 / 96%);
+  box-shadow: 0 -8px 18px rgb(15 23 42 / 5%);
+}
+
+.kasir-page .kasir-main-content .kasir-payment-actions button {
+  min-height: 46px;
+  border-radius: 12px;
+  font-size: 12px;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-back {
+  border-color: #e2e8f0;
+  background: #fff;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-panel .kasir-checkout {
+  min-height: 46px;
+  background: #059669;
+}
+
+.kasir-page .kasir-main-content .kasir-payment-panel .kasir-checkout:hover:not(:disabled) {
+  background: #047857;
+}
+
+.kasir-page .kasir-main-content .kasir-static-qr {
+  width: 100%;
+  max-width: 460px;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.kasir-sidebar-backdrop { display: none; }
+
+@media (max-width: 1100px) {
+  .kasir-page {
+    height: auto !important;
+    min-height: 100dvh !important;
+    grid-template-rows: 64px auto !important;
+    overflow: visible !important;
+  }
+
+  .kasir-main-content {
+    height: auto !important;
+    min-height: calc(100dvh - 64px) !important;
+    overflow: visible !important;
+  }
+
+  .kasir-sidebar {
+    height: calc(100dvh - 64px) !important;
+  }
+
+  .kasir-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+    height: auto;
+    flex: 0 0 auto;
+  }
+
+  .kasir-menu {
+    min-height: 540px;
+    overflow: visible;
+  }
+
+  .kasir-page .kasir-cart {
+    min-height: 440px !important;
+    overflow: visible !important;
+    border-top: 1px solid #e2e8f0;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 960px) {
+  .kasir-topbar-summary { display: none; }
+}
+
+@media (max-width: 760px) {
+  .kasir-page,
+  .kasir-page.kasir-menu-view,
+  .kasir-page.kasir-payment-view {
+    height: auto !important;
+    min-height: 100dvh !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: 60px auto !important;
+    overflow: visible !important;
+  }
+
+  .kasir-topbar {
+    position: sticky;
+    min-height: 60px;
+    padding: 0 12px;
+  }
+
+  .kasir-topbar-brand { gap: 9px; }
+  .kasir-mobile-nav-toggle { display: inline-flex; flex: 0 0 36px; }
+  .kasir-topbar-logo { width: 32px; height: 32px; flex-basis: 32px; }
+  .kasir-topbar-copy strong { font-size: 11px; }
+  .kasir-shift-chip { gap: 4px; padding: 3px 7px; font-size: 8px; }
+  .kasir-shift-chip svg { width: 10px; height: 10px; flex-basis: 10px; }
+  .kasir-topbar-actions { gap: 6px; }
+  .kasir-topbar-status { min-height: 30px; gap: 6px; padding: 0 9px; font-size: 10px; }
+  .kasir-topbar-refresh { width: 34px; min-height: 34px; padding: 0; }
+  .kasir-topbar-refresh span { display: none; }
+
+  .kasir-sidebar {
+    position: fixed !important;
+    top: 60px !important;
+    left: 0;
+    z-index: 41;
+    width: 96px;
+    height: calc(100dvh - 60px) !important;
+    transform: translateX(-105%);
+    transition: transform 180ms ease;
+    box-shadow: 12px 0 28px rgb(15 23 42 / 14%);
+  }
+
+  .kasir-sidebar.open { transform: translateX(0); }
+
+  .kasir-sidebar-backdrop {
+    position: fixed;
+    inset: 60px 0 0;
+    z-index: 40;
+    display: block;
+    width: 100%;
+    border: 0;
+    background: rgb(15 23 42 / 42%);
+  }
+
+  .kasir-main-content,
+  .kasir-page.kasir-menu-view > .kasir-main-content,
+  .kasir-page.kasir-payment-view > .kasir-main-content {
+    grid-column: 1;
+    grid-row: 2;
+    height: auto !important;
+    min-height: calc(100dvh - 60px) !important;
+    overflow: visible !important;
+  }
+
+  .kasir-offline-notice { margin: 12px 12px 0 !important; }
+  .kasir-menu { min-height: 0; padding: 16px 12px; overflow: visible; }
+  .kasir-products { min-height: 0 !important; flex: 0 0 auto !important; overflow: visible !important; }
+  .kasir-page .kasir-cart {
+    min-height: 420px !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .kasir-page .kasir-cart .kasir-cart-items { max-height: 420px; overflow-y: auto; }
+  .kasir-page .kasir-cart .kasir-summary { max-height: none; }
+  .kasir-payment-toolbar { margin: 12px 12px 8px !important; }
+  .kasir-page .kasir-main-content .kasir-payment-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 8px 12px 16px;
+  }
+  .kasir-page .kasir-main-content .kasir-payment-receipt-column {
+    padding: 0;
+    overflow: visible;
+  }
+  .kasir-page .kasir-main-content .kasir-payment-receipt { width: min(100%, 420px); }
+  .kasir-page .kasir-main-content .kasir-payment-panel { overflow: visible; padding-top: 4px; }
+  .kasir-page .kasir-main-content .kasir-cash-entry { grid-template-columns: minmax(0, 1fr); }
+  .kasir-page .kasir-main-content .kasir-cash-display,
+  .kasir-page .kasir-main-content .kasir-cash-change,
+  .kasir-page .kasir-main-content .kasir-cash-quick-amounts,
+  .kasir-page .kasir-main-content .kasir-cash-keypad {
+    grid-column: 1;
+  }
+  .kasir-page .kasir-main-content .kasir-cash-display { grid-row: 1; }
+  .kasir-page .kasir-main-content .kasir-cash-change { grid-row: 2; min-height: 68px; }
+  .kasir-page .kasir-main-content .kasir-cash-quick-amounts { grid-row: 3; }
+  .kasir-page .kasir-main-content .kasir-cash-keypad { grid-row: 4; }
+  .kasir-page .kasir-main-content .kasir-payment-actions {
+    bottom: 0;
+    margin: 10px -8px 0;
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+}
+
+@media (max-width: 380px) {
+  .kasir-topbar-status { gap: 5px; padding: 0 7px; }
+}

@@ -1061,59 +1061,63 @@ onUnmounted(() => {
     </header>
 
     <section v-if="canManageAttendanceLocation" class="card attendance-location-card">
-      <div>
-        <h2>{{ translate("Lokasi Absensi") }}</h2>
-        <p v-if="attendanceLocation">
-          {{ translate("Area absen aktif dengan radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }}.
-          {{ translate("Terakhir diatur") }} {{ formatTimestamp(attendanceLocation.updated_at) }}.
-        </p>
-        <p v-else-if="!locationLoading && !locationError">
-          {{ translate("Titik lokasi belum diatur. Pembatasan lokasi nonaktif untuk semua akun non-Kasir.") }}
-        </p>
-        <p v-else-if="locationLoading">{{ translate("Memeriksa pengaturan lokasi...") }}</p>
-      </div>
-      <button
-        class="secondary-button"
-        type="button"
-        :disabled="locationPending || locationLoading || mapLocationChecking"
-        @click="setAttendanceLocation"
-      >
-        {{ locationPending ? translate("Menyimpan...") : translate("Simpan lokasi perangkat saat ini") }}
-      </button>
-      <button
-        v-if="attendanceLocation"
-        class="attendance-delete-button"
-        type="button"
-        :disabled="locationPending || locationLoading"
-        @click="clearAttendanceLocation"
-      >
-        {{ locationPending ? translate("Menyimpan...") : translate("Hapus titik lokasi") }}
-      </button>
-      <label class="attendance-radius-control">
-        {{ translate("Radius absensi") }}
-        <select
-          v-model.number="attendanceRadiusDraft"
-          :disabled="locationPending || locationLoading"
-          @change="updateAttendanceMapRadius"
-        >
-          <option
-            v-for="radius in ATTENDANCE_GEOFENCE_RADIUS_OPTIONS"
-            :key="radius"
-            :value="radius"
+      <div class="attendance-location-toolbar">
+        <div class="attendance-location-intro">
+          <h2>{{ translate("Lokasi Absensi") }}</h2>
+          <p v-if="attendanceLocation">
+            {{ translate("Area absen aktif dengan radius") }} {{ attendanceLocation.radius_m }} {{ translate("meter") }}.
+            {{ translate("Terakhir diatur") }} {{ formatTimestamp(attendanceLocation.updated_at) }}.
+          </p>
+          <p v-else-if="!locationLoading && !locationError">
+            {{ translate("Titik lokasi belum diatur. Pembatasan lokasi nonaktif untuk semua akun non-Kasir.") }}
+          </p>
+          <p v-else-if="locationLoading">{{ translate("Memeriksa pengaturan lokasi...") }}</p>
+        </div>
+        <div class="attendance-location-actions">
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="locationPending || locationLoading || mapLocationChecking"
+            @click="setAttendanceLocation"
           >
-            {{ radius }} {{ translate("meter") }}
-          </option>
-        </select>
-      </label>
-      <button
-        v-if="attendanceLocation && attendanceRadiusDraft !== Number(attendanceLocation.radius_m) && attendanceMapMatchesSavedLocation"
-        class="secondary-button"
-        type="button"
-        :disabled="locationPending || locationLoading"
-        @click="saveAttendanceRadius"
-      >
-        {{ locationPending ? translate("Menyimpan...") : translate("Simpan radius") }}
-      </button>
+            {{ locationPending ? translate("Menyimpan...") : translate("Simpan lokasi perangkat saat ini") }}
+          </button>
+          <button
+            v-if="attendanceLocation"
+            class="attendance-delete-button"
+            type="button"
+            :disabled="locationPending || locationLoading"
+            @click="clearAttendanceLocation"
+          >
+            {{ locationPending ? translate("Menyimpan...") : translate("Hapus titik lokasi") }}
+          </button>
+          <label class="attendance-radius-control">
+            {{ translate("Radius absensi") }}
+            <select
+              v-model.number="attendanceRadiusDraft"
+              :disabled="locationPending || locationLoading"
+              @change="updateAttendanceMapRadius"
+            >
+              <option
+                v-for="radius in ATTENDANCE_GEOFENCE_RADIUS_OPTIONS"
+                :key="radius"
+                :value="radius"
+              >
+                {{ radius }} {{ translate("meter") }}
+              </option>
+            </select>
+          </label>
+          <button
+            v-if="attendanceLocation && attendanceRadiusDraft !== Number(attendanceLocation.radius_m) && attendanceMapMatchesSavedLocation"
+            class="secondary-button"
+            type="button"
+            :disabled="locationPending || locationLoading"
+            @click="saveAttendanceRadius"
+          >
+            {{ locationPending ? translate("Menyimpan...") : translate("Simpan radius") }}
+          </button>
+        </div>
+      </div>
       <p class="attendance-radius-help">
         {{ translate("Titik dapat dipilih di peta atau memakai lokasi perangkat. Lingkaran menunjukkan radius absensi.") }}
       </p>
@@ -1122,6 +1126,14 @@ onUnmounted(() => {
           <h3>{{ translate("Pilih titik kerja di peta") }}</h3>
           <p>{{ translate("Klik peta atau geser penanda; jika titik berubah, simpan titik dan radius bersama-sama.") }}</p>
         </div>
+      </div>
+      <div class="attendance-map-frame">
+        <div
+          ref="attendanceMapElement"
+          class="attendance-location-map"
+          role="application"
+          :aria-label="translate('Peta untuk memilih titik lokasi kerja')"
+        ></div>
         <div class="attendance-map-actions">
           <button
             class="attendance-refresh"
@@ -1140,16 +1152,10 @@ onUnmounted(() => {
             {{ locationPending ? translate("Menyimpan...") : translate("Simpan titik pilihan") }}
           </button>
         </div>
+        <p v-if="attendanceMapDraft" class="attendance-map-coordinates">
+          {{ translate("Titik terpilih:") }} {{ formatMapCoordinates(attendanceMapDraft) }}
+        </p>
       </div>
-      <div
-        ref="attendanceMapElement"
-        class="attendance-location-map"
-        role="application"
-        :aria-label="translate('Peta untuk memilih titik lokasi kerja')"
-      ></div>
-      <p v-if="attendanceMapDraft" class="attendance-map-coordinates">
-        {{ translate("Titik terpilih:") }} {{ formatMapCoordinates(attendanceMapDraft) }}
-      </p>
       <p v-if="locationError" class="attendance-error" role="alert">{{ translate(locationError) }}</p>
     </section>
 
@@ -1390,25 +1396,30 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.attendance-page { display: grid; gap: 14px; }
-.attendance-clock-card { display: grid; gap: 14px; }
-.attendance-location-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.page-section.attendance-page { display: grid; gap: 20px; padding-bottom: 40px; }
+.attendance-page > .section-heading { margin-bottom: 0; }
+.attendance-clock-card { display: grid; gap: 16px; padding: clamp(16px, 2.4vw, 22px); }
+.attendance-location-card { display: grid; gap: 14px; padding: clamp(16px, 2.4vw, 22px); overflow: hidden; }
+.attendance-location-toolbar { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+.attendance-location-intro { min-width: 220px; flex: 1 1 260px; }
+.attendance-location-actions { display: flex; align-items: end; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .attendance-location-card h2 { margin: 0; font-size: 16px; }
 .attendance-location-card p { margin: 5px 0 0; color: #6b7b82; font-size: 12px; }
 .attendance-location-card > .attendance-error { flex: 1 1 100%; }
 .attendance-radius-control { display: grid; min-width: 150px; gap: 5px; color: #53656c; font-size: 12px; font-weight: 700; }
 .attendance-radius-control select { min-height: 38px; padding: 7px 10px; border: 1px solid #dfe7e6; border-radius: 9px; background: #fff; color: #172a33; font: inherit; }
-.attendance-radius-help { flex: 1 1 100%; }
-.attendance-map-picker { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.attendance-radius-help { margin: 0 !important; }
+.attendance-map-picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .attendance-map-picker h3 { margin: 0; font-size: 14px; }
 .attendance-map-picker p, .attendance-map-coordinates { margin: 4px 0 0; color: #6b7b82; font-size: 12px; }
-.attendance-map-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.attendance-location-map { z-index: 0; flex: 1 1 100%; width: 100%; height: 360px; min-height: 280px; border: 1px solid #dfe7e6; border-radius: 10px; background: #eef3f2; }
-.attendance-map-coordinates { flex: 1 1 100%; }
+.attendance-map-frame { position: relative; min-width: 0; }
+.attendance-map-actions { position: absolute; z-index: 1000; top: 12px; right: 12px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: calc(100% - 24px); }
+.attendance-location-map { z-index: 0; width: 100%; height: 320px; min-height: 260px; border: 1px solid #dfe7e6; border-radius: 14px; background: #eef3f2; }
+.attendance-map-coordinates { position: absolute; z-index: 800; bottom: 12px; left: 12px; max-width: calc(100% - 24px); margin: 0; padding: 7px 10px; border: 1px solid #e1e9e9; border-radius: 9px; background: rgb(255 255 255 / 94%); color: #33464d; box-shadow: 0 2px 8px rgb(22 46 39 / 8%); font-variant-numeric: tabular-nums; }
 .attendance-location-note { margin: 0; color: #6b7b82; font-size: 12px; }
-.attendance-clock-status { display: grid; gap: 5px; }
+.attendance-clock-status { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px 14px; }
 .attendance-clock-status > span { color: #53656c; font-size: 12px; font-weight: 700; }
-.attendance-clock-status strong { font-size: 20px; }
+.attendance-clock-status strong { grid-column: 1 / -1; font-size: clamp(18px, 2.5vw, 22px); }
 .attendance-clock-status small { color: #9c3d35; }
 .attendance-present { color: #16803c; }
 .attendance-absent, .attendance-error { color: #bd3434; }
@@ -1420,18 +1431,19 @@ onUnmounted(() => {
 .attendance-refresh, .attendance-detail-button { min-height: 38px; padding: 8px 12px; border: 1px solid #dfe7e6; border-radius: 10px; background: #fff; color: #53656c; font: inherit; font-weight: 700; cursor: pointer; }
 .attendance-refresh:disabled { cursor: wait; opacity: .65; }
 .attendance-camera-note, .attendance-open-time { margin: 0; color: #6b7b82; font-size: 12px; }
-.attendance-history-card { display: grid; gap: 14px; }
-.attendance-history-heading { display: grid; gap: 12px; }
+.attendance-history-card { display: grid; gap: 0; padding: 0; overflow: hidden; }
+.attendance-history-heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: clamp(16px, 2.4vw, 22px); border-bottom: 1px solid #e1e9e9; }
 .attendance-history-heading h2 { margin: 0; font-size: 18px; }
 .attendance-history-heading p { margin: 5px 0 0; }
 .attendance-date-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; }
 .attendance-date-filter .date-range-picker { width: min(100%, 320px); }
-.attendance-table-wrap { overflow-x: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
+.attendance-table-wrap { overflow-x: auto; }
 .attendance-table-wrap--scroll { max-height: 440px; overflow-y: auto; }
 .attendance-table { width: 100%; min-width: 640px; border-collapse: collapse; }
-.attendance-table th, .attendance-table td { padding: 11px 12px; border-bottom: 1px solid #edf1f0; text-align: left; vertical-align: middle; }
-.attendance-table th { position: sticky; top: 0; z-index: 1; background: #f7faf9; color: #53656c; font-size: 12px; }
+.attendance-table th, .attendance-table td { padding: 12px 14px; border-bottom: 1px solid #edf1f0; text-align: left; vertical-align: middle; }
+.attendance-table th { position: sticky; top: 0; z-index: 1; background: #f5f2eb; color: #53656c; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .attendance-table td { color: #33464d; font-size: 13px; }
+.attendance-table tbody tr:hover { background: #fbfaf6; }
 .attendance-table tbody tr:last-child td { border-bottom: 0; }
 .attendance-detail-button { min-height: 34px; padding: 6px 10px; color: #155a4b; }
 .attendance-detail-button:hover, .attendance-refresh:hover:not(:disabled) { background: #e8f4f0; color: #145d4d; }
@@ -1462,5 +1474,11 @@ onUnmounted(() => {
   .attendance-history-heading { align-items: stretch; }
   .attendance-date-filter .date-range-picker { width: 100%; min-width: 0; }
   .attendance-actions button { flex: 1 1 120px; }
+  .attendance-clock-status { grid-template-columns: 1fr; }
+  .attendance-location-actions { justify-content: stretch; }
+  .attendance-location-actions > button { flex: 1 1 140px; }
+  .attendance-map-actions { position: static; justify-content: stretch; max-width: none; margin-bottom: 8px; }
+  .attendance-map-actions > button { flex: 1 1 140px; }
+  .attendance-location-map { height: 280px; }
 }
 </style>

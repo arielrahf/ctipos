@@ -262,6 +262,29 @@ test("shift report records reservation DP separately from full checkout payment"
   assert.equal(report.refundTotal, 0);
 });
 
+test("configured Cash method replaces the fake Tunai row and contributes to cash total", () => {
+  const report = buildShiftReport(
+    [{ payment_method_title: "Cash", total: 90000 }],
+    [{ title: "Cash", payment_type: "cash", include_in_cash_closing: true }]
+  );
+
+  assert.deepEqual(
+    report.paymentTotals.map(payment => [payment.title, payment.amount]),
+    [["Cash", 90000]]
+  );
+  assert.equal(report.cashTotal, 90000);
+});
+
+test("cash methods excluded by admin are not added to expected cash", () => {
+  const report = buildShiftReport(
+    [{ payment_method_title: "Cash", total: 90000 }],
+    [{ title: "Cash", payment_type: "cash", include_in_cash_closing: false }]
+  );
+
+  assert.equal(report.paymentTotals.find(payment => payment.title === "Cash").amount, 90000);
+  assert.equal(report.cashTotal, 0);
+});
+
 test("shift cash variance compares actual cash to opening cash plus cash sales", () => {
   assert.equal(calculateShiftCashVariance(10000, 2000, 11000), -1000);
   assert.equal(calculateShiftCashVariance(10000, 2000, 12000), 0);

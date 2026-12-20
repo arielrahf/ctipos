@@ -285,7 +285,7 @@ onMounted(loadUsers);
 </script>
 
 <template>
-  <section class="page-section">
+  <section class="page-section users-page">
     <div class="section-heading">
       <div>
         <p class="eyebrow">{{ translate("AKSES TIM") }}</p>
@@ -470,6 +470,12 @@ onMounted(loadUsers);
 </template>
 
 <style scoped>
+.users-page > .section-heading { align-items: flex-end; }
+.users-page > .section-heading h1 { color: #0f172a; font-size: clamp(24px, 3vw, 30px); letter-spacing: -.045em; }
+.users-page > .section-heading .eyebrow { color: #047857; font-size: 11px; letter-spacing: .13em; }
+.users-page > .card { overflow: hidden; padding: 0; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
+.users-page .users-table th { padding: 12px; background: #f8fafc; color: #64748b; font-size: 10px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.users-page .users-table td { padding: 12px; border-color: #f1f5f9; }
 .users-table { min-width: 720px; }
 .users-status-badge { min-width: 86px; padding: 6px 12px; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
 .users-status-badge.is-active { border-color: #b7e4c7; background: #e7f7ec; color: #176b38; }

@@ -1,6 +1,35 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import packageMetadata from "../package.json";
+import {
+  LayoutDashboard,
+  BookOpen,
+  Package,
+  ShoppingCart,
+  History,
+  UserRoundCheck,
+  Utensils,
+  Percent,
+  ReceiptText,
+  CreditCard,
+  CalendarDays,
+  FileSpreadsheet,
+  Settings,
+  Store,
+  Bell,
+  DollarSign,
+  Banknote,
+  Calculator,
+  Coffee,
+  Medal,
+  UtensilsCrossed,
+  PackageOpen,
+  Box,
+  Users,
+  Crown,
+  LogOut,
+  UserRound
+} from "@lucide/vue";
 import { supabase, supabaseConfigMissing } from "./supabase";
 import {
   getAttendanceCompletion,
@@ -78,6 +107,19 @@ const ReceiptSettingsPage = defineAsyncComponent(() =>
   import("./components/ReceiptSettingsPage.vue")
 );
 
+const settingsPageIds = new Set([
+  "categories",
+  "catalog",
+  "users",
+  "outletProfile",
+  "receiptSettings",
+  "tax",
+  "additionalFee",
+  "discountPromo",
+  "paymentMethods",
+  "salesUpload",
+  "export"
+]);
 const managementPageIds = new Set([
   "categories",
   "catalog",
@@ -88,7 +130,16 @@ const managementPageIds = new Set([
 const logoUrl = "/assets/defaultlogo.png";
 const loginLogoUrl = "/assets/iconlogo.png";
 const appVersion = packageMetadata.version;
-const operationalPageIds = new Set(["inventory", "requestOrder", "history"]);
+const operationalPageIds = new Set([
+  "attendance",
+  "inventory",
+  "requestOrder",
+  "recipes",
+  "orders",
+  "history",
+  "schedule",
+  "kasir"
+]);
 const dashboardSalesPeriods = [
   { id: "today", label: "Hari ini" },
   { id: "7days", label: "7 hari" },
@@ -107,6 +158,32 @@ const roleLabels = {
   tester: "Testing",
   Kasir: "Kasir"
 };
+const navigationIconMap = {
+  dashboard: LayoutDashboard,
+  bookkeeping: BookOpen,
+  attendance: UserRoundCheck,
+  inventory: Package,
+  requestOrder: ShoppingCart,
+  history: History,
+  recipes: Utensils,
+  tax: Percent,
+  additionalFee: ReceiptText,
+  discountPromo: ReceiptText,
+  paymentMethods: CreditCard,
+  schedule: CalendarDays,
+  export: FileSpreadsheet,
+  categories: Settings,
+  catalog: PackageOpen,
+  users: Users,
+  outletProfile: Store,
+  receiptSettings: Settings,
+  orders: ShoppingCart,
+  salesUpload: FileSpreadsheet,
+  kasir: CreditCard
+};
+function navigationIcon(pageId) {
+  return navigationIconMap[pageId] || Box;
+}
 const areas = ["waiter", "kitchen", "barista"];
 const areaLabels = {
   waiter: "Waiter",
@@ -147,6 +224,9 @@ const password = ref("");
 const showPassword = ref(false);
 const rememberMe = ref(false);
 const user = ref(null);
+const accountMenuElement = ref(null);
+const accountProfileCloseButton = ref(null);
+const accountProfileOpen = ref(false);
 const languageSaving = ref(false);
 const webPushActive = ref(false);
 const webPushPending = ref(false);
@@ -416,6 +496,8 @@ watch(role, (nextRole, previousRole) => {
 });
 watch(user, nextUser => {
   if (nextUser) return;
+  accountProfileOpen.value = false;
+  closeAccountMenu();
   activePreparationNotice.value = null;
   seenPreparationNotificationIds.clear();
 });
@@ -425,6 +507,44 @@ const displayName = computed(() =>
   user.value?.email ||
   "Pengguna"
 );
+const accountInitials = computed(() =>
+  displayName.value
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(part => part[0])
+    .join("")
+    .toLocaleUpperCase("id-ID") || "U"
+);
+const accountRoleLabel = computed(() => translate(roleLabels[role.value] || role.value));
+
+function closeAccountMenu() {
+  if (accountMenuElement.value) accountMenuElement.value.open = false;
+}
+
+async function openAccountProfile() {
+  closeAccountMenu();
+  accountProfileOpen.value = true;
+  await nextTick();
+  accountProfileCloseButton.value?.focus();
+}
+
+async function closeAccountProfile() {
+  accountProfileOpen.value = false;
+  await nextTick();
+  accountMenuElement.value?.querySelector("summary")?.focus();
+}
+
+function onAccountMenuOutsideClick(event) {
+  if (
+    event.target instanceof Node &&
+    accountMenuElement.value &&
+    !accountMenuElement.value.contains(event.target)
+  ) {
+    closeAccountMenu();
+  }
+}
 const visiblePages = computed(() => role.value === "Kasir"
   ? pages.filter(page => page.id === "kasir")
   : pages.filter(page =>
@@ -437,16 +557,13 @@ const primaryNavigationPages = computed(() =>
     page.id === "dashboard" || page.id === "bookkeeping"
   )
 );
-const navigationPages = computed(() =>
-  visiblePages.value.filter(page =>
-    page.id !== "dashboard" &&
-    page.id !== "bookkeeping" &&
-    !managementPageIds.has(page.id) &&
-    !operationalPageIds.has(page.id)
-  )
-);
 const operationalPages = computed(() =>
   visiblePages.value.filter(page => operationalPageIds.has(page.id))
+);
+const settingsPages = computed(() =>
+  visiblePages.value.filter(page =>
+    settingsPageIds.has(page.id) && !managementPageIds.has(page.id)
+  )
 );
 const managementPages = computed(() =>
   visiblePages.value.filter(page => managementPageIds.has(page.id))
@@ -513,62 +630,6 @@ const dashboardSalesChartCaption = computed(() =>
     ? `${translate("Penjualan setelah refund per bulan")} · ${dashboardSalesChartYear.value}`
     : `${translate("Penjualan setelah refund per hari")} · ${translate("30 hari terakhir di")} ${dashboardSalesChartYear.value}`
 );
-const operationalDropdown = ref(null);
-const manageDropdown = ref(null);
-const operationalMenuOpen = ref(false);
-const manageMenuOpen = ref(false);
-const operationalDropdownMenu = ref(null);
-const manageDropdownMenu = ref(null);
-
-function toggleNavigationDropdown(name, event) {
-  const isOpen = event.currentTarget.open;
-  if (name === "operational") operationalMenuOpen.value = isOpen;
-  else manageMenuOpen.value = isOpen;
-  if (isOpen) positionNavigationDropdown(name);
-}
-
-async function positionNavigationDropdown(name) {
-  await nextTick();
-  const dropdown = name === "operational"
-    ? operationalDropdown.value
-    : manageDropdown.value;
-  const menu = name === "operational"
-    ? operationalDropdownMenu.value
-    : manageDropdownMenu.value;
-  if (!menu) return;
-  if (window.innerWidth > 760) {
-    ["left", "top", "width", "max-height", "visibility"].forEach(property =>
-      menu.style.removeProperty(property)
-    );
-    return;
-  }
-  menu.style.visibility = "hidden";
-  window.requestAnimationFrame(() => {
-    const summary = dropdown?.querySelector("summary");
-    if (!dropdown?.open || !menu || !summary) return;
-
-    const bounds = summary.getBoundingClientRect();
-    const width = Math.min(Math.max(bounds.width, 190), window.innerWidth - 16);
-    const left = Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8));
-    const menuHeight = Math.min(menu.scrollHeight, window.innerHeight - 16);
-    const belowTop = bounds.bottom + 6;
-    const top = belowTop + menuHeight <= window.innerHeight - 8
-      ? belowTop
-      : Math.max(8, bounds.top - menuHeight - 6);
-
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-    menu.style.width = `${width}px`;
-    menu.style.maxHeight = `${window.innerHeight - 16}px`;
-    menu.style.visibility = "visible";
-  });
-}
-
-function updateOpenNavigationDropdowns() {
-  if (operationalDropdown.value?.open) positionNavigationDropdown("operational");
-  if (manageDropdown.value?.open) positionNavigationDropdown("manage");
-}
-
 function dateInJakarta(date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
@@ -663,32 +724,44 @@ async function loadCatalog(area = catalogArea.value) {
   catalogRecipeUsedItems.value = new Set();
   pagePending.value = true;
   try {
-    const [catalogResult, recipeUsageResult] = await Promise.all([
-      supabase
-        .from("inventory_catalog_items")
-        .select("id, area, name, unit, sort_order")
-        .eq("area", area)
-        .order("sort_order", { ascending: true })
-        .order("name", { ascending: true }),
-      Promise.resolve(supabase.rpc("get_inventory_recipe_used_items", {
-        p_area: area
-      })).catch(error => ({ data: null, error }))
-    ]);
+    const catalogResult = await supabase
+      .from("inventory_catalog_items")
+      .select("id, area, name, unit, sort_order")
+      .eq("area", area)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true });
 
     if (catalogResult.error) throw catalogResult.error;
     setCatalogRows(normalizeCatalogItems(catalogResult.data, area));
-    if (recipeUsageResult.error) {
-      console.error("Gagal memuat penanda bahan resep:", recipeUsageResult.error);
-      catalogRecipeUsageError.value =
-        `Penanda bahan resep gagal dimuat: ${recipeUsageResult.error.message}`;
-    } else {
+    pagePending.value = false;
+
+    const recipeUsageRequest = supabase.rpc("get_inventory_recipe_used_items", {
+      p_area: area
+    });
+    const recipeUsageTimeout = new Promise((_, reject) => {
+      window.setTimeout(
+        () => reject(new Error("Pemindaian bahan resep melampaui batas waktu.")),
+        8000
+      );
+    });
+    void Promise.race([Promise.resolve(recipeUsageRequest), recipeUsageTimeout]).then(recipeUsageResult => {
+      if (recipeUsageResult.error) {
+        console.error("Gagal memuat penanda bahan resep:", recipeUsageResult.error);
+        catalogRecipeUsageError.value =
+          `Penanda bahan resep gagal dimuat: ${recipeUsageResult.error.message}`;
+        return;
+      }
       try {
         catalogRecipeUsedItems.value = createInventoryRecipeUsageSet(recipeUsageResult.data);
       } catch (error) {
         console.error("Gagal memuat penanda bahan resep:", error);
         catalogRecipeUsageError.value = `Penanda bahan resep gagal dimuat: ${error.message}`;
       }
-    }
+    }).catch(error => {
+      console.error("Gagal memuat penanda bahan resep:", error);
+      catalogRecipeUsageError.value =
+        `Penanda bahan resep gagal dimuat: ${error.message}`;
+    });
   } catch (error) {
     console.error("Gagal memuat katalog:", error);
     pageError.value = `Katalog gagal dimuat: ${error.message}`;
@@ -2150,10 +2223,6 @@ function navigateTo(pageId) {
     outletAccessError.value
   ) return;
   if (!visiblePages.value.some(page => page.id === pageId)) return;
-  if (operationalDropdown.value) operationalDropdown.value.open = false;
-  if (manageDropdown.value) manageDropdown.value.open = false;
-  operationalMenuOpen.value = false;
-  manageMenuOpen.value = false;
   const pageChanged = activePage.value !== pageId;
   activePage.value = pageId;
   saveActivePage(pageId);
@@ -3113,11 +3182,10 @@ async function saveCatalog() {
 
 onMounted(async () => {
   restoreRememberedLogin();
+  document.addEventListener("pointerdown", onAccountMenuOutsideClick);
   window.addEventListener("kopinisihub:push-open", onPushNotificationOpen);
   window.addEventListener("kopinisihub:push-received", onPushNotificationReceived);
   window.addEventListener("kopinisihub:push-error", onPushNotificationError);
-  window.addEventListener("resize", updateOpenNavigationDropdowns);
-  window.addEventListener("scroll", updateOpenNavigationDropdowns, true);
   window.addEventListener("online", onAppConnectionRestored);
   window.addEventListener("pageshow", onPageShow);
   window.addEventListener("popstate", onNavigationPopState);
@@ -3203,14 +3271,13 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (loginIntroTimer !== null) window.clearTimeout(loginIntroTimer);
+  document.removeEventListener("pointerdown", onAccountMenuOutsideClick);
   window.removeEventListener("kopinisihub:push-open", onPushNotificationOpen);
   window.removeEventListener("kopinisihub:push-received", onPushNotificationReceived);
   window.removeEventListener("kopinisihub:push-error", onPushNotificationError);
   void disconnectPushNotifications().catch(error => {
     console.error("Gagal menghapus registrasi push saat aplikasi dilepas:", error);
   });
-  window.removeEventListener("resize", updateOpenNavigationDropdowns);
-  window.removeEventListener("scroll", updateOpenNavigationDropdowns, true);
   window.removeEventListener("online", onAppConnectionRestored);
   window.removeEventListener("pageshow", onPageShow);
   window.removeEventListener("popstate", onNavigationPopState);
@@ -3403,6 +3470,7 @@ onUnmounted(() => {
   <main
     v-else-if="outletAccessPending || outletAccessExpired || outletAccessError"
     class="login-page outlet-expired-page"
+    :class="{ 'outlet-access-pending': outletAccessPending }"
   >
     <section class="login-card">
       <header class="brand">
@@ -3417,7 +3485,7 @@ onUnmounted(() => {
           ? translate("Memeriksa masa aktif outlet")
           : outletAccessExpired ? translate("Masa aktif outlet berakhir") : translate("Status outlet belum dapat diperiksa") }}
       </h1>
-      <p v-if="outletAccessPending" class="muted" role="status">
+      <p v-if="outletAccessPending" class="muted outlet-access-status" role="status">
         {{ translate("Mohon tunggu sebentar.") }}
       </p>
       <p v-else-if="outletAccessExpired" class="muted">
@@ -3641,11 +3709,20 @@ onUnmounted(() => {
       <div class="user-panel">
         <button
           v-if="role === 'superadmin' && activeOutletId"
-          class="secondary-button"
+          class="secondary-button outlet-active-pill"
           type="button"
           @click="changeOutlet"
         >
-          {{ translate("Ganti outlet") }}
+          {{ translate("Outlet") }} {{ activeOutletName || translate("Aktif") }} · {{ translate("Aktif") }}
+        </button>
+        <button
+          class="reference-notification-button"
+          type="button"
+          :aria-label="translate('Notifikasi')"
+          @click="showToast(translate('Tidak ada notifikasi darurat baru.'), 'info')"
+        >
+          <Bell class="reference-notification-icon" aria-hidden="true" />
+          <span class="sr-only">{{ translate("Notifikasi") }}</span>
         </button>
         <label class="language-control">
           <select
@@ -3658,10 +3735,34 @@ onUnmounted(() => {
             <option value="en">EN</option>
           </select>
         </label>
-        <span class="user-identity">
-          <strong>{{ displayName }}</strong>
-          <small>{{ roleLabels[role] || role }}</small>
-        </span>
+        <details
+          ref="accountMenuElement"
+          class="user-menu"
+          @keydown.esc.prevent="closeAccountMenu"
+        >
+          <summary class="user-identity user-menu-trigger" :aria-label="translate('Menu akun')">
+            <span class="user-menu-avatar" aria-hidden="true">{{ accountInitials }}</span>
+            <span class="user-menu-trigger-copy">
+              <strong>{{ displayName }} · {{ accountRoleLabel }}</strong>
+              <small>{{ activeOutletName || user?.email || translate("Outlet belum dipilih") }}</small>
+            </span>
+            <span class="user-menu-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="user-menu-popover">
+            <div class="user-menu-popover-heading">
+              <strong>{{ displayName }}</strong>
+              <small>{{ accountRoleLabel }}<span v-if="activeOutletName"> · {{ activeOutletName }}</span></small>
+            </div>
+            <button class="user-menu-item" type="button" @click="openAccountProfile">
+              <UserRound aria-hidden="true" />
+              <span>{{ translate("Profil Akun") }}</span>
+            </button>
+            <button class="user-menu-item user-menu-logout" type="button" @click="logout">
+              <LogOut aria-hidden="true" />
+              <span>{{ translate("Keluar") }}</span>
+            </button>
+          </div>
+        </details>
         <button
           v-if="canManageWebPush"
           class="secondary-button web-push-button"
@@ -3671,64 +3772,54 @@ onUnmounted(() => {
         >
           {{ webPushButtonLabel }}
         </button>
-        <button class="secondary-button" type="button" @click="logout">{{ translate("Keluar") }}</button>
       </div>
     </header>
 
     <div class="app-layout">
-      <nav class="navigation" aria-label="Navigasi utama" @scroll.passive="updateOpenNavigationDropdowns">
+      <nav class="navigation" aria-label="Navigasi utama">
+        <p v-if="primaryNavigationPages.length" class="nav-section-label">
+          {{ translate("UTAMA") }}
+        </p>
         <button
           v-for="page in primaryNavigationPages"
           :key="page.id"
           type="button"
           :class="{ active: activePage === page.id }"
+          :aria-current="activePage === page.id ? 'page' : undefined"
           @click="navigateTo(page.id)"
         >
-          {{ translate(page.label) }}
+          <component :is="navigationIcon(page.id)" class="nav-page-icon" aria-hidden="true" />
+          <span>{{ translate(page.label) }}</span>
         </button>
-        <details
-          v-if="operationalPages.length"
-          ref="operationalDropdown"
-          class="nav-dropdown"
-          :class="{ active: operationalPages.some(page => activePage === page.id) }"
-          @toggle="toggleNavigationDropdown('operational', $event)"
-        >
-          <summary :class="{ active: operationalPages.some(page => activePage === page.id) }">
-            {{ translate("Operasional") }}
-          </summary>
-          <div class="nav-dropdown-menu desktop-nav-dropdown-menu">
-            <button
-              v-for="page in operationalPages"
-              :key="page.id"
-              type="button"
-              :class="{ active: activePage === page.id }"
-              :aria-current="activePage === page.id ? 'page' : undefined"
-              @click="navigateTo(page.id)"
-            >
-              {{ translate(page.label) }}
-            </button>
-          </div>
-        </details>
+        <p v-if="operationalPages.length" class="nav-section-label">
+          {{ translate("OPERASIONAL") }}
+        </p>
         <button
-          v-for="page in navigationPages"
+          v-for="page in operationalPages"
           :key="page.id"
           type="button"
           :class="{ active: activePage === page.id }"
+          :aria-current="activePage === page.id ? 'page' : undefined"
           @click="navigateTo(page.id)"
         >
+          <component :is="navigationIcon(page.id)" class="nav-page-icon" aria-hidden="true" />
           <span>{{ translate(page.label) }}</span>
         </button>
         <details
           v-if="managementPages.length"
-          ref="manageDropdown"
           class="nav-dropdown"
-          :class="{ active: managementPages.some(page => activePage === page.id) }"
-          @toggle="toggleNavigationDropdown('manage', $event)"
+          :open="managementPages.some(page => page.id === activePage)"
         >
-          <summary :class="{ active: managementPages.some(page => activePage === page.id) }">
-            {{ translate("Kelola") }}
+          <summary
+            :class="{ active: managementPages.some(page => page.id === activePage) }"
+            :aria-current="managementPages.some(page => page.id === activePage) ? 'page' : undefined"
+          >
+            <span class="nav-summary-label">
+              <Settings class="nav-page-icon" aria-hidden="true" />
+              {{ translate("Kelola") }}
+            </span>
           </summary>
-          <div class="nav-dropdown-menu desktop-nav-dropdown-menu">
+          <div class="nav-dropdown-menu">
             <button
               v-for="page in managementPages"
               :key="page.id"
@@ -3737,46 +3828,26 @@ onUnmounted(() => {
               :aria-current="activePage === page.id ? 'page' : undefined"
               @click="navigateTo(page.id)"
             >
-              {{ translate(page.label) }}
+              <component :is="navigationIcon(page.id)" class="nav-page-icon" aria-hidden="true" />
+              <span>{{ translate(page.label) }}</span>
             </button>
           </div>
         </details>
+        <p v-if="settingsPages.length" class="nav-section-label">
+          {{ translate("PENGATURAN & DATA") }}
+        </p>
+        <button
+          v-for="page in settingsPages"
+          :key="page.id"
+          type="button"
+          :class="{ active: activePage === page.id }"
+          :aria-current="activePage === page.id ? 'page' : undefined"
+          @click="navigateTo(page.id)"
+        >
+          <component :is="navigationIcon(page.id)" class="nav-page-icon" aria-hidden="true" />
+          <span>{{ translate(page.label) }}</span>
+        </button>
       </nav>
-
-      <Teleport to="body">
-        <div
-          v-if="operationalMenuOpen"
-          ref="operationalDropdownMenu"
-          class="nav-dropdown-menu mobile-nav-dropdown-menu"
-        >
-          <button
-            v-for="page in operationalPages"
-            :key="page.id"
-            type="button"
-            :class="{ active: activePage === page.id }"
-            :aria-current="activePage === page.id ? 'page' : undefined"
-            @click="navigateTo(page.id)"
-          >
-            {{ translate(page.label) }}
-          </button>
-        </div>
-        <div
-          v-if="manageMenuOpen"
-          ref="manageDropdownMenu"
-          class="nav-dropdown-menu mobile-nav-dropdown-menu"
-        >
-          <button
-            v-for="page in managementPages"
-            :key="page.id"
-            type="button"
-            :class="{ active: activePage === page.id }"
-            :aria-current="activePage === page.id ? 'page' : undefined"
-            @click="navigateTo(page.id)"
-          >
-            {{ translate(page.label) }}
-          </button>
-        </div>
-      </Teleport>
 
       <main class="content">
         <section v-if="activePage === 'dashboard'" class="page-section">
@@ -3794,12 +3865,8 @@ onUnmounted(() => {
             {{ translate("Mode Testing: aktivitas inventory tetap lokal; katalog dan jadwal shift mengikuti konfigurasi bersama Admin.") }}
           </div>
           <section v-if="isAdmin" class="dashboard-sales">
-            <div class="dashboard-sales-heading">
-              <div>
-                <p class="eyebrow">{{ translate("RINGKASAN PENJUALAN") }}</p>
-                <h2>{{ translate("Penjualan") }} {{ translate(dashboardSalesPeriod === "today" ? "hari ini" : dashboardSalesPeriod === "7days" ? "7 hari terakhir" : "bulan ini") }}</h2>
-                <p class="muted">{{ translate("Tanggal mengikuti zona waktu Asia/Jakarta.") }}</p>
-              </div>
+            <div class="dashboard-sales-period-row">
+              <p class="muted">{{ translate("Ringkasan penjualan berdasarkan periode terpilih") }}</p>
               <div class="dashboard-period-filter" role="group" :aria-label="translate('Periode penjualan')">
                 <button
                   v-for="period in dashboardSalesPeriods"
@@ -3825,18 +3892,26 @@ onUnmounted(() => {
                 <article class="card dashboard-sales-stat highlight">
                   <small>{{ translate(dashboardSales.refund_count > 0 ? "Penjualan setelah refund" : "Penjualan") }}</small>
                   <strong>{{ formatCurrency(dashboardSales.total_sales) }}</strong>
+                  <span>{{ translate("Nilai penjualan periode ini") }}</span>
+                  <Banknote class="dashboard-card-icon" aria-hidden="true" />
                 </article>
                 <article class="card dashboard-sales-stat">
                   <small>{{ translate("Transaksi") }}</small>
                   <strong>{{ dashboardSales.order_count }}</strong>
+                  <span>{{ translate("Total nota selesai") }}</span>
+                  <DollarSign class="dashboard-card-icon" aria-hidden="true" />
                 </article>
                 <article class="card dashboard-sales-stat">
                   <small>{{ translate("Rata-rata penjualan per menu") }}</small>
                   <strong>{{ dashboardAveragePerMenu === null ? "—" : formatCurrency(dashboardAveragePerMenu) }}</strong>
+                  <span>{{ translate("Rata-rata per item terjual") }}</span>
+                  <Calculator class="dashboard-card-icon" aria-hidden="true" />
                 </article>
                 <article class="card dashboard-sales-stat">
                   <small>{{ translate("Menu terjual") }}</small>
                   <strong>{{ dashboardSales.items_sold }}</strong>
+                  <span>{{ translate("Total porsi dan minuman") }}</span>
+                  <Coffee class="dashboard-card-icon" aria-hidden="true" />
                 </article>
               </div>
               <div class="dashboard-sales-details">
@@ -3901,31 +3976,48 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </section>
-                <section class="card dashboard-sales-panel">
-                  <h2>{{ translate("Menu terlaris") }}</h2>
-                  <p v-if="!dashboardSales.top_products.length" class="muted">{{ translate("Belum ada menu terjual.") }}</p>
-                  <ol v-else class="dashboard-top-products">
-                    <li v-for="product in dashboardSales.top_products" :key="product.name">
-                      <span><strong>{{ product.name }}</strong><small>{{ product.quantity_sold }} {{ translate("barang") }}</small></span>
-                      <strong>{{ formatCurrency(product.sales_total) }}</strong>
-                    </li>
-                  </ol>
-                  <h3 class="dashboard-order-type-title">{{ translate("Jenis pesanan") }}</h3>
-                  <div class="dashboard-order-type-row">
-                    <span>{{ translate("Dine In") }} · {{ dashboardSales.order_types["Dine In"].order_count }} {{ translate("Transaksi").toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }}</span>
-                    <strong>{{ formatCurrency(dashboardSales.order_types["Dine In"].total_sales) }}</strong>
-                  </div>
-                  <div class="dashboard-order-type-row">
-                    <span>{{ translate("Take Away") }} · {{ dashboardSales.order_types["Take Away"].order_count }} {{ translate("Transaksi").toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }}</span>
-                    <strong>{{ formatCurrency(dashboardSales.order_types["Take Away"].total_sales) }}</strong>
-                  </div>
-                </section>
+                <div class="dashboard-sales-side">
+                  <section class="card dashboard-sales-panel dashboard-top-products-panel">
+                    <h2>{{ translate("Menu terlaris") }}</h2>
+                    <div v-if="!dashboardSales.top_products.length" class="dashboard-empty-top-products">
+                      <Medal class="dashboard-empty-medal" aria-hidden="true" />
+                      <strong>{{ translate("Belum ada menu terjual") }}</strong>
+                      <p class="muted">{{ translate("Data menu paling laris akan muncul otomatis setelah transaksi masuk.") }}</p>
+                    </div>
+                    <ol v-else class="dashboard-top-products">
+                      <li v-for="product in dashboardSales.top_products" :key="product.name">
+                        <span><strong>{{ product.name }}</strong><small>{{ product.quantity_sold }} {{ translate("barang") }}</small></span>
+                        <strong>{{ formatCurrency(product.sales_total) }}</strong>
+                      </li>
+                    </ol>
+                  </section>
+                  <section class="card dashboard-sales-panel dashboard-order-types-panel">
+                    <h2>{{ translate("Jenis pesanan") }}</h2>
+                    <div class="dashboard-order-type-row">
+                      <span class="dashboard-order-type-label">
+                        <UtensilsCrossed class="dashboard-order-type-icon" aria-hidden="true" />
+                        <span>
+                          <strong>{{ translate("Dine In") }}</strong>
+                          <small>{{ dashboardSales.order_types["Dine In"].order_count }} {{ translate("Transaksi").toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }}</small>
+                        </span>
+                      </span>
+                      <strong>{{ formatCurrency(dashboardSales.order_types["Dine In"].total_sales) }}</strong>
+                    </div>
+                    <div class="dashboard-order-type-row">
+                      <span class="dashboard-order-type-label">
+                        <PackageOpen class="dashboard-order-type-icon" aria-hidden="true" />
+                        <span>
+                          <strong>{{ translate("Take Away") }}</strong>
+                          <small>{{ dashboardSales.order_types["Take Away"].order_count }} {{ translate("Transaksi").toLocaleLowerCase(language === "en" ? "en-US" : "id-ID") }}</small>
+                        </span>
+                      </span>
+                      <strong>{{ formatCurrency(dashboardSales.order_types["Take Away"].total_sales) }}</strong>
+                    </div>
+                  </section>
+                </div>
               </div>
             </template>
           </section>
-          <p v-if="dashboardShift" class="notice">
-            {{ translate("Hari ini") }}: <strong>{{ dashboardShift }}</strong>
-          </p>
           <section v-if="bootstrapAvailable" class="card bootstrap-card">
             <h2>{{ translate("Aktivasi admin pertama") }}</h2>
             <p class="muted">{{ translate("Gunakan hanya pada akun yang sudah ditetapkan untuk menjadi Admin.") }}</p>
@@ -3935,6 +4027,28 @@ onUnmounted(() => {
           </section>
           <p v-if="pagePending" class="muted">{{ translate("Memuat ringkasan...") }}</p>
           <div v-else>
+            <div class="dashboard-operational-strip">
+              <div class="dashboard-operational-status">
+                <span
+                  class="dashboard-operational-indicator"
+                  :class="{
+                    pending: dashboardAttendanceStatus === 'loading' || (!dashboardClockInDone && !dashboardClockOutDone),
+                    error: dashboardAttendanceStatus === 'error'
+                  }"
+                  aria-hidden="true"
+                ></span>
+                <span>
+                  {{ translate("Status operasional hari ini") }}:
+                  <strong>
+                    {{ translate(dashboardAttendanceStatus === "loading" ? "Memeriksa..." : dashboardAttendanceStatus === "error" ? "Gagal dimuat" : dashboardClockOutDone ? "Selesai" : dashboardClockInDone ? "Berlangsung" : "Belum dimulai") }}
+                  </strong>
+                  <small v-if="dashboardShift">· {{ dashboardShift }}</small>
+                </span>
+              </div>
+              <button type="button" class="dashboard-status-link" @click="navigateTo('attendance')">
+                {{ translate("Buka Absensi") }} <span aria-hidden="true">→</span>
+              </button>
+            </div>
             <section class="dashboard-attendance-summary">
               <div class="dashboard-attendance-stats">
                 <section class="card dashboard-stat">
@@ -4173,7 +4287,7 @@ onUnmounted(() => {
           @area-change="changeInventoryArea"
         />
 
-        <section v-else-if="activePage === 'catalog'" class="page-section">
+        <section v-else-if="activePage === 'catalog'" class="page-section catalog-page">
           <div class="section-heading">
             <div>
               <p class="eyebrow">{{ translate("KATALOG INVENTORY") }}</p>
@@ -4264,10 +4378,316 @@ onUnmounted(() => {
       </main>
     </div>
     <footer class="app-footer">CTI POS v{{ appVersion }}</footer>
+    <div
+      v-if="accountProfileOpen"
+      class="account-profile-overlay"
+      role="presentation"
+      @click.self="closeAccountProfile"
+      @keydown.esc.prevent="closeAccountProfile"
+    >
+      <section
+        class="account-profile-dialog"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="translate('Profil Akun')"
+      >
+        <header class="account-profile-heading">
+          <div>
+            <p class="eyebrow">{{ translate("Akun") }}</p>
+            <h2>{{ translate("Profil Akun") }}</h2>
+          </div>
+          <button
+            ref="accountProfileCloseButton"
+            class="account-profile-close"
+            type="button"
+            :aria-label="translate('Tutup')"
+            @click="closeAccountProfile"
+          >
+            ×
+          </button>
+        </header>
+        <dl class="account-profile-details">
+          <div>
+            <dt>{{ translate("Nama") }}</dt>
+            <dd>{{ displayName }}</dd>
+          </div>
+          <div>
+            <dt>{{ translate("Email") }}</dt>
+            <dd>{{ user?.email || "—" }}</dd>
+          </div>
+          <div>
+            <dt>{{ translate("Role") }}</dt>
+            <dd>{{ accountRoleLabel }}</dd>
+          </div>
+          <div v-if="activeOutletName">
+            <dt>{{ translate("Outlet aktif") }}</dt>
+            <dd>{{ activeOutletName }}</dd>
+          </div>
+        </dl>
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.catalog-page > .section-heading { align-items: flex-end; }
+.catalog-page > .section-heading h1 { color: #0f172a; font-size: clamp(24px, 3vw, 30px); letter-spacing: -.045em; }
+.catalog-page > .section-heading .eyebrow { color: #047857; font-size: 11px; letter-spacing: .13em; }
+.catalog-page .area-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+.catalog-page .area-tabs button { min-height: 34px; padding: 7px 12px; border-radius: 9px; font-size: 12px; }
+.catalog-page .card.catalog-card { display: grid; gap: 14px; overflow: hidden; padding: 14px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
+.catalog-page .catalog-add { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(140px, .7fr) auto; gap: 9px; padding-bottom: 14px; border-bottom: 1px solid #f1f5f9; }
+.catalog-page .catalog-add input,
+.catalog-page .catalog-search input,
+.catalog-page td input { min-height: 38px; padding: 8px 10px; border: 1px solid #dbe4ea; border-radius: 9px; background: #f8fafc; color: #0f172a; }
+.catalog-page .catalog-search { margin: 0; }
+.catalog-page .table-scroll { overflow: auto; border: 1px solid #e2e8f0; border-radius: 12px; }
+.catalog-page th { padding: 11px 12px; background: #f8fafc; color: #64748b; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
+.catalog-page td { padding: 9px 12px; border-color: #f1f5f9; }
+.catalog-page .save-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.management-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 16px;
+  padding: 3px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+.management-tabs button {
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.management-tabs button.active {
+  background: #0f172a;
+  color: #fff;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 15%);
+}
+.app-shell .reference-notification-button .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+.app-shell .user-menu {
+  position: relative;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.app-shell .user-menu > .user-menu-trigger {
+  display: grid !important;
+  grid-template-columns: 30px minmax(0, 1fr) 8px;
+  align-items: center;
+  gap: 9px;
+  width: clamp(180px, 22vw, 260px);
+  max-width: 260px;
+  min-width: 160px;
+  padding: 4px 11px 4px 5px !important;
+  border-radius: 999px;
+  cursor: pointer;
+  list-style: none;
+}
+.app-shell .user-menu-trigger::-webkit-details-marker { display: none; }
+.app-shell .user-menu-avatar {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid rgb(16 185 129 / 45%);
+  border-radius: 50%;
+  background: #064e3b;
+  color: #a7f3d0;
+  font-size: 11px;
+  font-weight: 750;
+}
+.app-shell .user-menu-trigger-copy { display: grid; min-width: 0; gap: 2px; }
+.app-shell .user-menu-trigger-copy strong,
+.app-shell .user-menu-trigger-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-shell .user-menu-trigger-copy strong { font-size: 11px; }
+.app-shell .user-menu-trigger-copy small { font-size: 10px; }
+.app-shell .user-menu-chevron {
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid #94a3b8;
+  border-bottom: 1.5px solid #94a3b8;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 140ms ease;
+}
+.app-shell .user-menu[open] .user-menu-chevron { transform: rotate(225deg) translate(-1px, -1px); }
+.app-shell .user-menu-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 120;
+  width: min(280px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #fff;
+  color: #0f172a;
+  box-shadow: 0 18px 48px rgb(15 23 42 / 20%);
+}
+.app-shell .user-menu-popover-heading {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px 10px 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.app-shell .user-menu-popover-heading strong,
+.app-shell .user-menu-popover-heading small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-shell .user-menu-popover-heading strong { color: #0f172a; font-size: 13px; }
+.app-shell .user-menu-popover-heading small { color: #64748b; font-size: 11px; }
+.app-shell .user-menu-item {
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.app-shell .user-menu-item:hover,
+.app-shell .user-menu-item:focus-visible { background: #f1f5f9; color: #0f172a; }
+.app-shell .user-menu-item svg { width: 16px; height: 16px; flex: 0 0 16px; }
+.app-shell .user-menu-logout { color: #b91c1c; }
+.app-shell .user-menu-logout:hover,
+.app-shell .user-menu-logout:focus-visible { background: #fef2f2; color: #991b1b; }
+.account-profile-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(15 23 42 / 52%);
+}
+.account-profile-dialog {
+  width: min(440px, 100%);
+  padding: 22px;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  background: #fff;
+  color: #0f172a;
+  box-shadow: 0 24px 70px rgb(15 23 42 / 25%);
+}
+.account-profile-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.account-profile-heading .eyebrow { margin: 0 0 5px; color: #047857; font-size: 10px; letter-spacing: .12em; }
+.account-profile-heading h2 { margin: 0; color: #0f172a; font-size: 20px; letter-spacing: -.03em; }
+.account-profile-close {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  color: #475569;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.account-profile-close:hover,
+.account-profile-close:focus-visible { background: #f1f5f9; color: #0f172a; }
+.account-profile-details { display: grid; gap: 0; margin: 18px 0 0; }
+.account-profile-details > div { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid #f1f5f9; }
+.account-profile-details dt { color: #64748b; font-size: 11px; }
+.account-profile-details dd { margin: 0; overflow-wrap: anywhere; color: #0f172a; font-size: 13px; font-weight: 650; }
+@media (max-width: 720px) {
+  .app-shell .app-header {
+    height: auto !important;
+    min-height: 64px !important;
+    margin: 0 -14px !important;
+    padding: 8px 14px !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+  .app-shell .app-header > .brand {
+    min-width: 0;
+    flex: 0 1 180px;
+    gap: 9px;
+  }
+  .app-shell .app-header > .brand > span { min-width: 0; }
+  .app-shell .app-header > .brand strong { overflow-wrap: anywhere; }
+  .app-shell .user-panel {
+    width: auto !important;
+    min-width: 0;
+    flex: 1 1 300px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px !important;
+  }
+  .app-shell .outlet-active-pill {
+    max-width: min(42vw, 190px);
+    min-width: 0;
+    padding: 6px 9px;
+    font-size: 10px;
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
+  }
+  .app-shell .reference-notification-button {
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+  }
+  .app-shell .language-control select { width: 40px; min-height: 32px; }
+  .app-shell .user-menu > .user-menu-trigger { width: min(240px, 58vw); min-width: 150px; }
+  .app-shell .navigation {
+    scrollbar-width: none;
+  }
+  .app-shell .navigation::-webkit-scrollbar { display: none; }
+  .app-shell .navigation > button,
+  .app-shell .navigation .nav-dropdown > summary {
+    flex: 0 0 auto;
+    min-height: 38px;
+    padding: 8px 10px;
+    white-space: nowrap;
+  }
+  .app-shell .navigation .nav-section-label { display: none; }
+}
+@media (max-width: 480px) {
+  .app-shell .app-header > .brand { flex: 1 0 100%; }
+  .app-shell .user-panel { flex: 1 1 100%; justify-content: flex-start; }
+}
 .catalog-recipe-used {
   border-color: #54a66b !important;
   background: #e2f5e8 !important;
@@ -4442,6 +4862,10 @@ onUnmounted(() => {
 }
 
 @media (max-width: 480px) {
+  .catalog-page .catalog-add { grid-template-columns: 1fr; }
+  .catalog-page .catalog-add button { width: 100%; }
+  .catalog-page .save-row { align-items: stretch; flex-direction: column; }
+  .catalog-page .save-row button { width: 100%; }
   .login-session-warning-actions {
     flex-direction: column-reverse;
   }

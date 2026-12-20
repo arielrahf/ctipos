@@ -17,6 +17,7 @@ test("bookkeeping date ranges use inclusive Jakarta dates and exclusive UTC end 
     dates: ["2026-11-11", "2026-11-12", "2026-11-13"]
   });
   assert.equal(getJakartaDate(new Date("2026-11-10T17:30:00.000Z")), "2026-11-11");
+  assert.equal(getJakartaDate("invalid timestamp"), "");
   assert.throws(() => getBookkeepingDateRange("2026-02-30", "2026-03-01"));
   assert.throws(() => getBookkeepingDateRange("2026-11-12", "2026-11-11"));
 });

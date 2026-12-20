@@ -21,6 +21,7 @@ const loading = ref(false);
 const saving = ref(false);
 const errorMessage = ref("");
 const statusMessage = ref("");
+const showForm = ref(false);
 watchForToast(errorMessage);
 
 function createEmptyForm() {
@@ -189,6 +190,7 @@ function promotionDescription(promotion) {
 
 function editPromotion(promotion) {
   editingId.value = promotion.id;
+  showForm.value = true;
   form.value = {
     code: promotion.code,
     title: promotion.title,
@@ -212,6 +214,7 @@ function editPromotion(promotion) {
 
 function resetForm() {
   editingId.value = null;
+  showForm.value = false;
   form.value = createEmptyForm();
   errorMessage.value = "";
   statusMessage.value = "";
@@ -324,9 +327,20 @@ onBeforeUnmount(() => {
           {{ translate("Buat kode diskon dan promo. Promo hadiah dipilih kasir dari produk yang masuk daftar hadiah.") }}
         </p>
       </div>
-      <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadData">
-        {{ loading ? translate("Memuat...") : translate("Muat ulang") }}
-      </button>
+      <div class="discount-promo-heading-actions">
+        <button class="secondary-button" type="button" :disabled="loading || saving" @click="loadData">
+          {{ loading ? translate("Memuat...") : translate("Muat ulang") }}
+        </button>
+        <button
+          v-if="editable && !showForm"
+          class="primary-button"
+          type="button"
+          :disabled="loading || saving"
+          @click="showForm = true"
+        >
+          {{ translate("Tambah Diskon/Promo") }}
+        </button>
+      </div>
     </div>
 
     <p v-if="!editable" class="notice discount-promo-readonly-notice" role="status">
@@ -335,11 +349,16 @@ onBeforeUnmount(() => {
     <p v-if="errorMessage" class="notice error-notice" role="alert">{{ translate(errorMessage) }}</p>
     <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
 
-    <section v-if="editable" class="card discount-promo-form-card">
+    <section v-if="editable && showForm" class="card discount-promo-form-card">
       <div class="discount-promo-form-heading">
         <h2>{{ translate(editingId ? "Ubah Diskon/Promo" : "Tambah Diskon/Promo") }}</h2>
-        <button v-if="editingId" class="secondary-button" type="button" :disabled="saving" @click="resetForm">
-          {{ translate("Batal ubah") }}
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="saving"
+          @click="editingId ? resetForm() : showForm = false"
+        >
+          {{ translate(editingId ? "Batal ubah" : "Tutup") }}
         </button>
       </div>
       <form class="discount-promo-form" @submit.prevent="savePromotion">
@@ -465,40 +484,60 @@ onBeforeUnmount(() => {
         <h2>{{ translate("Daftar Diskon/Promo") }}</h2>
         <span>{{ promotions.length }} {{ translate("kode") }}</span>
       </div>
-      <p v-if="loading && !promotions.length" class="muted">{{ translate("Memuat daftar Diskon/Promo...") }}</p>
-      <p v-else-if="!promotions.length" class="muted">{{ translate("Belum ada kode Diskon/Promo.") }}</p>
-      <div v-else class="discount-promo-list">
-        <article v-for="promotion in promotions" :key="promotion.id" class="discount-promo-entry">
-          <div class="discount-promo-entry-content">
-            <div class="discount-promo-code-line">
-              <strong>{{ promotion.code }}</strong>
-              <span :class="{ inactive: !promotion.is_active }">
-                {{ translate(promotion.is_active ? "Aktif" : "Nonaktif") }}
-              </span>
-            </div>
-            <h3>{{ promotion.title }}</h3>
-            <p>{{ promotionTypeLabel(promotion.promotion_type) }}</p>
-            <p class="muted">{{ promotionDescription(promotion) }}</p>
-          </div>
-          <div v-if="editable" class="discount-promo-entry-actions">
-            <button class="secondary-button" type="button" :disabled="saving" @click="editPromotion(promotion)">
-              {{ translate("Ubah") }}
-            </button>
-            <button class="discount-promo-delete" type="button" :disabled="saving" @click="deletePromotion(promotion)">
-              {{ translate("Hapus") }}
-            </button>
-          </div>
-        </article>
+      <div class="discount-promo-table-wrap">
+        <table class="discount-promo-table">
+          <thead>
+            <tr>
+              <th>{{ translate("Kode") }}</th>
+              <th>{{ translate("Nama") }}</th>
+              <th>{{ translate("Jenis") }}</th>
+              <th>{{ translate("Status") }}</th>
+              <th v-if="editable" class="discount-promo-actions-header">{{ translate("Aksi") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="loading && !promotions.length">
+              <td :colspan="editable ? 5 : 4" class="discount-promo-table-empty">{{ translate("Memuat daftar Diskon/Promo...") }}</td>
+            </tr>
+            <tr v-else-if="!promotions.length">
+              <td :colspan="editable ? 5 : 4" class="discount-promo-table-empty">{{ translate("Belum ada kode Diskon/Promo.") }}</td>
+            </tr>
+            <tr v-for="promotion in promotions" v-else :key="promotion.id">
+              <td>
+                <span class="discount-promo-code">{{ promotion.code }}</span>
+              </td>
+              <td class="discount-promo-name">{{ promotion.title }}</td>
+              <td class="discount-promo-description">
+                <strong>{{ promotionTypeLabel(promotion.promotion_type) }}</strong>
+                <span>{{ promotionDescription(promotion) }}</span>
+              </td>
+              <td>
+                <span class="discount-promo-status" :class="{ inactive: !promotion.is_active }">
+                  {{ translate(promotion.is_active ? "Aktif" : "Nonaktif") }}
+                </span>
+              </td>
+              <td v-if="editable" class="discount-promo-row-actions">
+                <button class="secondary-button" type="button" :disabled="saving" @click="editPromotion(promotion)">
+                  {{ translate("Ubah") }}
+                </button>
+                <button class="discount-promo-delete" type="button" :disabled="saving" @click="deletePromotion(promotion)">
+                  {{ translate("Hapus") }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
   </section>
 </template>
 
 <style scoped>
-.discount-promo-page { display: grid; gap: 14px; }
+.discount-promo-page { display: grid; gap: 18px; }
 .discount-promo-page h2, .discount-promo-page h3 { margin: 0; }
 .discount-promo-page h2 { font-size: 17px; }
-.discount-promo-form-card, .discount-promo-list-card { margin-bottom: 0; }
+.discount-promo-form-card, .discount-promo-list-card { margin: 0; }
+.discount-promo-heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .discount-promo-form-heading, .discount-promo-list-heading, .discount-promo-tiers-heading {
   display: flex;
   align-items: center;
@@ -560,29 +599,60 @@ onBeforeUnmount(() => {
 }
 .discount-promo-form-actions { display: flex; justify-content: flex-end; }
 .discount-promo-form-actions button { min-height: 42px; }
-.discount-promo-entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 14px 0;
-  border-top: 1px solid #edf1f0;
+.discount-promo-table-wrap { overflow-x: auto; }
+.discount-promo-table { width: 100%; min-width: 720px; border-collapse: collapse; text-align: left; }
+.discount-promo-table th {
+  padding: 12px 14px;
+  border-bottom: 1px solid #e8e1d8;
+  background: #f7f3ed;
+  color: #6f665d;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
 }
-.discount-promo-entry-content { min-width: 0; }
-.discount-promo-entry-content h3 { margin-top: 4px; font-size: 15px; }
-.discount-promo-entry-content p { margin: 5px 0 0; font-size: 12px; }
-.discount-promo-code-line { display: flex; align-items: center; gap: 8px; }
-.discount-promo-code-line span {
-  padding: 3px 8px;
-  border-radius: 20px;
-  background: #e8f4ee;
-  color: #276247;
+.discount-promo-table th:first-child, .discount-promo-table td:first-child { padding-left: 18px; }
+.discount-promo-table th:last-child, .discount-promo-table td:last-child { padding-right: 18px; }
+.discount-promo-table td {
+  padding: 14px;
+  border-bottom: 1px solid #eee9e2;
+  color: #53615c;
+  font-size: 12px;
+  vertical-align: middle;
+}
+.discount-promo-table tbody tr:last-child td { border-bottom: 0; }
+.discount-promo-table tbody tr:hover { background: #fcfaf7; }
+.discount-promo-table-empty { padding: 24px !important; color: #74828a !important; text-align: center; }
+.discount-promo-code {
+  display: inline-block;
+  padding: 5px 9px;
+  border: 1px solid #e5ddd3;
+  border-radius: 8px;
+  background: #f6f1eb;
+  color: #49382d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 800;
 }
-.discount-promo-code-line span.inactive { background: #ecefed; color: #65716c; }
-.discount-promo-entry-actions { display: flex; flex: 0 0 auto; gap: 7px; }
-.discount-promo-entry-actions button { min-height: 38px; }
+.discount-promo-name { color: #23332d !important; font-weight: 700; }
+.discount-promo-description { min-width: 240px; }
+.discount-promo-description strong, .discount-promo-description span { display: block; }
+.discount-promo-description strong { color: #16735f; font-size: 11px; }
+.discount-promo-description span { margin-top: 4px; color: #74828a; line-height: 1.5; }
+.discount-promo-status {
+  display: inline-flex;
+  padding: 4px 9px;
+  border: 1px solid #cfe7d8;
+  border-radius: 999px;
+  background: #eef7f1;
+  color: #276247;
+  font-size: 10px;
+  font-weight: 750;
+}
+.discount-promo-status.inactive { border-color: #e1e4e2; background: #f0f2f1; color: #65716c; }
+.discount-promo-actions-header, .discount-promo-row-actions { text-align: right; white-space: nowrap; }
+.discount-promo-row-actions .secondary-button { min-height: 34px; padding: 6px 10px; }
+.discount-promo-row-actions button + button { margin-left: 5px; }
 .discount-promo-readonly .discount-promo-list-card { background: #f3f5f4; }
 .discount-promo-readonly-notice { color: #59645f; background: #eef1ef; border-color: #dce2df; }
 @media (max-width: 640px) {
@@ -590,7 +660,6 @@ onBeforeUnmount(() => {
   .discount-promo-wide { grid-column: auto; }
   .discount-promo-tier { grid-template-columns: 1fr 1fr; }
   .discount-promo-remove-tier { grid-column: 1 / -1; }
-  .discount-promo-entry { align-items: flex-start; }
-  .discount-promo-entry-actions { flex-direction: column; }
+  .discount-promo-heading-actions { justify-content: flex-start; }
 }
 </style>

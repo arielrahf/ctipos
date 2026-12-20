@@ -867,6 +867,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.categories-page > .section-heading { align-items: flex-end; }
+.categories-page > .section-heading h1 { color: #0f172a; font-size: clamp(24px, 3vw, 30px); letter-spacing: -.045em; }
+.categories-page > .section-heading .eyebrow { color: #047857; font-size: 11px; letter-spacing: .13em; }
+.categories-page .card { border-color: #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
 .category-create-card, .category-list-card { margin-bottom: 14px; }
 .category-create-card h2, .category-list-heading h2 { margin: 0; font-size: 17px; }
 .category-form {

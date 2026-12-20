@@ -303,11 +303,15 @@ function saveInventoryMode() {
 
 <style scoped>
 .outlet-profile-page { display: grid; gap: 16px; }
+.outlet-profile-page > .section-heading { align-items: flex-end; }
+.outlet-profile-page > .section-heading h1 { color: #0f172a; font-size: clamp(24px, 3vw, 30px); letter-spacing: -.045em; }
+.outlet-profile-page > .section-heading .eyebrow { color: #047857; font-size: 11px; letter-spacing: .13em; }
+.outlet-profile-page .card { border-color: #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
 .outlet-profile-current { align-self: center; color: #075b4c; }
 .outlet-profile-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr); gap: 16px; align-items: start; }
 .outlet-profile-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
-.outlet-profile-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid #d7e3e1; border-radius: 10px; background: #fff; color: #23332d; text-align: left; cursor: pointer; }
-.outlet-profile-option.active { border-color: #16866f; background: #f0faf6; box-shadow: 0 0 0 1px #16866f; }
+.outlet-profile-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; color: #0f172a; text-align: left; cursor: pointer; }
+.outlet-profile-option.active { border-color: #059669; background: #ecfdf5; box-shadow: 0 0 0 1px #059669; }
 .outlet-profile-option img { width: 48px; height: 40px; flex: 0 0 auto; object-fit: contain; }
 .outlet-profile-default-logo { object-fit: cover !important; object-position: center; }
 .outlet-profile-option span { display: grid; min-width: 0; gap: 3px; }

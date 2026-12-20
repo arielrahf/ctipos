@@ -1,0 +1,470 @@
+.kasir-page.kasir-view-reservations .kasir-main-content > .reservations-page {
+  width: min(100%, 1320px);
+  gap: 24px;
+  padding: clamp(20px, 3vw, 36px);
+}
+
+.kasir-page.kasir-view-reservations .reservations-heading {
+  padding: clamp(20px, 3vw, 30px);
+  border: 1px solid #dce9e5;
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 100% 0, rgb(13 148 116 / 10%), transparent 18rem),
+    #fff;
+  box-shadow: 0 12px 32px rgb(15 45 39 / 6%);
+}
+
+.kasir-page.kasir-view-reservations .reservations-heading h1 {
+  color: #172a33;
+  font-size: clamp(26px, 3vw, 34px);
+  letter-spacing: -.035em;
+}
+
+.kasir-page.kasir-view-reservations .reservations-section {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 14px;
+}
+
+.kasir-page.kasir-view-reservations .reservations-section > h2 {
+  grid-column: 1 / -1;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e4ece9;
+  color: #253b3a;
+  font-size: 17px;
+}
+
+.kasir-page.kasir-view-reservations .reservation-card {
+  gap: 17px;
+  padding: 20px;
+  border-color: #e0eae7;
+  border-radius: 18px;
+  box-shadow: 0 9px 26px rgb(22 57 51 / 6%);
+  transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+.kasir-page.kasir-view-reservations .reservation-card:hover {
+  transform: translateY(-2px);
+  border-color: #b7d7cc;
+  box-shadow: 0 15px 32px rgb(22 57 51 / 10%);
+}
+
+.kasir-page.kasir-view-reservations .reservation-details {
+  gap: 8px;
+}
+
+.kasir-page.kasir-view-reservations .reservation-details > span {
+  padding: 6px 10px;
+  border: 1px solid #e4efeb;
+  border-radius: 999px;
+  background: #f5faf8;
+  color: #46635b;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.kasir-page.kasir-view-reservations .reservation-deposit {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 9px;
+}
+
+.kasir-page.kasir-view-reservations .reservation-deposit > span {
+  padding: 11px 12px;
+  border: 1px solid #e7eeec;
+  border-radius: 12px;
+  background: #f8faf9;
+  line-height: 1.45;
+}
+
+.kasir-page.kasir-view-reservations .reservation-progress-track {
+  height: 9px;
+  background: #e8f0ed;
+}
+
+.kasir-page.kasir-view-reservations .reservation-progress-track span {
+  background: linear-gradient(90deg, #0f766e, #34a987);
+}
+
+.kasir-page.kasir-view-reservations .reservation-card-actions button,
+.kasir-page.kasir-view-reservations .reservation-form-panel footer button {
+  min-height: 40px;
+  border-radius: 10px;
+  transition: background .16s ease, border-color .16s ease, transform .16s ease;
+}
+
+.kasir-page.kasir-view-reservations .reservation-card-actions button:hover,
+.kasir-page.kasir-view-reservations .reservation-form-panel footer button:hover {
+  transform: translateY(-1px);
+  border-color: #a9c8bf;
+  background: #f4faf7;
+}
+
+.kasir-page.kasir-view-history .kasir-main-content > .kasir-orders,
+.kasir-page.kasir-view-shift .kasir-main-content > .kasir-orders,
+.kasir-page.kasir-view-settings .kasir-main-content > .kasir-orders {
+  width: min(100% - 40px, 1440px);
+  margin: 22px auto;
+  padding: clamp(20px, 2.5vw, 30px);
+  border-color: #e1e9e7;
+  border-radius: 20px;
+  box-shadow: 0 12px 32px rgb(22 44 40 / 5%);
+}
+
+.kasir-page.kasir-view-history .kasir-subheading,
+.kasir-page.kasir-view-shift .kasir-subheading,
+.kasir-page.kasir-view-settings .kasir-subheading {
+  align-items: center;
+  flex-direction: row;
+  gap: 18px;
+  margin-bottom: 22px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #e8eeec;
+}
+
+.kasir-page.kasir-view-history .kasir-subheading h2,
+.kasir-page.kasir-view-shift .kasir-subheading h2,
+.kasir-page.kasir-view-settings .kasir-subheading h2 {
+  color: #192f35;
+  font-size: clamp(23px, 2.5vw, 30px);
+  letter-spacing: -.035em;
+}
+
+.kasir-page.kasir-view-history .kasir-subheading p,
+.kasir-page.kasir-view-shift .kasir-subheading p,
+.kasir-page.kasir-view-settings .kasir-subheading p {
+  margin-top: 6px;
+  color: #718087;
+  font-size: 13px;
+}
+
+.kasir-page.kasir-view-history .kasir-refresh,
+.kasir-page.kasir-view-shift .kasir-refresh {
+  min-height: 42px;
+  padding: 0 15px;
+  border: 1px solid #d5e4df;
+  border-radius: 11px;
+  background: #f8fbfa;
+  color: #176b58;
+  font-weight: 750;
+  transition: background .16s ease, border-color .16s ease;
+}
+
+.kasir-page.kasir-view-history .kasir-refresh:hover:not(:disabled),
+.kasir-page.kasir-view-shift .kasir-refresh:hover:not(:disabled) {
+  border-color: #a9cdc0;
+  background: #edf7f3;
+}
+
+.kasir-page.kasir-view-history .kasir-date-filter {
+  display: flex;
+  width: fit-content;
+  min-width: min(100%, 340px);
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 18px;
+  padding: 9px 12px;
+  border: 1px solid #e2ebe8;
+  border-radius: 13px;
+  background: #f8fbfa;
+  color: #587069;
+}
+
+.kasir-page.kasir-view-history .kasir-date-filter input {
+  min-height: 40px;
+  border-color: #dce7e3;
+  border-radius: 9px;
+}
+
+.kasir-page.kasir-view-history .kasir-table-wrap,
+.kasir-page.kasir-view-shift .kasir-table-wrap {
+  border-color: #e2eae8;
+  border-radius: 15px;
+  box-shadow: 0 5px 16px rgb(22 44 40 / 4%);
+}
+
+.kasir-page.kasir-view-history .kasir-table,
+.kasir-page.kasir-view-shift .kasir-table {
+  min-width: 700px;
+}
+
+.kasir-page.kasir-view-history .kasir-table th,
+.kasir-page.kasir-view-shift .kasir-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 14px 13px;
+  background: #f4f8f6;
+  color: #63766f;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+
+.kasir-page.kasir-view-history .kasir-table td,
+.kasir-page.kasir-view-shift .kasir-table td {
+  padding: 14px 13px;
+  color: #33464b;
+  font-size: 12px;
+}
+
+.kasir-page.kasir-view-history .kasir-table tbody tr,
+.kasir-page.kasir-view-shift .kasir-table tbody tr {
+  transition: background .14s ease;
+}
+
+.kasir-page.kasir-view-history .kasir-table tbody tr:hover,
+.kasir-page.kasir-view-shift .kasir-table tbody tr:hover {
+  background: #f6faf8;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-management {
+  gap: 18px;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-start,
+.kasir-page.kasir-view-shift .kasir-shift-started {
+  gap: 14px;
+  padding: 20px;
+  border-color: #dceae5;
+  border-radius: 17px;
+  background:
+    radial-gradient(circle at 100% 0, rgb(13 148 116 / 9%), transparent 17rem),
+    #f6faf8;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-start label {
+  min-width: min(100%, 240px);
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-started strong {
+  color: #193b35;
+  font-size: 15px;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-started p {
+  line-height: 1.55;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-history {
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid #e4ece9;
+  border-radius: 17px;
+  background: #fbfcfc;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-history-heading h3 {
+  color: #263d3b;
+  font-size: 17px;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-option {
+  gap: 13px;
+  padding: 14px;
+  border-color: #e1eae7;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 4px 14px rgb(22 44 40 / 3%);
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-option.selected {
+  border-color: #79b9a2;
+  background: #f5fbf8;
+  box-shadow: 0 0 0 3px rgb(15 118 110 / 8%);
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-option-details {
+  gap: 16px;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-cash > span,
+.kasir-page.kasir-view-shift .kasir-shift-stats > div {
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid #e5eeeb;
+  border-radius: 12px;
+  background: #f8fbfa;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-cash {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 9px;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-stats {
+  gap: 9px;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-stats > div {
+  background: #fff;
+}
+
+.kasir-page.kasir-view-shift .kasir-shift-stats strong {
+  font-size: clamp(18px, 2vw, 23px);
+}
+
+.kasir-page.kasir-view-settings .kasir-settings {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.kasir-page.kasir-view-settings .kasir-settings > .kasir-subheading {
+  grid-column: 1 / -1;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card {
+  align-content: start;
+  justify-items: stretch;
+  gap: 14px;
+  padding: 21px;
+  border-color: #e0e9e6;
+  border-radius: 17px;
+  background: #fff;
+  box-shadow: 0 7px 22px rgb(22 44 40 / 4%);
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card:first-of-type {
+  grid-column: 1 / -1;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card h3 {
+  color: #203a38;
+  font-size: 16px;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card h4 {
+  color: #75847f;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card p {
+  line-height: 1.55;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card button {
+  min-height: 40px;
+  border-color: #dce7e3;
+  border-radius: 10px;
+  transition: background .15s ease, border-color .15s ease;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card button:hover:not(:disabled) {
+  border-color: #a9cdc0;
+  background: #f2f8f5;
+}
+
+.kasir-page.kasir-view-settings .kasir-setting-card button.kasir-checkout {
+  background: #14765f;
+}
+
+.kasir-page.kasir-view-settings .kasir-printer-connected article,
+.kasir-page.kasir-view-settings .kasir-printer-discovery-list article {
+  border-color: #e3ebe8;
+  border-radius: 12px;
+  background: #f9fbfa;
+}
+
+.kasir-page.kasir-view-settings .kasir-printer-connected article > span {
+  gap: 5px;
+}
+
+@media (min-width: 1101px) {
+  .kasir-page:not(.kasir-menu-view):not(.kasir-payment-view) > .kasir-main-content {
+    height: calc(100dvh - 64px) !important;
+    min-height: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior-y: contain;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .kasir-page:not(.kasir-menu-view):not(.kasir-payment-view) > .kasir-main-content::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+.kasir-page:not(.kasir-menu-view):not(.kasir-payment-view) .kasir-table-wrap {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.kasir-page:not(.kasir-menu-view):not(.kasir-payment-view) .kasir-table-wrap::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+@media (max-width: 760px) {
+  .kasir-page.kasir-view-reservations .kasir-main-content > .reservations-page {
+    gap: 18px;
+    padding: 16px;
+  }
+
+  .kasir-page.kasir-view-reservations .reservations-heading {
+    align-items: stretch;
+    border-radius: 17px;
+  }
+
+  .kasir-page.kasir-view-reservations .reservations-heading .reservations-primary {
+    width: 100%;
+  }
+
+  .kasir-page.kasir-view-history .kasir-main-content > .kasir-orders,
+  .kasir-page.kasir-view-shift .kasir-main-content > .kasir-orders,
+  .kasir-page.kasir-view-settings .kasir-main-content > .kasir-orders {
+    width: calc(100% - 24px);
+    margin: 12px auto;
+    padding: 17px;
+    border-radius: 16px;
+  }
+
+  .kasir-page.kasir-view-history .kasir-subheading,
+  .kasir-page.kasir-view-shift .kasir-subheading,
+  .kasir-page.kasir-view-settings .kasir-subheading {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .kasir-page.kasir-view-history .kasir-refresh,
+  .kasir-page.kasir-view-shift .kasir-refresh {
+    width: 100%;
+  }
+
+  .kasir-page.kasir-view-history .kasir-date-filter {
+    width: 100%;
+    min-width: 0;
+    align-items: stretch;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .kasir-page.kasir-view-settings .kasir-settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kasir-page.kasir-view-settings .kasir-settings > .kasir-subheading,
+  .kasir-page.kasir-view-settings .kasir-setting-card:first-of-type {
+    grid-column: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kasir-page.kasir-view-reservations .reservation-card,
+  .kasir-page.kasir-view-reservations .reservation-card-actions button,
+  .kasir-page.kasir-view-reservations .reservation-form-panel footer button,
+  .kasir-page.kasir-view-history .kasir-refresh,
+  .kasir-page.kasir-view-shift .kasir-refresh,
+  .kasir-page.kasir-view-history .kasir-table tbody tr,
+  .kasir-page.kasir-view-shift .kasir-table tbody tr,
+  .kasir-page.kasir-view-settings .kasir-setting-card button {
+    transition: none;
+  }
+}

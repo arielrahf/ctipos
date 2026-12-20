@@ -1585,22 +1585,63 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="page-section">
-    <div class="section-heading">
+  <section class="page-section schedule-page">
+    <header class="section-heading schedule-page-heading">
       <div>
         <p class="eyebrow">{{ translate("PENJADWALAN TIM") }}</p>
         <h1>{{ translate("Jadwal Shift") }}</h1>
         <p class="muted">{{ translate("Lihat jadwal shift mingguan.") }}</p>
       </div>
-      <button
-        class="secondary-button"
-        type="button"
-        :disabled="pending || saving || hasUnsavedChanges || isPendingPreview"
-        @click="loadSchedule()"
+      <div class="schedule-page-toolbar">
+        <button
+          class="secondary-button"
+          type="button"
+          :disabled="pending || saving || hasUnsavedChanges || isPendingPreview"
+          @click="loadSchedule()"
+        >
+          {{ translate("Muat ulang") }}
+        </button>
+        <button
+          v-if="canManage && isPendingPreview && displayedSchedule && !pending && dates.length === 7"
+          class="primary-button"
+          type="button"
+          :disabled="saving"
+          @click="saveSchedule"
+        >
+          {{ saving ? translate("Mengirim jadwal...") : translate("Submit Jadwal Excel") }}
+        </button>
+        <template v-else-if="canManage && hasUnsavedChanges && displayedSchedule && !pending && dates.length === 7">
+          <button class="primary-button" type="button" :disabled="saving" @click="saveAllChanges">
+            {{ saving ? translate("Menyimpan...") : translate("Simpan Semua Perubahan") }}
+          </button>
+          <button class="secondary-button" type="button" :disabled="saving || pending" @click="loadSchedule({ discardChanges: true })">
+            {{ translate("Batalkan Perubahan") }}
+          </button>
+        </template>
+      </div>
+    </header>
+
+    <section
+      v-if="shiftTemplateEntries.length"
+      class="card schedule-shift-legend"
+      :aria-label="translate('Rincian Jam Shift')"
+    >
+      <span
+        v-for="([code, template], index) in shiftTemplateEntries"
+        :key="code"
+        class="schedule-legend-chip"
+        :class="`schedule-legend-chip--${index % 3}`"
       >
-        {{ translate("Muat ulang") }}
-      </button>
-    </div>
+        <strong>{{ template.label }}</strong>
+        <small>
+          {{ code }} ·
+          {{ template.sessions.map(session => `${formatShiftTime(session.start)}–${formatShiftTime(session.end)}`).join(", ") }}
+        </small>
+      </span>
+      <span class="schedule-legend-chip schedule-legend-chip--off">
+        <strong>OFF</strong>
+      </span>
+    </section>
 
     <section v-if="canManage" class="card schedule-settings">
       <header class="schedule-settings-heading">
@@ -2010,7 +2051,23 @@ onUnmounted(() => {
       </p>
     </section>
     <section class="card schedule-card">
-      <h2>{{ translate(isPendingPreview ? "Pratinjau Jadwal" : "Jadwal Mingguan") }}</h2>
+      <header class="schedule-card-heading">
+        <div>
+          <h2>{{ translate(isPendingPreview ? "Pratinjau Jadwal" : "Jadwal Mingguan") }}</h2>
+        </div>
+        <label v-if="displayedSchedule && !pending && dates.length === 7 && availableWeeks.length > 1" class="schedule-week-picker">
+          {{ translate("Pilih minggu") }}
+          <select
+            :value="selectedWeekStart"
+            :disabled="pending || saving || hasUnsavedChanges || manualScheduleSaving"
+            @change="loadSchedule({ weekStart: $event.target.value })"
+          >
+            <option v-for="week in availableWeeks" :key="week.week_start" :value="week.week_start">
+              {{ dateLabel(week.week_start) }} – {{ dateLabel(week.week_end) }}
+            </option>
+          </select>
+        </label>
+      </header>
       <div v-if="canManage" class="schedule-manual-create">
         <button
           class="secondary-button"
@@ -2079,18 +2136,6 @@ onUnmounted(() => {
       <p v-else-if="!displayedSchedule" class="muted">{{ translate("Belum ada jadwal tersimpan.") }}</p>
       <p v-if="isTester" class="muted">{{ translate("Testing membaca jadwal bersama dari Admin; perubahan data inventory uji tetap lokal.") }}</p>
       <div v-if="displayedSchedule && !pending && dates.length === 7" class="schedule-table-scroll">
-        <label v-if="availableWeeks.length > 1" class="schedule-week-picker">
-          {{ translate("Pilih minggu") }}
-          <select
-            :value="selectedWeekStart"
-            :disabled="pending || saving || hasUnsavedChanges || manualScheduleSaving"
-            @change="loadSchedule({ weekStart: $event.target.value })"
-          >
-            <option v-for="week in availableWeeks" :key="week.week_start" :value="week.week_start">
-              {{ dateLabel(week.week_start) }} – {{ dateLabel(week.week_end) }}
-            </option>
-          </select>
-        </label>
         <p class="muted">{{ dateLabel(displayedSchedule.week_start) }} – {{ dateLabel(displayedSchedule.week_end) }}</p>
         <p v-if="displayedSchedule.schedule?.manual_period" class="muted">
           {{ translate("Rentang jadwal manual:") }}
@@ -2137,8 +2182,13 @@ onUnmounted(() => {
         <div class="schedule-table-frame">
           <table class="schedule-table">
             <thead>
-              <tr><th rowspan="2">{{ translate(canManage ? "Nama / Akun" : "Nama") }}</th><th rowspan="2">{{ translate("Divisi") }}</th><th v-for="(date, index) in dates" :key="`day-${date}`">{{ translate(["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index]) }}</th></tr>
-              <tr><th v-for="date in dates" :key="date">{{ dateLabel(date) }}</th></tr>
+              <tr>
+                <th>{{ translate(canManage ? "Nama / Akun" : "Nama") }} <small>{{ translate("Divisi") }}</small></th>
+                <th v-for="(date, index) in dates" :key="date">
+                  <span>{{ translate(["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][index]) }}</span>
+                  <small>{{ dateLabel(date) }}</small>
+                </th>
+              </tr>
             </thead>
             <tbody>
               <tr
@@ -2146,13 +2196,13 @@ onUnmounted(() => {
                 :key="`${employee.name}-${index}`"
                 :style="divisionRowStyle(employee.division)"
               >
-                <td>
+                <td class="schedule-employee-cell">
                   <div v-if="canManage && !isPendingPreview" class="schedule-account-picker">
-                    <span class="schedule-account-display">{{ selectedAccountDisplayName(employee) }}</span>
                     <select
                       class="schedule-account-select"
                       :value="employee.account_id || ''"
                       :aria-label="`${translate('Akun untuk')} ${employee.name}`"
+                      :title="selectedAccountDisplayName(employee)"
                       :disabled="saving || !accounts.length"
                       @change="saveEmployeeAccount(index, $event.target.value, $event.target)"
                     >
@@ -2167,14 +2217,14 @@ onUnmounted(() => {
                         {{ accountOptionLabel(account) }}
                       </option>
                     </select>
-                    <small v-if="hasAccountRoleMismatch(employee)" class="schedule-account-error">
-                      {{ translate("Role akun") }} {{ accounts.find(account => account.id === employee.account_id)?.role }}
-                      {{ translate("tidak cocok dengan divisi jadwal") }} {{ employee.division }}.
-                    </small>
                   </div>
                   <span v-else class="schedule-employee-name">{{ employee.name }}</span>
+                  <small class="schedule-division-name">{{ employee.division }}</small>
+                  <small v-if="canManage && !isPendingPreview && hasAccountRoleMismatch(employee)" class="schedule-account-error">
+                    {{ translate("Role akun") }} {{ accounts.find(account => account.id === employee.account_id)?.role }}
+                    {{ translate("tidak cocok dengan divisi jadwal") }} {{ employee.division }}.
+                  </small>
                 </td>
-                <td>{{ employee.division }}</td>
                 <td
                   v-for="date in dates"
                   :key="date"
@@ -2226,19 +2276,6 @@ onUnmounted(() => {
               </tr>
             </tbody>
           </table>
-        </div>
-        <div v-if="canManage && isPendingPreview" class="schedule-save-actions">
-          <button class="primary-button" type="button" :disabled="saving" @click="saveSchedule">
-            {{ saving ? translate("Mengirim jadwal...") : translate("Submit Jadwal Excel") }}
-          </button>
-        </div>
-        <div v-if="canManage && hasUnsavedChanges" class="schedule-save-actions">
-          <button class="primary-button" type="button" :disabled="saving" @click="saveAllChanges">
-            {{ saving ? translate("Menyimpan...") : translate("Simpan Semua Perubahan") }}
-          </button>
-          <button class="secondary-button" type="button" :disabled="saving || pending" @click="loadSchedule({ discardChanges: true })">
-            {{ translate("Batalkan Perubahan") }}
-          </button>
         </div>
       </div>
     </section>
@@ -2382,6 +2419,49 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.page-section.schedule-page { display: flex; flex-direction: column; gap: 18px; padding-bottom: 48px; }
+.schedule-page > * { order: 3; }
+.schedule-page > .schedule-page-heading { order: 0; margin-bottom: 0; }
+.schedule-page > .schedule-shift-legend { order: 1; }
+.schedule-page > .schedule-card { order: 2; }
+.schedule-page > .schedule-shift-overview { order: 4; }
+.schedule-page-heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+.schedule-page-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.schedule-shift-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px; }
+.schedule-legend-chip { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; min-height: 34px; padding: 6px 11px; border: 1px solid #d5e9df; border-radius: 999px; background: #eaf5ef; color: #315f50; font-size: 12px; }
+.schedule-legend-chip strong { font-weight: 750; }
+.schedule-legend-chip small { color: inherit; opacity: .84; font-size: 11px; }
+.schedule-legend-chip--1 { border-color: #f0dfb8; background: #fff5df; color: #805d20; }
+.schedule-legend-chip--2 { border-color: #34443e; background: #34443e; color: #fff; }
+.schedule-legend-chip--off { border-color: #e1e6e3; background: #f3f5f4; color: #65756f; }
+.schedule-card { display: grid; gap: 12px; padding: 0; overflow: hidden; }
+.schedule-card-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 18px; border-bottom: 1px solid #e1e9e9; background: #fff; }
+.schedule-card-heading h2 { margin: 0; }
+.schedule-card-heading .schedule-week-picker { margin: 0; }
+.schedule-card > .schedule-manual-create,
+.schedule-card > .muted,
+.schedule-card > .schedule-table-scroll { margin-right: 18px; margin-left: 18px; }
+.schedule-card > .schedule-manual-create { margin-top: 0; }
+.schedule-card > .schedule-table-scroll { margin-bottom: 18px; }
+.schedule-card > .schedule-manual-create + .muted { margin-top: 0; }
+.schedule-card > .schedule-manual-create + .schedule-manual-form { margin-right: 18px; margin-left: 18px; }
+.schedule-table-scroll { margin-top: 0; }
+.schedule-table-frame { border-color: #e3ded3; border-radius: 12px; }
+.schedule-table { min-width: 910px; }
+.schedule-table th:first-child, .schedule-table td:first-child { width: 220px; }
+.schedule-table th:nth-child(n + 2), .schedule-table td:nth-child(n + 2) { width: 98px; }
+.schedule-table th { background: #f5f2eb; color: #635e55; text-align: center; }
+.schedule-table th:first-child { text-align: left; }
+.schedule-table th span, .schedule-table th small { display: block; }
+.schedule-table th small { margin-top: 3px; color: #807a70; font-size: 10px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.schedule-table tbody tr:hover td { filter: brightness(.985); }
+.schedule-table .schedule-employee-cell { padding: 10px 12px; }
+.schedule-employee-cell .schedule-account-picker { width: 100%; }
+.schedule-employee-cell .schedule-account-picker select { min-height: 34px; }
+.schedule-employee-name { color: #293d45; font-weight: 650; }
+.schedule-division-name { display: block; margin-top: 3px; color: #77766f; font-size: 11px; }
+.schedule-account-error { display: block; margin-top: 4px; font-size: 11px; }
+.schedule-table .schedule-shift-select { min-height: 38px; }
 .schedule-upload { display: grid; justify-items: start; gap: 10px; margin-bottom: 14px; }
 .schedule-upload p { margin: 0; }
 .schedule-shift-overview { display: grid; gap: 16px; margin: 16px 0; padding: clamp(16px, 2.4vw, 24px); background: radial-gradient(circle at 100% 0, rgb(209 238 223 / 55%), transparent 34%), linear-gradient(145deg, #f8fcfa, #fff); }
@@ -2466,37 +2546,39 @@ onUnmounted(() => {
 .schedule-manual-account { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px; border: 1px solid #e6eeea; border-radius: 8px; background: #fff; cursor: pointer; }
 .schedule-manual-account input[type="checkbox"] { flex: 0 0 18px; width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; border-radius: 4px; accent-color: #087e72; }
 .schedule-manual-account span { min-width: 0; overflow-wrap: anywhere; font-size: 0.82rem; line-height: 1.4; }
+.page-section.schedule-page,
+.schedule-page > .schedule-card,
+.schedule-card > .schedule-table-scroll,
+.schedule-table-frame {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+.schedule-card { grid-template-columns: minmax(0, 1fr); }
+.schedule-table-frame { width: 100%; overflow-x: auto; }
 .schedule-week-picker { display: inline-grid; gap: 5px; margin-bottom: 10px; color: #52635f; font-size: 0.82rem; font-weight: 600; }
 .schedule-week-picker select { min-width: min(100%, 320px); }
 .schedule-table-scroll { margin-top: 12px; }
 .schedule-shift-key { margin: -4px 0 10px; font-size: 12px; }
 .schedule-table-frame { overflow: auto; border: 1px solid #e1e9e9; border-radius: 10px; }
-.schedule-table { min-width: 965px; table-layout: fixed; }
+.schedule-table { min-width: 910px; table-layout: fixed; }
 .schedule-table th, .schedule-table td { min-width: 0; }
 .schedule-table tbody td { background-color: var(--schedule-division-color-soft); }
-.schedule-table th:first-child, .schedule-table td:first-child { width: 230px; }
-.schedule-table th:nth-child(2), .schedule-table td:nth-child(2) { width: 78px; }
-.schedule-table th:nth-child(n + 3), .schedule-table td:nth-child(n + 3) { width: 94px; }
+.schedule-table th:first-child, .schedule-table td:first-child { width: 220px; }
+.schedule-table th:nth-child(n + 2), .schedule-table td:nth-child(n + 2) { width: 98px; }
 .schedule-table th:first-child, .schedule-table td:first-child { position: sticky; left: 0; z-index: 1; background: #fff; }
-.schedule-table th:first-child { background: #f7faf9; z-index: 2; }
+.schedule-table th:first-child { background: #f5f2eb; z-index: 2; }
 .schedule-table select { width: 100%; min-width: 0; padding: 8px 6px; font-size: 12px; }
 .schedule-table .schedule-account-select { min-width: 0; }
 .schedule-account-picker { position: relative; min-width: 0; }
-.schedule-account-display {
-  position: absolute;
-  z-index: 1;
-  top: 50%;
-  right: 24px;
-  left: 8px;
-  overflow: hidden;
+.schedule-account-picker .schedule-account-select {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   color: #293d45;
-  font-size: 12px;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
-  transform: translateY(-50%);
 }
-.schedule-account-picker .schedule-account-select { color: transparent; }
 .schedule-account-picker .schedule-account-select option { color: #293d45; }
 .schedule-employee-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schedule-table .schedule-shift-select {
@@ -2541,6 +2623,20 @@ onUnmounted(() => {
 .shift-swap-request-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .shift-swap-dialog-overlay { position: fixed; z-index: 3100; inset: 0; display: grid; place-items: center; padding: 18px; background: rgb(12 20 24 / 65%); }
 @media (max-width: 760px) {
+  .schedule-card-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .schedule-card-heading > * { min-width: 0; }
+  .schedule-card-heading .schedule-week-picker {
+    width: 100%;
+    min-width: 0;
+  }
+  .schedule-card-heading .schedule-week-picker select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
   .schedule-template-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .schedule-variant-row { grid-template-columns: minmax(0, 1fr) auto; }
   .schedule-variant-row .schedule-template-remove { justify-self: start; }
@@ -2580,9 +2676,8 @@ onUnmounted(() => {
 .shift-swap-dialog .notice { margin: 0; }
 @media (max-width: 600px) {
   .schedule-table { min-width: 730px; }
-  .schedule-table th:first-child, .schedule-table td:first-child { width: 136px; }
-  .schedule-table th:nth-child(2), .schedule-table td:nth-child(2) { width: 62px; }
-  .schedule-table th:nth-child(n + 3), .schedule-table td:nth-child(n + 3) { width: 76px; }
+  .schedule-table th:first-child, .schedule-table td:first-child { width: 170px; }
+  .schedule-table th:nth-child(n + 2), .schedule-table td:nth-child(n + 2) { width: 80px; }
 }
 @keyframes shift-swap-pending-pulse {
   0%, 100% { box-shadow: inset 0 0 0 1px rgb(213 154 39 / 38%); }
@@ -2613,4 +2708,80 @@ onUnmounted(() => {
   }
 }
 .notice-success { background: #eff6f4; color: #31574e; }
+.schedule-page { gap: 16px; }
+.schedule-page-heading h1 { color: #0f172a; font-size: 28px; font-weight: 750; letter-spacing: -0.04em; }
+.schedule-page-heading .muted { color: #64748b; font-size: 13px; }
+.schedule-page-toolbar { gap: 8px; }
+.schedule-page > .card {
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 8px 22px rgb(15 23 42 / 4%);
+}
+.schedule-shift-legend { gap: 8px; padding: 14px 16px; }
+.schedule-legend-chip {
+  min-height: 36px;
+  border-color: #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #334155;
+}
+.schedule-legend-chip--1 { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+.schedule-legend-chip--2 { border-color: #cbd5e1; background: #f1f5f9; color: #0f172a; }
+.schedule-legend-chip--off { border-color: #e2e8f0; background: #f8fafc; color: #64748b; }
+.schedule-settings,
+.schedule-upload,
+.shift-swap-requests,
+.schedule-shift-overview { border-color: #e2e8f0; border-radius: 16px; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
+.schedule-settings h2,
+.schedule-card h2,
+.shift-swap-requests h2 { color: #0f172a; font-size: 17px; font-weight: 750; }
+.schedule-settings-heading .muted,
+.schedule-upload .muted { color: #64748b; font-size: 12px; line-height: 1.55; }
+.schedule-closed-days,
+.schedule-division-colors { border-color: #e2e8f0; border-radius: 12px; background: #f8fafc; }
+.schedule-closed-days .schedule-day-chip { border-color: #e2e8f0; background: #fff; }
+.schedule-day-chip-selected { border-color: #a7f3d0 !important; background: #ecfdf5 !important; color: #047857; }
+.schedule-template-row { border-color: #e2e8f0; border-radius: 14px; background: #fff; box-shadow: 0 4px 14px rgb(15 23 42 / 3%); }
+.schedule-template-code { background: #ecfdf5; color: #047857; }
+.schedule-template-details { border-color: #e2e8f0; }
+.schedule-template-details summary { color: #0f766e; }
+.schedule-variant-row,
+.schedule-session-row,
+.schedule-inventory-area,
+.schedule-manual-account { border-color: #e2e8f0; border-radius: 10px; }
+.schedule-card { border-radius: 16px; }
+.schedule-card-heading { border-color: #e2e8f0; background: #f8fafc; }
+.schedule-week-picker { color: #475569; }
+.schedule-week-picker select,
+.schedule-preset-picker select,
+.schedule-template-row input,
+.schedule-template-row select,
+.schedule-manual-form input,
+.schedule-manual-accounts { border-color: #dbe4ea; border-radius: 10px; }
+.schedule-table-frame { border-color: #e2e8f0; border-radius: 14px; }
+.schedule-table { border-collapse: separate; border-spacing: 0; }
+.schedule-table th { background: #f8fafc; color: #475569; }
+.schedule-table th:first-child { background: #f8fafc; }
+.schedule-table td,
+.schedule-table th { border-color: #e2e8f0; }
+.schedule-account-picker .schedule-account-select { border-color: #dbe4ea; border-radius: 8px; background: #fff; }
+.schedule-action-active { border-color: #059669; background: #ecfdf5; color: #047857; box-shadow: 0 0 0 2px rgb(5 150 105 / 14%); }
+.schedule-action-cell-selectable { background: #f0fdf4; box-shadow: inset 0 0 0 2px #34d399; }
+.schedule-action-cell-selectable:hover { background: #dcfce7; }
+.schedule-action-cell-selectable:focus-visible { outline-color: #059669; }
+.schedule-shift-detail-card { border-color: #e2e8f0; border-radius: 14px; background: #fff; box-shadow: 0 5px 16px rgb(15 23 42 / 4%); }
+.schedule-shift-detail-code { background: linear-gradient(145deg, #10b981, #047857); }
+.schedule-shift-time-chip { border-color: #d1fae5; background: #f0fdf4; color: #166534; }
+.schedule-shift-group-label { color: #64748b; }
+.shift-swap-request { border-color: #e2e8f0; }
+.shift-swap-dialog { border-color: #e2e8f0; border-radius: 18px; box-shadow: 0 24px 70px rgb(15 23 42 / 24%); }
+.shift-swap-dialog select,
+.shift-swap-dialog textarea { border-color: #dbe4ea; border-radius: 10px; }
+@media (max-width: 720px) {
+  .schedule-page-heading { align-items: stretch; }
+  .schedule-page-toolbar { justify-content: flex-start; }
+  .schedule-page-toolbar > button { flex: 1 1 150px; }
+  .schedule-shift-legend { padding: 12px; }
+}
 </style>

@@ -1563,7 +1563,7 @@ Deno.serve(async (request: Request) => {
 
     const { data: method, error: methodError } = await adminClient
       .from("payment_methods")
-      .select("id, qr_image_path")
+      .select("id, qr_image_path, icon_key")
       .eq("id", paymentMethodId)
       .eq("outlet_id", callerOutletId)
       .maybeSingle();
@@ -1605,8 +1605,19 @@ Deno.serve(async (request: Request) => {
     if (!["cash", "manual", "qr_static"].includes(String(paymentType))) {
       return jsonResponse({ error: "Jenis pembayaran tidak valid." }, 400);
     }
+    const iconKey = typeof payload.iconKey === "string"
+      ? payload.iconKey
+      : typeof method.icon_key === "string"
+        ? method.icon_key
+        : "other";
+    if (!["cash", "qris", "transfer", "ewallet", "edc", "other"].includes(iconKey)) {
+      return jsonResponse({ error: "Ikon metode pembayaran tidak valid." }, 400);
+    }
     if (typeof payload.isActive !== "boolean") {
       return jsonResponse({ error: "Status metode pembayaran tidak valid." }, 400);
+    }
+    if (typeof payload.includeInCashClosing !== "boolean") {
+      return jsonResponse({ error: "Pengaturan kas akhir metode pembayaran tidak valid." }, 400);
     }
     const removeQrImage = payload.removeQrImage === true;
     const qrImage = payload.qrDataUrl === null || payload.qrDataUrl === undefined
@@ -1679,11 +1690,13 @@ Deno.serve(async (request: Request) => {
         title,
         is_active: payload.isActive,
         payment_type: paymentType,
+        include_in_cash_closing: payload.includeInCashClosing,
+        icon_key: iconKey,
         qr_image_path: qrImagePath || null,
       })
       .eq("id", paymentMethodId)
       .eq("outlet_id", callerOutletId)
-      .select("id, title, is_active, sort_order, payment_type, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
       .single();
     if (updateError) {
       if (uploadedQrPath) {

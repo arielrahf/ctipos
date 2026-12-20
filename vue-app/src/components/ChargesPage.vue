@@ -252,7 +252,12 @@ onBeforeUnmount(() => {
     </p>
 
     <section v-if="editable" class="card charge-create-card">
-      <h2>{{ translate("Tambah") }} {{ pageTitle }}</h2>
+      <div class="charge-create-heading">
+        <div>
+          <p class="charge-card-kicker">{{ translate("PENGATURAN KASIR") }}</p>
+          <h2>{{ translate("Tambah") }} {{ pageTitle }}</h2>
+        </div>
+      </div>
       <form class="charge-create-form" @submit.prevent="addCharge">
         <label>
           {{ translate("Judul") }}
@@ -283,15 +288,35 @@ onBeforeUnmount(() => {
       </form>
     </section>
 
-    <section class="card charge-list-card">
+    <section class="charge-list-section">
       <div class="charge-list-heading">
-        <h2>{{ translate("Daftar") }} {{ pageTitle }}</h2>
-        <span>{{ charges.length }} {{ translate("tarif") }}</span>
+        <div>
+          <p class="charge-card-kicker">{{ translate("PENGATURAN KASIR") }}</p>
+          <h2>{{ translate("Daftar") }} {{ pageTitle }}</h2>
+        </div>
+        <span class="charge-count">{{ charges.length }} {{ translate("tarif") }}</span>
       </div>
-      <p v-if="loading && !charges.length" class="muted">{{ translate("Memuat daftar tarif...") }}</p>
-      <p v-else-if="!charges.length" class="muted">{{ translate("Belum ada tarif") }} {{ pageTitle }}.</p>
-      <div v-else class="charge-list">
-        <article v-for="charge in charges" :key="charge.id" class="charge-entry">
+      <p v-if="loading && !charges.length" class="muted charge-empty">{{ translate("Memuat daftar tarif...") }}</p>
+      <p v-else-if="!charges.length" class="muted charge-empty">{{ translate("Belum ada tarif") }} {{ pageTitle }}.</p>
+      <div v-else class="charge-grid">
+        <article v-for="charge in charges" :key="charge.id" class="card charge-entry">
+          <div class="charge-entry-heading">
+            <div class="charge-entry-title">
+              <span class="charge-icon" aria-hidden="true">%</span>
+              <div>
+                <h3>{{ drafts[String(charge.id)].title }}</h3>
+                <p>{{ translate("Persentase (%)") }}</p>
+              </div>
+            </div>
+            <label class="charge-toggle" :aria-label="translate('Aktif di Kasir')">
+              <input
+                v-model="drafts[String(charge.id)].is_active"
+                type="checkbox"
+                :disabled="saving || !editable"
+              />
+              <span>{{ translate(drafts[String(charge.id)].is_active ? "Aktif" : "Nonaktif") }}</span>
+            </label>
+          </div>
           <div class="charge-fields">
             <label>
               {{ translate("Judul") }}
@@ -311,14 +336,6 @@ onBeforeUnmount(() => {
                 step="0.01"
                 :disabled="saving || !editable"
               />
-            </label>
-            <label class="charge-active">
-              <input
-                v-model="drafts[String(charge.id)].is_active"
-                type="checkbox"
-                :disabled="saving || !editable"
-              />
-              {{ translate("Aktif di Kasir") }}
             </label>
           </div>
           <div v-if="editable" class="charge-actions">
@@ -341,24 +358,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.charge-create-card, .charge-list-card { margin-bottom: 14px; }
-.charges-page-readonly .charge-list-card { background: #f3f5f4; }
-.charges-page-readonly .charge-fields input:disabled {
-  border-color: #d7ddda;
-  background: #e9edeb;
-  color: #53615c;
-  opacity: 1;
-  cursor: not-allowed;
+.charges-page { display: grid; gap: 18px; }
+.charge-create-card { margin: 0; }
+.charge-create-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.charge-card-kicker {
+  margin: 0 0 4px;
+  color: #16735f;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
 }
-.charge-readonly-notice { color: #59645f; background: #eef1ef; border-color: #dce2df; }
 .charge-create-card h2, .charge-list-heading h2 { margin: 0; font-size: 17px; }
 .charge-create-form, .charge-fields {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) minmax(140px, .55fr) auto;
   align-items: end;
-  gap: 10px;
+  gap: 12px;
 }
-.charge-create-form { margin-top: 14px; }
+.charge-create-form { margin-top: 16px; }
 .charge-create-form label, .charge-fields label {
   display: grid;
   gap: 6px;
@@ -367,19 +385,94 @@ onBeforeUnmount(() => {
   font-weight: 650;
 }
 .charge-create-form button, .charge-actions button { min-height: 42px; }
-.charge-list-heading, .charge-entry {
+.charge-list-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
+  margin-bottom: 12px;
 }
-.charge-list-heading { margin-bottom: 12px; }
-.charge-list-heading span { color: #6b7b82; font-size: 12px; }
-.charge-entry { flex-wrap: wrap; padding: 14px 0; border-top: 1px solid #edf1f0; }
-.charge-fields { flex: 1 1 450px; }
-.charge-active { grid-template-columns: auto 1fr !important; align-items: center; min-height: 42px; }
-.charge-active input { width: 18px; height: 18px; accent-color: #16735f; }
-.charge-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.charge-count { color: #6b7b82; font-size: 12px; }
+.charge-empty { padding: 18px 20px; }
+.charge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 14px;
+}
+.charge-entry {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+  padding: 18px;
+}
+.charges-page-readonly .charge-entry { background: #f3f5f4; }
+.charges-page-readonly .charge-fields input:disabled {
+  border-color: #d7ddda;
+  background: #e9edeb;
+  color: #53615c;
+  opacity: 1;
+  cursor: not-allowed;
+}
+.charge-readonly-notice { color: #59645f; background: #eef1ef; border-color: #dce2df; }
+.charge-entry-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: flex-start;
+  gap: 12px;
+}
+.charge-entry-title { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.charge-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 12px;
+  background: #eef7f2;
+  color: #16735f;
+  font-size: 20px;
+  font-weight: 800;
+}
+.charge-entry-title h3 {
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: #23332d;
+  font-size: 14px;
+  font-weight: 750;
+}
+.charge-entry-title p { margin: 3px 0 0; color: #6b7b82; font-size: 11px; }
+.charge-toggle {
+  display: grid;
+  min-height: 34px;
+  justify-items: end;
+  gap: 3px;
+  color: #6b7b82;
+  font-size: 10px;
+  font-weight: 700;
+}
+.charge-toggle input {
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  accent-color: #16735f;
+}
+.charge-fields {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, .55fr);
+  padding-top: 14px;
+  border-top: 1px solid #edf1f0;
+}
+.charge-fields input { min-width: 0; width: 100%; }
+.charge-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f0;
+}
 .charge-delete-button {
   min-height: 40px;
   padding: 9px 13px;
@@ -392,7 +485,9 @@ onBeforeUnmount(() => {
 @media (max-width: 720px) {
   .charge-create-form, .charge-fields { grid-template-columns: 1fr; }
   .charge-create-form > button { width: 100%; }
-  .charge-actions { width: 100%; }
-  .charge-actions button { flex: 1; }
+}
+@media (max-width: 420px) {
+  .charge-entry { padding: 14px; }
+  .charge-actions { flex-direction: column; align-items: stretch; }
 }
 </style>

@@ -1,3 +1,5 @@
+import { isCashPaymentTitle } from "./paymentMethods.js";
+
 function normalizedTitle(value) {
   return String(value || "").trim().toLocaleLowerCase("id-ID");
 }
@@ -17,10 +19,23 @@ export function mergeShiftReportOrders(timeBasedOrders, linkedOrders) {
   return [...ordersById.values()];
 }
 
-export function buildShiftReport(orders, paymentMethods = [], refunds = [], deposits = []) {
+export function buildShiftReport(
+  orders,
+  paymentMethods = [],
+  refunds = [],
+  deposits = [],
+  cashClosingMethods = paymentMethods
+) {
   const paymentTotals = new Map();
   const promotionTotals = new Map();
   let discountTotal = 0;
+  const configuredPaymentMethods = Array.isArray(paymentMethods) ? paymentMethods : [];
+  const cashClosingPaymentMethods = Array.isArray(cashClosingMethods)
+    ? cashClosingMethods
+    : configuredPaymentMethods;
+  const orderRows = Array.isArray(orders) ? orders : [];
+  const refundRows = Array.isArray(refunds) ? refunds : [];
+  const depositRows = Array.isArray(deposits) ? deposits : [];
   const ensurePaymentMethod = title => {
     const label = String(title || "").trim() || "Metode tidak diketahui";
     const key = normalizedTitle(label);
@@ -29,8 +44,7 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     }
     return paymentTotals.get(key);
   };
-  ensurePaymentMethod("Tunai");
-  paymentMethods.forEach(method => ensurePaymentMethod(method.title));
+  configuredPaymentMethods.forEach(method => ensurePaymentMethod(method.title));
 
   const itemTotals = new Map();
   const chargeTotals = new Map();
@@ -60,7 +74,7 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     }
     return itemTotals.get(name);
   };
-  for (const order of orders || []) {
+  for (const order of orderRows) {
     const payment = ensurePaymentMethod(order.payment_method_title);
     const total = Math.max(0, Number(order.total) || 0);
     const depositApplied = Math.min(total, Math.max(0, Number(order.deposit_applied) || 0));
@@ -112,7 +126,7 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
   }
 
   let refundTotal = 0;
-  for (const refund of refunds || []) {
+  for (const refund of refundRows) {
     const amount = Math.max(0, Number(refund.amount) || 0);
     const depositRefund = Math.min(amount, Math.max(0, Number(refund.deposit_refund_amount) || 0));
     const quantity = Math.max(0, Number(refund.quantity) || 0);
@@ -149,7 +163,7 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
     }
   }
 
-  for (const deposit of deposits || []) {
+  for (const deposit of depositRows) {
     const payment = ensurePaymentMethod(deposit.payment_method_title);
     payment.grossAmount += Math.max(0, Number(deposit.amount) || 0);
   }
@@ -174,7 +188,12 @@ export function buildShiftReport(orders, paymentMethods = [], refunds = [], depo
       netQuantity: Math.max(0, totals.quantity - totals.refundedQuantity)
     }))
     .sort((left, right) => left.name.localeCompare(right.name, "id"));
-  const cashTotal = paymentSummary.find(method => normalizedTitle(method.title) === "tunai")?.amount || 0;
+  const cashTotal = paymentSummary.reduce(
+    (total, method) => isCashPaymentTitle(method.title, cashClosingPaymentMethods)
+      ? total + method.amount
+      : total,
+    0
+  );
   return {
     paymentTotals: paymentSummary,
     itemSales,

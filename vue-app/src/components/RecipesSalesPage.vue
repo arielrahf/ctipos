@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Layers3, PackagePlus, Plus, Save, Search } from "@lucide/vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { formatRupiah, getOutletCurrencySymbol } from "../domain/currency.js";
@@ -553,6 +554,24 @@ function kasirProductForRecipe(recipe) {
     product.recipe_area === sharedRecipeArea.value &&
     recipeKey(product.name) === name
   ) || null;
+}
+
+function isKasirProductAvailable(product) {
+  return Boolean(product) &&
+    !product.variant_group_is_sold_out &&
+    !product.is_sold_out &&
+    !(product.variant_stock_limit > 0 && product.variant_stock_remaining <= 0) &&
+    !(product.menu_stock_limit > 0 && product.menu_stock_remaining <= 0);
+}
+
+function recipeInitials(name) {
+  return String(name || "")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(part => part.charAt(0))
+    .join("")
+    .toUpperCase();
 }
 
 async function openBundleManager() {
@@ -2808,6 +2827,7 @@ onBeforeUnmount(() => {
           :disabled="applying"
           @click="openVariantGroupManager"
         >
+          <Layers3 aria-hidden="true" />
           {{ translate("Kelola Grup Varian") }}
         </button>
         <button
@@ -2817,6 +2837,7 @@ onBeforeUnmount(() => {
           :disabled="applying"
           @click="openBundleManager"
         >
+          <PackagePlus aria-hidden="true" />
           {{ translate("Kelola Bundling") }}
         </button>
         <button
@@ -2826,6 +2847,7 @@ onBeforeUnmount(() => {
           :disabled="applying"
           @click="startCreatingRecipe"
         >
+          <Plus aria-hidden="true" />
           {{ translate(canCreateSharedPrepRecipe(props.role) ? "Tambah Racikan" : "Tambah Menu / Racikan") }}
         </button>
         <button
@@ -2835,6 +2857,7 @@ onBeforeUnmount(() => {
           :disabled="applying || !changedKasirProducts.length"
           @click="saveAllKasirProductPrices"
         >
+          <Save aria-hidden="true" />
           {{ translate("Simpan semua perubahan") }}
           <span v-if="changedKasirProducts.length">({{ changedKasirProducts.length }})</span>
         </button>
@@ -3358,7 +3381,10 @@ onBeforeUnmount(() => {
         </label>
         <label class="search-field">
           {{ translate("Cari menu") }}
-          <input v-model="search" type="search" :placeholder="translate('Nama menu')" />
+          <span class="recipe-search-control">
+            <Search aria-hidden="true" />
+            <input v-model="search" type="search" :placeholder="translate('Nama menu')" />
+          </span>
         </label>
         <div v-if="isTester()" class="sale-total"><strong>{{ recipeSaleCount }}</strong><span>{{ translate("porsi") }}</span></div>
       </div>
@@ -3372,34 +3398,44 @@ onBeforeUnmount(() => {
 
       <div
         v-if="!editingRecipe && !isCreatingRecipe && !modifierEditorRecipe"
-        class="card table-card"
+        class="recipe-menu-list"
+        :class="{
+          'recipe-menu-list--staff': !isAdmin() && canManageMenuAvailability(),
+          'recipe-menu-list--tester': isTester()
+        }"
       >
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>{{ translate("Menu") }}</th>
-                <th>{{ translate("Kategori") }}</th>
-                <th>{{ translate("Takaran resep per menu") }}</th>
-                <th v-if="isTester()">{{ translate("Terjual") }}</th>
-                <th v-if="isAdmin()">{{ translate("Harga Kasir") }}</th>
-                <th v-if="canManageMenuAvailability()">{{ translate("Ketersediaan Kasir") }}</th>
-                <th v-if="isAdmin() || isTester() || isBarista() || isKitchen()">{{ translate("Aksi") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="recipe in visibleRecipes" :key="recipe.id">
-                <td>
-                  <strong>{{ recipe.name }}</strong>
-                  <small v-if="recipe.is_prep_recipe" class="recipe-type-label">
-                    {{ translate("Racikan") }} · {{ translate("hasil") }} {{ recipe.yield_quantity }} {{ recipe.yield_unit }}
-                  </small>
-                </td>
-                <td>{{ recipe.is_prep_recipe ? translate("Racikan") : recipe.category || "-" }}</td>
-                <td class="ingredients">
+        <article
+          v-for="recipe in visibleRecipes"
+          :key="recipe.id"
+          class="recipe-menu-card"
+          :aria-label="recipe.name"
+        >
+          <div class="recipe-menu-overview">
+            <div class="recipe-menu-product">
+              <div class="recipe-menu-avatar">
+                <img
+                  v-if="kasirProductForRecipe(recipe)?.image_url"
+                  :src="getKasirProductImageUrl(kasirProductForRecipe(recipe).image_url)"
+                  alt=""
+                />
+                <span v-else>{{ recipeInitials(recipe.name) }}</span>
+              </div>
+              <div class="recipe-menu-name">
+                <h3>{{ recipe.name }}</h3>
+                <span class="recipe-menu-category">
+                  {{ recipe.is_prep_recipe ? translate("Racikan") : recipe.category || "-" }}
+                </span>
+                <small v-if="recipe.is_prep_recipe" class="recipe-type-label">
+                  {{ translate("hasil") }} {{ recipe.yield_quantity }} {{ recipe.yield_unit }}
+                </small>
+              </div>
+            </div>
+            <section class="recipe-menu-ingredients">
+              <h4>{{ translate("Takaran resep per menu") }}</h4>
+              <div class="recipe-ingredient-tags">
                   <span v-if="recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">{{ translate("Belum ada bahan racikan") }}</span>
                   <span v-else-if="!recipe.is_prep_recipe && !recipe.ingredients.length" class="muted">{{ translate("Tidak menggunakan bahan inventory") }}</span>
-                  <span v-for="(entry, index) in recipe.ingredients" :key="`${recipe.id}-${index}`">
+                  <span v-for="(entry, index) in recipe.ingredients" :key="`${recipe.id}-${index}`" class="recipe-ingredient-tag">
                     <template v-if="entry?.type === 'choice'">
                       {{ entry.name }}:
                       <span v-for="(option, optionIndex) in entry.options" :key="option.id">
@@ -3417,8 +3453,11 @@ onBeforeUnmount(() => {
                       <small class="ingredient-area">· {{ ingredientAreaLabel(entry[0], entry[3]) }}</small>
                     </template>
                   </span>
-                </td>
-                <td v-if="isTester()">
+              </div>
+            </section>
+          </div>
+          <section v-if="isTester()" class="recipe-menu-section recipe-menu-sales">
+            <h4>{{ translate("Terjual") }}</h4>
                   <div class="quantity-control" role="group" :aria-label="`${translate('Porsi terjual')} ${recipe.name}`">
                     <button
                       type="button"
@@ -3434,8 +3473,9 @@ onBeforeUnmount(() => {
                       @click="updateRecipeQuantity(recipe.id, 1)"
                     >+</button>
                   </div>
-                </td>
-                <td v-if="isAdmin()">
+          </section>
+          <section v-if="isAdmin()" class="recipe-menu-section recipe-menu-price">
+            <h4>{{ translate("Harga Kasir") }}</h4>
                   <span v-if="recipe.is_prep_recipe" class="muted">{{ translate("Racikan internal") }}</span>
                   <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-price-editor">
                     <span>{{ getOutletCurrencySymbol() }}</span>
@@ -3456,11 +3496,15 @@ onBeforeUnmount(() => {
                     >{{ translate("Simpan") }}</button>
                   </div>
                   <span v-else class="muted">{{ translate("Produk belum tersinkron") }}</span>
-                </td>
-                <td v-if="canManageMenuAvailability()">
+          </section>
+          <section v-if="canManageMenuAvailability()" class="recipe-menu-section recipe-menu-availability">
+            <h4>{{ translate("Ketersediaan Kasir") }}</h4>
                   <span v-if="recipe.is_prep_recipe" class="muted">{{ translate("Racikan internal") }}</span>
                   <div v-else-if="kasirProductForRecipe(recipe)" class="recipe-availability-editor">
-                    <small class="recipe-availability-status">
+                    <small
+                      class="recipe-availability-status"
+                      :class="{ 'is-unavailable': !isKasirProductAvailable(kasirProductForRecipe(recipe)) }"
+                    >
                       {{ kasirProductForRecipe(recipe).variant_group_is_sold_out
                         ? translate("Stok bersama Sold Out")
                         : kasirProductForRecipe(recipe).is_sold_out
@@ -3491,6 +3535,8 @@ onBeforeUnmount(() => {
                         ? `${translate("Stok varian")}: ${kasirProductForRecipe(recipe).variant_stock_remaining} ${translate("dari")} ${kasirProductForRecipe(recipe).variant_stock_limit}`
                         : translate("Stok varian unlimited") }}
                     </small>
+                    <details class="recipe-stock-details">
+                      <summary>{{ translate("Atur stok & Sold Out") }}</summary>
                     <button
                       v-if="canManageVariantGroups() && kasirProductForRecipe(recipe).variant_group_name"
                       class="secondary-button"
@@ -3555,12 +3601,7 @@ onBeforeUnmount(() => {
                         : "Sold Out stok bersama") }}
                     </button>
                     </template>
-                    <img
-                      v-if="kasirProductForRecipe(recipe).image_url"
-                      class="recipe-image-preview"
-                      :src="getKasirProductImageUrl(kasirProductForRecipe(recipe).image_url)"
-                      alt=""
-                    />
+                    </details>
                     <div v-if="isAdmin() && props.recipeImageUploadsEnabled" class="recipe-image-upload-group">
                       <label
                         class="secondary-button recipe-image-upload"
@@ -3570,7 +3611,7 @@ onBeforeUnmount(() => {
                         @dragleave.prevent="onRecipeMenuImageDragLeave(recipe, $event)"
                         @drop.prevent="onRecipeMenuImageDrop(recipe, $event)"
                       >
-                        <span>{{ translate(kasirProductForRecipe(recipe).image_url ? "Ganti Gambar" : "Unggah Gambar") }}</span>
+                        <span>{{ translate(kasirProductForRecipe(recipe).image_url ? "Ubah Gambar" : "Unggah Gambar") }}</span>
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
@@ -3592,9 +3633,9 @@ onBeforeUnmount(() => {
                     >{{ translate("Hapus Gambar") }}</button>
                   </div>
                   <span v-else class="muted">{{ translate("Produk belum tersedia karena belum disinkronkan.") }}</span>
-                </td>
-                <td v-if="isAdmin() || isTester() || isBarista() || isKitchen()">
-                  <div class="recipe-actions">
+          </section>
+          <div v-if="isAdmin() || isTester() || isBarista() || isKitchen()" class="recipe-menu-actions">
+            <div class="recipe-actions">
                     <button
                       v-if="canManageRecipeModifiers(recipe)"
                       class="secondary-button edit-recipe-button"
@@ -3620,17 +3661,12 @@ onBeforeUnmount(() => {
                       :disabled="applying"
                       @click="archiveSharedRecipe(recipe)"
                     >{{ translate("Hapus menu") }}</button>
-                  </div>
-                </td>
-              </tr>
-              <tr v-if="!visibleRecipes.length">
-                <td :colspan="3 + (isTester() ? 1 : 0) + (isAdmin() ? 1 : 0) + (canManageMenuAvailability() ? 1 : 0) + (isAdmin() || isTester() || isBarista() || isKitchen() ? 1 : 0)" class="empty-cell">
-                  {{ translate(!recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok.") }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+            </div>
+          </div>
+        </article>
+        <p v-if="!visibleRecipes.length" class="recipe-empty-state">
+          {{ translate(!recipes.length && sharedRecipeArea === "kitchen" ? "Belum ada resep Kitchen." : "Tidak ada menu yang cocok.") }}
+        </p>
       </div>
 
       <div
@@ -4446,6 +4482,110 @@ tbody tr:last-child td { border-bottom: 0; }
 .primary-button { background: #087e8b; color: #fff; }
 .secondary-button { border: 1px solid #cbd5e1; background: #fff; color: #1e293b; }
 .primary-button:disabled, .secondary-button:disabled { opacity: .55; cursor: not-allowed; }
+.recipes-sales-page .page-heading { align-items: flex-end; }
+.recipes-sales-page .page-heading h1 { color: #0f172a; font-size: clamp(24px, 3vw, 30px); letter-spacing: -.045em; }
+.recipes-sales-page .eyebrow { color: #047857; font-size: 11px; letter-spacing: .13em; text-transform: uppercase; }
+.recipe-header-actions { flex-wrap: wrap; justify-content: flex-end; }
+.recipe-header-actions > button { display: inline-flex; min-height: 38px; align-items: center; justify-content: center; gap: 7px; padding: 8px 12px; border-radius: 10px; font-size: 11px; }
+.recipe-header-actions > button svg { width: 14px; height: 14px; }
+.recipes-sales-page .primary-button { background: #059669; }
+.recipes-sales-page .primary-button:hover:not(:disabled) { background: #047857; }
+.recipes-sales-page .toolbar.card { padding: 14px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 6px 18px rgb(15 23 42 / 4%); }
+.recipes-sales-page .toolbar label { gap: 6px; color: #64748b; font-size: 10px; font-weight: 750; letter-spacing: .04em; text-transform: uppercase; }
+.recipes-sales-page .toolbar input,
+.recipes-sales-page .toolbar select { min-height: 40px; border-color: #dbe4ea; border-radius: 9px; background: #f8fafc; font-size: 12px; }
+.recipe-search-control { display: flex; min-height: 40px; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #dbe4ea; border-radius: 9px; background: #f8fafc; }
+.recipe-search-control svg { width: 15px; height: 15px; flex: 0 0 auto; color: #94a3b8; }
+.recipes-sales-page .recipe-search-control input { min-height: 36px; padding: 6px 0; border: 0; background: transparent; letter-spacing: normal; text-transform: none; }
+.recipe-search-control:focus-within { border-color: #059669; box-shadow: 0 0 0 3px rgb(5 150 105 / 12%); }
+.recipes-sales-page .table-card { overflow: hidden; border-color: #e2e8f0; border-radius: 16px; box-shadow: 0 8px 22px rgb(15 23 42 / 4%); }
+.recipes-sales-page .table-card th { padding: 12px; background: #f8fafc; color: #64748b; font-size: 10px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.recipes-sales-page .table-card td { padding: 12px; border-color: #f1f5f9; }
+.recipe-editor { padding: 0; border-color: #e2e8f0; border-radius: 16px; box-shadow: 0 24px 70px rgb(15 23 42 / 28%); }
+.recipe-editor-heading { position: sticky; z-index: 2; top: 0; align-items: flex-start; margin: 0; padding: 16px 20px; border-bottom: 1px solid #e2e8f0; background: #fff; }
+.recipe-editor form { padding: 16px 20px; background: #f8fafc; }
+.recipe-editor .recipe-details-fields { padding: 14px; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; }
+.recipe-editor-actions { position: sticky; z-index: 2; bottom: -16px; padding: 12px 0; background: #fff; }
+.recipe-ingredient-row { border-color: #e2e8f0; border-radius: 12px; }
+.recipe-menu-list { display: grid; min-width: 0; gap: 14px; }
+.recipe-menu-card {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(300px, 1.35fr) minmax(100px, .55fr) minmax(140px, .8fr) minmax(118px, .65fr);
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 8px 22px rgb(15 23 42 / 4%);
+}
+.recipe-menu-list--staff .recipe-menu-card { grid-template-columns: minmax(300px, 1.4fr) minmax(160px, .8fr) minmax(118px, .65fr); }
+.recipe-menu-list--staff .recipe-menu-availability { grid-column: 2; }
+.recipe-menu-list--staff .recipe-menu-actions { grid-column: 3; }
+.recipe-menu-list--tester .recipe-menu-card { grid-template-columns: minmax(300px, 1.4fr) minmax(100px, .55fr) minmax(118px, .65fr); }
+.recipe-menu-list--tester .recipe-menu-sales { grid-column: 2; }
+.recipe-menu-list--tester .recipe-menu-actions { grid-column: 3; }
+.recipe-menu-overview {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(130px, .8fr) minmax(160px, 1.1fr);
+  align-items: center;
+  gap: 12px;
+}
+.recipe-menu-product { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.recipe-menu-avatar {
+  display: grid;
+  width: 64px;
+  height: 64px;
+  flex: 0 0 64px;
+  overflow: hidden;
+  place-items: center;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #0ea5e9, #0f766e);
+  color: #fff;
+  font-size: 19px;
+  font-weight: 800;
+}
+.recipe-menu-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.recipe-menu-name { display: grid; min-width: 0; justify-items: start; gap: 5px; }
+.recipe-menu-name h3 { margin: 0; color: #0f172a; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+.recipe-menu-category { padding: 3px 9px; border: 1px solid #d1fae5; border-radius: 999px; background: #ecfdf5; color: #047857; font-size: 10px; font-weight: 700; }
+.recipe-menu-name small { color: #64748b; font-size: 10px; }
+.recipe-menu-ingredients, .recipe-menu-section { display: grid; min-width: 0; align-content: center; gap: 7px; }
+.recipe-menu-card h4 { margin: 0; color: #94a3b8; font-size: 9px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+.recipe-ingredient-tags { display: flex; min-width: 0; flex-wrap: wrap; align-content: center; gap: 5px; }
+.recipe-ingredient-tag { padding: 5px 8px; border: 1px solid #e0f2fe; border-radius: 8px; background: #f0f9ff; color: #0369a1; font-size: 10px; line-height: 1.35; }
+.recipe-ingredient-tag .ingredient-area { color: #64748b; }
+.recipe-menu-price .recipe-price-editor { min-width: 0; flex-wrap: wrap; gap: 5px; }
+.recipe-menu-price .recipe-price-editor input { width: 54px; min-width: 0; flex: 1 1 54px; min-height: 36px; padding: 6px; text-align: right; }
+.recipe-menu-price .recipe-price-editor button { min-height: 36px; padding: 6px 9px; }
+.recipe-menu-availability { align-content: start; }
+.recipe-menu-availability .recipe-availability-editor { min-width: 0; gap: 6px; }
+.recipe-menu-availability .recipe-availability-status { display: inline-flex; width: fit-content; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid #d1fae5; border-radius: 999px; background: #ecfdf5; color: #047857; font-size: 10px; font-weight: 750; }
+.recipe-menu-availability .recipe-availability-status::before { width: 7px; height: 7px; border-radius: 50%; background: #10b981; content: ""; }
+.recipe-menu-availability .recipe-availability-status.is-unavailable { border-color: #ffe4e6; background: #fff1f2; color: #be123c; }
+.recipe-menu-availability .recipe-availability-status.is-unavailable::before { background: #f43f5e; }
+.recipe-menu-availability .recipe-availability-editor > small:not(.recipe-availability-status) { color: #94a3b8; font-size: 9px; line-height: 1.35; }
+.recipe-menu-availability .recipe-image-upload-group { width: 100%; align-items: stretch; }
+.recipe-menu-availability .recipe-image-upload { width: 100%; min-width: 0; }
+.recipe-menu-availability .recipe-image-limit { max-width: none; font-size: 9px; }
+.recipe-stock-details { min-width: 0; padding-top: 2px; }
+.recipe-stock-details summary { color: #475569; font-size: 10px; font-weight: 700; cursor: pointer; }
+.recipe-stock-details > button,
+.recipe-stock-details > .recipe-availability-stock,
+.recipe-stock-details > button.sold-out-button { margin-top: 7px; }
+.recipe-stock-details .recipe-availability-stock { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; }
+.recipe-stock-details .recipe-availability-stock input { width: 100%; min-width: 0; min-height: 34px; padding: 6px; font-size: 10px; }
+.recipe-stock-details .recipe-availability-stock button,
+.recipe-stock-details > button { min-height: 32px; padding: 5px 7px; font-size: 10px; white-space: normal; }
+.recipe-menu-actions { min-width: 0; }
+.recipe-menu-actions .recipe-actions { display: grid; gap: 7px; }
+.recipe-menu-actions .edit-recipe-button,
+.recipe-menu-actions .archive-recipe-button { width: 100%; min-width: 0; min-height: 34px; padding: 6px 8px; border-radius: 9px; font-size: 10px; }
+.recipe-menu-actions .edit-recipe-button { border-color: #d1fae5; background: #ecfdf5; color: #047857; }
+.recipe-menu-actions .archive-recipe-button { border-color: #ffe4e6; background: #fff1f2; color: #e11d48; }
+.recipe-empty-state { padding: 32px 16px; border: 1px dashed #cbd5e1; border-radius: 14px; color: #64748b; text-align: center; }
 @media (max-width: 720px) {
   .toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .toolbar-admin { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -4469,7 +4609,19 @@ tbody tr:last-child td { border-bottom: 0; }
   .recipe-header-actions { width: 100%; }
   .recipe-header-actions { flex-direction: column; }
   .recipe-header-actions > button { width: 100%; }
+  .recipe-menu-card { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .recipe-menu-overview { grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); }
+  .recipe-menu-section, .recipe-menu-actions { grid-column: 1; }
+  .recipe-menu-list--staff .recipe-menu-availability,
+  .recipe-menu-list--staff .recipe-menu-actions,
+  .recipe-menu-list--tester .recipe-menu-sales,
+  .recipe-menu-list--tester .recipe-menu-actions { grid-column: 1; }
+  .recipe-menu-actions .recipe-actions { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
   th, td { padding: 9px; }
+}
+@media (max-width: 480px) {
+  .recipe-menu-overview { grid-template-columns: minmax(0, 1fr); }
+  .recipe-menu-card { padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .variant-group-modal-enter-active, .variant-group-modal-leave-active,

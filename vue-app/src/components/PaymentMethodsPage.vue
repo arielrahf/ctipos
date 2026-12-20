@@ -5,9 +5,13 @@ import { translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 import {
+  isCashPaymentMethod,
+  PAYMENT_METHOD_ICON_OPTIONS,
   PAYMENT_METHOD_TYPES,
+  resolvePaymentMethodIcon,
   resolvePaymentMethodType
 } from "../domain/paymentMethods.js";
+import { getPaymentMethodIconComponent } from "./paymentMethodIcon.js";
 
 const paymentMethodQrBucket = "cti-payment-methods";
 const allowedQrImageTypes = ["image/png", "image/jpeg", "image/webp"];
@@ -66,7 +70,11 @@ function createDraft(method) {
   return {
     title: method.title,
     is_active: Boolean(method.is_active),
+    icon_key: resolvePaymentMethodIcon(method),
     payment_type: resolvePaymentMethodType(method),
+    include_in_cash_closing: typeof method.include_in_cash_closing === "boolean"
+      ? method.include_in_cash_closing
+      : isCashPaymentMethod(method),
     qr_image_path: method.qr_image_path || "",
     qr_image_url: method.qr_image_url || getQrImageUrl(method.qr_image_path),
     qr_data_url: "",
@@ -85,7 +93,7 @@ async function loadMethods() {
   try {
     const { data, error } = await supabase
       .from("payment_methods")
-      .select("id, title, is_active, sort_order, payment_type, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
     if (error) throw error;
@@ -119,15 +127,18 @@ async function addMethod() {
       (maximum, method) => Math.max(maximum, Number(method.sort_order) || 0),
       -1
     ) + 1;
+    const paymentType = resolvePaymentMethodType({ title: validated.title });
     const { data: inserted, error } = await supabase
       .from("payment_methods")
       .insert({
         title: validated.title,
         is_active: true,
         sort_order: nextSortOrder,
-        payment_type: resolvePaymentMethodType({ title: validated.title })
+        payment_type: paymentType,
+        include_in_cash_closing: paymentType === PAYMENT_METHOD_TYPES.CASH,
+        icon_key: resolvePaymentMethodIcon({ title: validated.title })
       })
-      .select("id, title, is_active, sort_order, payment_type, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
       .single();
     if (error) throw error;
     methods.value = [...methods.value, inserted];
@@ -174,7 +185,9 @@ async function saveMethod(method) {
         paymentMethodId: method.id,
         title: validated.title,
         isActive: Boolean(draft.is_active),
+        iconKey: draft.icon_key,
         paymentType: draft.payment_type,
+        includeInCashClosing: Boolean(draft.include_in_cash_closing),
         qrDataUrl: draft.qr_data_url || null,
         removeQrImage: Boolean(draft.remove_qr_image)
       }
@@ -317,7 +330,10 @@ onBeforeUnmount(() => {
     <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
 
     <section class="card payment-method-create">
-      <h2>{{ translate("Tambah Metode Pembayaran") }}</h2>
+      <div>
+        <p class="payment-method-kicker">{{ translate("PENGATURAN KASIR") }}</p>
+        <h2>{{ translate("Tambah Metode Pembayaran") }}</h2>
+      </div>
       <form class="payment-method-create-form" @submit.prevent="addMethod">
         <label>
           {{ translate("Judul metode pembayaran") }}
@@ -335,27 +351,43 @@ onBeforeUnmount(() => {
       </form>
     </section>
 
-    <section class="card">
+    <section class="payment-method-list-section">
       <div class="payment-method-list-heading">
-        <h2>{{ translate("Daftar Metode Pembayaran") }}</h2>
+        <div>
+          <p class="payment-method-kicker">{{ translate("PENGATURAN KASIR") }}</p>
+          <h2>{{ translate("Daftar Metode Pembayaran") }}</h2>
+        </div>
         <span>{{ methods.length }} {{ translate("metode") }}</span>
       </div>
-      <p v-if="loading && !methods.length" class="muted">{{ translate("Memuat daftar metode...") }}</p>
-      <p v-else-if="!methods.length" class="muted">{{ translate("Belum ada metode pembayaran.") }}</p>
+      <p v-if="loading && !methods.length" class="card payment-method-empty muted">{{ translate("Memuat daftar metode...") }}</p>
+      <p v-else-if="!methods.length" class="card payment-method-empty muted">{{ translate("Belum ada metode pembayaran.") }}</p>
       <div v-else class="payment-method-list">
         <article v-for="method in methods" :key="method.id" class="payment-method-entry">
-          <div class="payment-method-fields">
-            <label>
-              {{ translate("Judul") }}
-              <input v-model="drafts[String(method.id)].title" maxlength="80" :disabled="saving" />
-            </label>
-            <label class="payment-method-active">
+          <div class="payment-method-entry-heading">
+            <div class="payment-method-title">
+              <span class="payment-method-icon" aria-hidden="true">
+                <component :is="getPaymentMethodIconComponent(drafts[String(method.id)])" />
+              </span>
+              <div>
+                <h3>{{ drafts[String(method.id)].title }}</h3>
+                <span class="payment-method-type">
+                  {{ translate(drafts[String(method.id)].payment_type === PAYMENT_METHOD_TYPES.QR_STATIC ? "QR statis — tampilkan gambar QR" : drafts[String(method.id)].payment_type === PAYMENT_METHOD_TYPES.CASH ? "Tunai — numpad dan kembalian" : "Tidak pakai perilaku pembayaran") }}
+                </span>
+              </div>
+            </div>
+            <label class="payment-method-active" :aria-label="translate('Aktif di Kasir')">
               <input
                 v-model="drafts[String(method.id)].is_active"
                 type="checkbox"
                 :disabled="saving"
               />
-              {{ translate("Aktif di Kasir") }}
+              <span>{{ translate(drafts[String(method.id)].is_active ? "Aktif" : "Nonaktif") }}</span>
+            </label>
+          </div>
+          <div class="payment-method-fields">
+            <label>
+              {{ translate("Judul") }}
+              <input v-model="drafts[String(method.id)].title" maxlength="80" :disabled="saving" />
             </label>
             <label>
               {{ translate("Perilaku pembayaran") }}
@@ -369,7 +401,26 @@ onBeforeUnmount(() => {
                 <option :value="PAYMENT_METHOD_TYPES.MANUAL">{{ translate("Tidak pakai perilaku pembayaran") }}</option>
               </select>
             </label>
-            <div v-if="drafts[String(method.id)].payment_type === PAYMENT_METHOD_TYPES.QR_STATIC" class="payment-method-qr">
+            <label class="payment-method-cash-closing payment-method-wide">
+              <input
+                v-model="drafts[String(method.id)].include_in_cash_closing"
+                type="checkbox"
+                :disabled="saving"
+              />
+              <span>
+                <strong>{{ translate("Masuk kas akhir seharusnya") }}</strong>
+                <small>{{ translate("Nominal bersih metode ini dihitung ke kas akhir yang diharapkan. Kas akhir aktual tetap dihitung dan diinput kasir.") }}</small>
+              </span>
+            </label>
+            <label class="payment-method-wide">
+              {{ translate("Ikon checkout") }}
+              <select v-model="drafts[String(method.id)].icon_key" :disabled="saving">
+                <option v-for="icon in PAYMENT_METHOD_ICON_OPTIONS" :key="icon.value" :value="icon.value">
+                  {{ translate(icon.label) }}
+                </option>
+              </select>
+            </label>
+            <div v-if="drafts[String(method.id)].payment_type === PAYMENT_METHOD_TYPES.QR_STATIC" class="payment-method-qr payment-method-wide">
               <label>
                 {{ translate("Gambar QRIS/QR") }}
                 <input
@@ -416,17 +467,24 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.payment-method-create { margin-bottom: 14px; }
+.payment-methods-page { display: grid; gap: 18px; }
+.payment-method-create { display: grid; gap: 14px; margin: 0; }
+.payment-method-kicker {
+  margin: 0 0 4px;
+  color: #16735f;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
 .payment-method-create h2,
 .payment-method-list-heading h2 { margin: 0; font-size: 17px; }
-.payment-method-create-form,
-.payment-method-fields {
+.payment-method-create-form {
   display: grid;
   grid-template-columns: minmax(200px, 1fr) auto;
   align-items: end;
-  gap: 10px;
+  gap: 12px;
 }
-.payment-method-create-form { margin-top: 14px; }
 .payment-method-create-form label,
 .payment-method-fields label {
   display: grid;
@@ -435,6 +493,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 650;
 }
+.payment-method-create-form input,
 .payment-method-fields input:not([type="checkbox"]),
 .payment-method-fields select {
   width: 100%;
@@ -446,38 +505,113 @@ onBeforeUnmount(() => {
   color: #23332d;
   font: inherit;
 }
-.payment-method-qr { display: grid; grid-column: 1 / -1; gap: 8px; }
-.payment-method-qr img { width: min(100%, 180px); max-height: 180px; object-fit: contain; border: 1px solid #e2e9e6; border-radius: 8px; background: #fff; }
-.payment-method-qr small { color: #6b7b82; font-size: 11px; }
-.payment-method-remove-qr { justify-self: start; min-height: 34px; padding: 6px 10px; border: 1px solid #f1c7c4; border-radius: 8px; background: #fff; color: #a43535; }
-.payment-method-create-form button,
-.payment-method-actions button { min-height: 42px; }
-.payment-method-list-heading,
+.payment-method-list-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.payment-method-list-heading span { color: #6b7b82; font-size: 12px; }
+.payment-method-empty { margin: 0; padding: 18px 20px; }
+.payment-method-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: stretch;
+  gap: 14px;
+}
 .payment-method-entry {
   display: flex;
-  align-items: center;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid #e8e1d8;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(34 31 28 / 5%);
+}
+.payment-method-entry-heading {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
-.payment-method-list-heading { margin-bottom: 12px; }
-.payment-method-list-heading span { color: #6b7b82; font-size: 12px; }
-.payment-method-entry {
-  flex-wrap: wrap;
-  padding: 14px 0;
-  border-top: 1px solid #edf1f0;
+.payment-method-title { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.payment-method-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 12px;
+  background: #f3eee8;
+  color: #49382d;
+  font-size: 13px;
+  font-weight: 800;
 }
-.payment-method-fields { flex: 1 1 350px; }
+.payment-method-icon svg { width: 19px; height: 19px; stroke-width: 1.8; }
+.payment-method-title h3 {
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: #23332d;
+  font-size: 14px;
+  font-weight: 750;
+}
+.payment-method-type { display: inline-block; margin-top: 3px; color: #16735f; font-size: 10px; font-weight: 700; }
 .payment-method-active {
-  grid-template-columns: auto 1fr !important;
-  align-items: center;
-  min-height: 42px;
+  display: grid;
+  flex: 0 0 auto;
+  justify-items: end;
+  gap: 4px;
+  color: #6b7b82;
+  font-size: 10px;
+  font-weight: 700;
 }
-.payment-method-active input {
-  width: 18px;
-  height: 18px;
+.payment-method-active input { width: 36px; height: 20px; margin: 0; accent-color: #16735f; }
+.payment-method-fields .payment-method-cash-closing {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid #dfe9e5;
+  border-radius: 10px;
+  background: #f7faf9;
+}
+.payment-method-cash-closing input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 1px 0 0;
   accent-color: #16735f;
 }
-.payment-method-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.payment-method-cash-closing span { display: grid; gap: 3px; }
+.payment-method-cash-closing strong { color: #23332d; font-size: 11px; }
+.payment-method-cash-closing small { color: #6b7b82; font-size: 10px; font-weight: 500; line-height: 1.4; }
+.payment-method-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f0;
+}
+.payment-method-qr { display: grid; gap: 8px; }
+.payment-method-wide { grid-column: 1 / -1; }
+.payment-method-qr img { width: min(100%, 180px); max-height: 180px; object-fit: contain; border: 1px solid #e2e9e6; border-radius: 8px; background: #fff; }
+.payment-method-qr small { color: #6b7b82; font-size: 11px; }
+.payment-method-remove-qr { justify-self: start; min-height: 34px; padding: 6px 10px; border: 1px solid #f1c7c4; border-radius: 8px; background: #fff; color: #a43535; }
+.payment-method-create-form button { min-height: 42px; }
+.payment-method-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid #edf1f0;
+}
+.payment-method-actions button { min-height: 40px; }
 .payment-method-delete {
   min-height: 40px;
   padding: 9px 13px;
@@ -491,7 +625,10 @@ onBeforeUnmount(() => {
   .payment-method-create-form,
   .payment-method-fields { grid-template-columns: 1fr; }
   .payment-method-create-form > button { width: 100%; }
-  .payment-method-actions { width: 100%; }
-  .payment-method-actions button { flex: 1; }
+  .payment-method-wide { grid-column: auto; }
+}
+@media (max-width: 420px) {
+  .payment-method-entry { padding: 14px; }
+  .payment-method-actions { flex-direction: column; align-items: stretch; }
 }
 </style>
