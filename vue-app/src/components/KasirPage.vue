@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import {
   ArrowRight,
   Bookmark,
@@ -107,8 +107,12 @@ import {
   pairBluetoothPrinter,
   listPairedPrinters,
   printBluetoothBytes,
+  printWebSerialBytes,
+  requestWebSerialPrinter,
+  getAuthorizedWebSerialPrinters,
   scanBluetoothPrinters,
-  supportsBluetoothPrinting
+  supportsBluetoothPrinting,
+  supportsWebSerialPrinting
 } from "../bluetoothPrinter.js";
 import { watchForToast } from "../domain/toast.js";
 import {
@@ -130,6 +134,11 @@ const KASIR_MENU_IMAGE_BUCKET = "kasir-menu-images";
 const KASIR_DEVICE_SETTINGS_KEY = "kopinisihub.kasir.device-settings.v1";
 const KASIR_OPEN_ORDERS_KEY = "kopinisihub.kasir.open-orders.v1";
 const KASIR_SHIFTS_KEY = "kopinisihub.kasir.shifts.v1";
+const WEB_SERIAL_PRINTER_ADDRESS = "__web_serial_bluetooth_classic__";
+const WEB_SERIAL_PRINTER = {
+  address: WEB_SERIAL_PRINTER_ADDRESS,
+  name: "Bluetooth Classic (COM)"
+};
 const MAX_KASIR_MENU_STOCK = 2147483647;
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
@@ -452,6 +461,17 @@ const printerRefreshing = ref(false);
 const pairingPrinterAddress = ref("");
 const printerActionPending = ref("");
 const nativeBluetoothPrinting = supportsBluetoothPrinting();
+const webSerialPrintingAvailable = supportsWebSerialPrinting();
+const selectedWebSerialPort = shallowRef(null);
+const webSerialPrinterConfigured = computed(() =>
+  Boolean(deviceSettings.value.printerConfigs[WEB_SERIAL_PRINTER_ADDRESS])
+);
+const displayedPrinters = computed(() =>
+  nativeBluetoothPrinting
+    ? bluetoothPrinters.value
+    : webSerialPrinterConfigured.value ? [WEB_SERIAL_PRINTER] : []
+);
+const webSerialPrinterSelecting = ref(false);
 const syncing = ref(false);
 const lastSyncAt = ref("");
 const crewOrderForPrint = ref(null);
@@ -1568,6 +1588,61 @@ async function pairNearbyBluetoothPrinter(printer) {
   }
 }
 
+async function chooseWebSerialPrinter() {
+  if (!webSerialPrintingAvailable || webSerialPrinterSelecting.value) return;
+  webSerialPrinterSelecting.value = true;
+  errorMessage.value = "";
+  try {
+    selectedWebSerialPort.value = await requestWebSerialPrinter();
+    if (!deviceSettings.value.printerConfigs[WEB_SERIAL_PRINTER_ADDRESS]) {
+      const printerConfigs = {
+        ...deviceSettings.value.printerConfigs,
+        [WEB_SERIAL_PRINTER_ADDRESS]: {
+          ...getPrinterConfiguration(WEB_SERIAL_PRINTER_ADDRESS),
+          printTo: "customer"
+        }
+      };
+      const nextSettings = { ...deviceSettings.value, printerConfigs };
+      if (!saveDeviceData(KASIR_DEVICE_SETTINGS_KEY, nextSettings, "Pengaturan printer desktop")) {
+        return;
+      }
+      deviceSettings.value = nextSettings;
+    }
+    openPrinterSettings(WEB_SERIAL_PRINTER);
+    statusMessage.value = "Printer Bluetooth Classic desktop dipilih. Atur tujuan cetak pada pengaturan printer.";
+  } catch (error) {
+    if (error?.name === "NotFoundError") {
+      statusMessage.value = "Pemilihan printer dibatalkan.";
+    } else {
+      console.error("Pemilihan printer serial gagal:", error);
+      errorMessage.value = `Printer Bluetooth Classic gagal dipilih: ${error.message}`;
+    }
+  } finally {
+    webSerialPrinterSelecting.value = false;
+  }
+}
+
+async function resolveWebSerialPrinterPort() {
+  if (selectedWebSerialPort.value) return selectedWebSerialPort.value;
+  const authorizedPorts = await getAuthorizedWebSerialPrinters();
+  if (authorizedPorts.length === 1) {
+    selectedWebSerialPort.value = authorizedPorts[0];
+    return authorizedPorts[0];
+  }
+  if (authorizedPorts.length > 1) {
+    throw new Error("Ada beberapa port serial yang diizinkan. Pilih ulang printer dari Pengaturan Kasir.");
+  }
+  throw new Error("Pilih printer Bluetooth Classic dari Pengaturan Kasir terlebih dahulu.");
+}
+
+async function printConfiguredPrinterBytes(address, bytes, copies = 1, copyDelaySeconds = 0) {
+  if (address === WEB_SERIAL_PRINTER_ADDRESS) {
+    const port = await resolveWebSerialPrinterPort();
+    return printWebSerialBytes(port, bytes, copies, copyDelaySeconds);
+  }
+  return printBluetoothBytes(address, bytes, copies, copyDelaySeconds);
+}
+
 function normalizePrinterAliases(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value)
@@ -1938,7 +2013,7 @@ async function printToBluetooth(type, order) {
             widthDots
           )
           : null;
-        await printBluetoothBytes(
+        await printConfiguredPrinterBytes(
           address,
           formatCrewTicketEscPos(
             order,
@@ -1984,7 +2059,7 @@ async function printToBluetooth(type, order) {
           includeFeedback,
           resolvedOutletBranding.value
         );
-        await printBluetoothBytes(address, receipt, 1, 0);
+        await printConfiguredPrinterBytes(address, receipt, 1, 0);
       }
     }
     statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke ${printers.length} printer.`;
@@ -2059,7 +2134,7 @@ async function printShiftReceipt(shift) {
         resolvedOutletBranding.value,
         logoRaster
       );
-      await printBluetoothBytes(
+      await printConfiguredPrinterBytes(
         address,
         receipt,
         config.shiftPrintCopies,
@@ -2111,7 +2186,7 @@ async function printRefundOrder(order) {
       config.refundPrintPaperWidth,
       resolvedOutletBranding.value
     );
-    await printBluetoothBytes(
+    await printConfiguredPrinterBytes(
       address,
       receipt,
       config.refundPrintCopies,
@@ -4144,7 +4219,7 @@ async function printCrewOrder() {
       notes: cartItemNotes(item)
     }))
   };
-  if (nativeBluetoothPrinting) {
+  if (nativeBluetoothPrinting || webSerialPrinterConfigured.value) {
     await printToBluetooth("crew", crewOrder);
     return;
   }
@@ -4160,7 +4235,17 @@ async function printCustomerOrder(order) {
 
 async function printCompletedCustomerOrder() {
   if (!completedOrder.value) return;
-  await printToBluetooth("customer", completedOrder.value);
+  if (nativeBluetoothPrinting || webSerialPrinterConfigured.value) {
+    await printToBluetooth("customer", completedOrder.value);
+    return;
+  }
+
+  document.body.classList.add("kasir-payment-receipt-printing");
+  try {
+    window.print();
+  } finally {
+    document.body.classList.remove("kasir-payment-receipt-printing");
+  }
 }
 
 function finishCrewPrint() {
@@ -5707,12 +5792,15 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       </div>
       <section class="kasir-setting-card">
         <h3>{{ translate("Printer nota") }}</h3>
-        <h4>{{ translate("PRINTER YANG TER CONNECT") }}</h4>
-        <div v-if="bluetoothPrinters.length" class="kasir-printer-connected">
-          <article v-for="printer in bluetoothPrinters" :key="printer.address">
+        <h4>{{ translate(nativeBluetoothPrinting ? "PRINTER YANG TER CONNECT" : "PRINTER DESKTOP TERSIMPAN") }}</h4>
+        <div v-if="displayedPrinters.length" class="kasir-printer-connected">
+          <article v-for="printer in displayedPrinters" :key="printer.address">
             <span>
               <strong>{{ printerDisplayName(printer) }}</strong>
-              <small>{{ printer.name }}</small>
+              <small v-if="printer.address === WEB_SERIAL_PRINTER_ADDRESS">
+                {{ translate(selectedWebSerialPort ? "Port serial siap dipakai pada sesi ini." : "Pilih ulang port serial untuk mengaktifkan printer.") }}
+              </small>
+              <small v-else>{{ printer.name }}</small>
             </span>
             <button
               type="button"
@@ -5723,19 +5811,29 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </button>
           </article>
         </div>
-        <p v-else-if="bluetoothPrintersLoaded">{{ translate("Belum ada printer yang dipasangkan ke tablet.") }}</p>
+        <p v-else-if="nativeBluetoothPrinting && bluetoothPrintersLoaded">{{ translate("Belum ada printer yang dipasangkan ke tablet.") }}</p>
+        <p v-else-if="webSerialPrintingAvailable">{{ translate("Belum ada printer serial desktop yang dipilih.") }}</p>
         <p v-else-if="!nativeBluetoothPrinting">{{ translate("Daftar printer Bluetooth tidak tersedia pada perangkat ini.") }}</p>
-        <div class="kasir-printer-refresh">
+        <div v-if="webSerialPrintingAvailable" class="kasir-printer-refresh">
           <button
             type="button"
-            :disabled="!nativeBluetoothPrinting || printerRefreshing || bluetoothScanning || bluetoothPrintersLoading || Boolean(pairingPrinterAddress)"
+            :disabled="webSerialPrinterSelecting || Boolean(printerActionPending)"
+            @click="chooseWebSerialPrinter"
+          >
+            {{ translate(webSerialPrinterSelecting ? "Memilih printer..." : "Pilih printer Bluetooth Classic") }}
+          </button>
+          <small>{{ translate("Pasangkan printer melalui Bluetooth Windows, lalu pilih port COM pada dialog browser.") }}</small>
+        </div>
+        <div v-if="nativeBluetoothPrinting" class="kasir-printer-refresh">
+          <button
+            type="button"
+            :disabled="printerRefreshing || bluetoothScanning || bluetoothPrintersLoading || Boolean(pairingPrinterAddress)"
             @click="refreshBluetoothPrinters"
           >
             {{ printerRefreshing ? translate("Mencari printer...") : `↻ ${translate("Muat ulang")}` }}
           </button>
-          <small v-if="!nativeBluetoothPrinting">{{ translate("Pencarian printer tidak tersedia pada perangkat ini.") }}</small>
         </div>
-        <h4>{{ translate("PRINTER YANG TERSEDIA") }}</h4>
+        <h4 v-if="nativeBluetoothPrinting">{{ translate("PRINTER YANG TERSEDIA") }}</h4>
         <template v-if="nativeBluetoothPrinting">
           <p v-if="bluetoothScanning" role="status">{{ translate("Memindai perangkat Bluetooth sekitar, tunggu hingga 20 detik...") }}</p>
           <div v-if="unpairedBluetoothPrinters.length" class="kasir-printer-discovery-list">
@@ -5788,7 +5886,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       :outlet-branding="resolvedOutletBranding"
       :order="selectedOrder"
       :print-copies="1"
-      :native-printing="nativeBluetoothPrinting"
+      :native-printing="nativeBluetoothPrinting || webSerialPrinterConfigured"
       :refunding="refunding"
       @close="selectedOrder = null"
       @print-order="printCustomerOrder"

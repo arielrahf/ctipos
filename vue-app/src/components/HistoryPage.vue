@@ -2463,6 +2463,7 @@ onUnmounted(() => {
 <style scoped>
 .history-page {
   display: grid;
+  min-width: 0;
   gap: 1.75rem;
   color: #382a25;
 }
@@ -2491,6 +2492,7 @@ onUnmounted(() => {
 
 .cashier-history-section {
   display: grid;
+  min-width: 0;
   gap: 1rem;
 }
 
@@ -2720,8 +2722,27 @@ onUnmounted(() => {
 }
 
 .table-scroll {
-  overflow-x: auto;
+  display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto !important;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.table-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.cashier-history-section > .table-scroll {
+  box-sizing: border-box;
 }
 
 .history-table,

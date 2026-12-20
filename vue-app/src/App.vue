@@ -225,6 +225,10 @@ const showPassword = ref(false);
 const rememberMe = ref(false);
 const user = ref(null);
 const accountMenuElement = ref(null);
+const accountMenuOpen = ref(false);
+const accountMenuDetailsOpen = ref(false);
+const navigationDropdownElement = ref(null);
+const navigationDropdownMenuStyle = ref({});
 const accountProfileCloseButton = ref(null);
 const accountProfileOpen = ref(false);
 const languageSaving = ref(false);
@@ -242,6 +246,33 @@ let loginIntroTimer = null;
 const pagePending = ref(false);
 const loginError = ref("");
 const pageError = ref("");
+
+function positionNavigationDropdown() {
+  nextTick(() => {
+    const dropdown = navigationDropdownElement.value;
+    if (!dropdown?.open || !window.matchMedia("(max-width: 900px)").matches) {
+      navigationDropdownMenuStyle.value = {};
+      return;
+    }
+
+    const summary = dropdown.querySelector("summary");
+    if (!summary) return;
+
+    const bounds = summary.getBoundingClientRect();
+    const menuWidth = Math.min(220, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(bounds.left, window.innerWidth - menuWidth - 12));
+    const maxHeight = Math.min(360, window.innerHeight * 0.6);
+    const spaceBelow = window.innerHeight - bounds.bottom - 12;
+    const top = spaceBelow >= Math.min(maxHeight, 180)
+      ? bounds.bottom + 6
+      : Math.max(12, bounds.top - maxHeight - 6);
+
+    navigationDropdownMenuStyle.value = {
+      left: `${left}px`,
+      top: `${top}px`
+    };
+  });
+}
 
 watch(user, (activeUser, previousUser) => {
   if (!previousUser || activeUser) return;
@@ -519,8 +550,21 @@ const accountInitials = computed(() =>
 );
 const accountRoleLabel = computed(() => translate(roleLabels[role.value] || role.value));
 
+function toggleAccountMenu() {
+  if (accountMenuOpen.value) {
+    accountMenuOpen.value = false;
+    return;
+  }
+  accountMenuDetailsOpen.value = true;
+  accountMenuOpen.value = true;
+}
+
 function closeAccountMenu() {
-  if (accountMenuElement.value) accountMenuElement.value.open = false;
+  accountMenuOpen.value = false;
+}
+
+function finishAccountMenuClose() {
+  if (!accountMenuOpen.value) accountMenuDetailsOpen.value = false;
 }
 
 async function openAccountProfile() {
@@ -3738,9 +3782,17 @@ onUnmounted(() => {
         <details
           ref="accountMenuElement"
           class="user-menu"
+          :class="{ 'user-menu--open': accountMenuOpen }"
+          :open="accountMenuDetailsOpen"
           @keydown.esc.prevent="closeAccountMenu"
         >
-          <summary class="user-identity user-menu-trigger" :aria-label="translate('Menu akun')">
+          <summary
+            class="user-identity user-menu-trigger"
+            :aria-label="translate('Menu akun')"
+            :aria-expanded="accountMenuOpen"
+            aria-controls="account-menu-popover"
+            @click.prevent="toggleAccountMenu"
+          >
             <span class="user-menu-avatar" aria-hidden="true">{{ accountInitials }}</span>
             <span class="user-menu-trigger-copy">
               <strong>{{ displayName }} · {{ accountRoleLabel }}</strong>
@@ -3748,20 +3800,22 @@ onUnmounted(() => {
             </span>
             <span class="user-menu-chevron" aria-hidden="true"></span>
           </summary>
-          <div class="user-menu-popover">
-            <div class="user-menu-popover-heading">
-              <strong>{{ displayName }}</strong>
-              <small>{{ accountRoleLabel }}<span v-if="activeOutletName"> · {{ activeOutletName }}</span></small>
+          <Transition name="account-menu" @after-leave="finishAccountMenuClose">
+            <div v-if="accountMenuOpen" id="account-menu-popover" class="user-menu-popover">
+              <div class="user-menu-popover-heading">
+                <strong>{{ displayName }}</strong>
+                <small>{{ accountRoleLabel }}<span v-if="activeOutletName"> · {{ activeOutletName }}</span></small>
+              </div>
+              <button class="user-menu-item" type="button" @click="openAccountProfile">
+                <UserRound aria-hidden="true" />
+                <span>{{ translate("Profil Akun") }}</span>
+              </button>
+              <button class="user-menu-item user-menu-logout" type="button" @click="logout">
+                <LogOut aria-hidden="true" />
+                <span>{{ translate("Keluar") }}</span>
+              </button>
             </div>
-            <button class="user-menu-item" type="button" @click="openAccountProfile">
-              <UserRound aria-hidden="true" />
-              <span>{{ translate("Profil Akun") }}</span>
-            </button>
-            <button class="user-menu-item user-menu-logout" type="button" @click="logout">
-              <LogOut aria-hidden="true" />
-              <span>{{ translate("Keluar") }}</span>
-            </button>
-          </div>
+          </Transition>
         </details>
         <button
           v-if="canManageWebPush"
@@ -3807,8 +3861,10 @@ onUnmounted(() => {
         </button>
         <details
           v-if="managementPages.length"
+          ref="navigationDropdownElement"
           class="nav-dropdown"
           :open="managementPages.some(page => page.id === activePage)"
+          @toggle="positionNavigationDropdown"
         >
           <summary
             :class="{ active: managementPages.some(page => page.id === activePage) }"
@@ -3819,7 +3875,7 @@ onUnmounted(() => {
               {{ translate("Kelola") }}
             </span>
           </summary>
-          <div class="nav-dropdown-menu">
+          <div class="nav-dropdown-menu" :style="navigationDropdownMenuStyle">
             <button
               v-for="page in managementPages"
               :key="page.id"
@@ -4182,7 +4238,7 @@ onUnmounted(() => {
           key="tax"
           charge-type="tax"
           page-title="Tax"
-          :editable="role === 'superadmin'"
+          :editable="role === 'admin' || role === 'superadmin'"
         />
 
         <ChargesPage
@@ -4190,7 +4246,7 @@ onUnmounted(() => {
           key="additional-fee"
           charge-type="additional_fee"
           page-title="Additional Fee"
-          :editable="role === 'superadmin'"
+          :editable="role === 'admin' || role === 'superadmin'"
         />
 
         <DiscountPromoPage
@@ -4378,54 +4434,56 @@ onUnmounted(() => {
       </main>
     </div>
     <footer class="app-footer">CTI POS v{{ appVersion }}</footer>
-    <div
-      v-if="accountProfileOpen"
-      class="account-profile-overlay"
-      role="presentation"
-      @click.self="closeAccountProfile"
-      @keydown.esc.prevent="closeAccountProfile"
-    >
-      <section
-        class="account-profile-dialog"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="translate('Profil Akun')"
+    <Transition name="account-profile">
+      <div
+        v-if="accountProfileOpen"
+        class="account-profile-overlay"
+        role="presentation"
+        @click.self="closeAccountProfile"
+        @keydown.esc.prevent="closeAccountProfile"
       >
-        <header class="account-profile-heading">
-          <div>
-            <p class="eyebrow">{{ translate("Akun") }}</p>
-            <h2>{{ translate("Profil Akun") }}</h2>
-          </div>
-          <button
-            ref="accountProfileCloseButton"
-            class="account-profile-close"
-            type="button"
-            :aria-label="translate('Tutup')"
-            @click="closeAccountProfile"
-          >
-            ×
-          </button>
-        </header>
-        <dl class="account-profile-details">
-          <div>
-            <dt>{{ translate("Nama") }}</dt>
-            <dd>{{ displayName }}</dd>
-          </div>
-          <div>
-            <dt>{{ translate("Email") }}</dt>
-            <dd>{{ user?.email || "—" }}</dd>
-          </div>
-          <div>
-            <dt>{{ translate("Role") }}</dt>
-            <dd>{{ accountRoleLabel }}</dd>
-          </div>
-          <div v-if="activeOutletName">
-            <dt>{{ translate("Outlet aktif") }}</dt>
-            <dd>{{ activeOutletName }}</dd>
-          </div>
-        </dl>
-      </section>
-    </div>
+        <section
+          class="account-profile-dialog"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="translate('Profil Akun')"
+        >
+          <header class="account-profile-heading">
+            <div>
+              <p class="eyebrow">{{ translate("Akun") }}</p>
+              <h2>{{ translate("Profil Akun") }}</h2>
+            </div>
+            <button
+              ref="accountProfileCloseButton"
+              class="account-profile-close"
+              type="button"
+              :aria-label="translate('Tutup')"
+              @click="closeAccountProfile"
+            >
+              ×
+            </button>
+          </header>
+          <dl class="account-profile-details">
+            <div>
+              <dt>{{ translate("Nama") }}</dt>
+              <dd>{{ displayName }}</dd>
+            </div>
+            <div>
+              <dt>{{ translate("Email") }}</dt>
+              <dd>{{ user?.email || "—" }}</dd>
+            </div>
+            <div>
+              <dt>{{ translate("Role") }}</dt>
+              <dd>{{ accountRoleLabel }}</dd>
+            </div>
+            <div v-if="activeOutletName">
+              <dt>{{ translate("Outlet aktif") }}</dt>
+              <dd>{{ activeOutletName }}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -4539,7 +4597,7 @@ onUnmounted(() => {
   transform: rotate(45deg) translateY(-2px);
   transition: transform 140ms ease;
 }
-.app-shell .user-menu[open] .user-menu-chevron { transform: rotate(225deg) translate(-1px, -1px); }
+.app-shell .user-menu--open .user-menu-chevron { transform: rotate(225deg) translate(-1px, -1px); }
 .app-shell .user-menu-popover {
   position: absolute;
   top: calc(100% + 10px);
@@ -4553,6 +4611,13 @@ onUnmounted(() => {
   color: #0f172a;
   box-shadow: 0 18px 48px rgb(15 23 42 / 20%);
 }
+.account-menu-enter-active,
+.account-menu-leave-active {
+  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform-origin: top right;
+}
+.account-menu-enter-from,
+.account-menu-leave-to { opacity: 0; transform: translateY(-8px); }
 .app-shell .user-menu-popover-heading {
   display: grid;
   gap: 4px;
@@ -4630,6 +4695,27 @@ onUnmounted(() => {
 .account-profile-details > div { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid #f1f5f9; }
 .account-profile-details dt { color: #64748b; font-size: 11px; }
 .account-profile-details dd { margin: 0; overflow-wrap: anywhere; color: #0f172a; font-size: 13px; font-weight: 650; }
+.account-profile-enter-active,
+.account-profile-leave-active { transition: opacity 180ms ease; }
+.account-profile-enter-active .account-profile-dialog,
+.account-profile-leave-active .account-profile-dialog {
+  transition: opacity 220ms ease, transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.account-profile-enter-from,
+.account-profile-leave-to { opacity: 0; }
+.account-profile-enter-from .account-profile-dialog,
+.account-profile-leave-to .account-profile-dialog {
+  opacity: 0;
+  transform: translateY(14px) scale(0.96);
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-menu-enter-active,
+  .account-menu-leave-active { transition: none; }
+  .account-profile-enter-active,
+  .account-profile-leave-active,
+  .account-profile-enter-active .account-profile-dialog,
+  .account-profile-leave-active .account-profile-dialog { transition: none; }
+}
 @media (max-width: 720px) {
   .app-shell .app-header {
     height: auto !important;

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { CheckCircle2, Clock3, RotateCcw, Search } from "@lucide/vue";
 import { supabase } from "../supabase";
 import {
@@ -64,6 +64,12 @@ const recipeUsageError = ref("");
 const items = ref([]);
 const previousItems = ref([]);
 const columnLayout = ref([]);
+const inventoryTableElement = ref(null);
+const inventoryTableScrollElement = ref(null);
+const inventoryHorizontalScrollbar = ref(null);
+const inventoryTableWidth = ref(0);
+const inventoryScrollLeft = ref(0);
+const inventoryTableDragging = ref(false);
 const recipeOutApplied = ref({});
 const newColumnLabel = ref("");
 const newColumnType = ref("text");
@@ -82,6 +88,74 @@ const loadError = ref("");
 watchForToast(loadError);
 let loadRequestId = 0;
 let shiftWindowTimer;
+let inventoryPointerStart = null;
+function measureInventoryTable() {
+  const table = inventoryTableElement.value;
+  const viewport = inventoryTableScrollElement.value;
+  if (!table || !viewport) return;
+
+  inventoryTableWidth.value = Math.max(table.scrollWidth, viewport.clientWidth);
+  const maxScroll = inventoryTableWidth.value - viewport.clientWidth;
+  inventoryScrollLeft.value = Math.min(inventoryScrollLeft.value, maxScroll);
+  if (inventoryHorizontalScrollbar.value) {
+    inventoryHorizontalScrollbar.value.scrollLeft = inventoryScrollLeft.value;
+  }
+}
+function syncInventoryScroll(event) {
+  inventoryScrollLeft.value = event.currentTarget.scrollLeft;
+}
+function scrollInventoryOnWheel(event) {
+  const delta = event.shiftKey ? event.deltaY : event.deltaX;
+  const scrollbar = inventoryHorizontalScrollbar.value;
+  if (!delta || !scrollbar) return;
+
+  event.preventDefault();
+  scrollbar.scrollLeft += delta;
+}
+function scrollInventoryByKeyboard(event) {
+  if (event.target !== event.currentTarget || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  const scrollbar = inventoryHorizontalScrollbar.value;
+  if (!scrollbar) return;
+
+  event.preventDefault();
+  scrollbar.scrollLeft += event.key === "ArrowRight" ? 64 : -64;
+}
+function startInventoryPointerScroll(event) {
+  if ((event.pointerType === "mouse" && event.button !== 0) || inventoryTableWidth.value <= (inventoryTableScrollElement.value?.clientWidth || 0)) {
+    return;
+  }
+  inventoryPointerStart = {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    scrollLeft: inventoryScrollLeft.value,
+    dragging: false,
+  };
+}
+function moveInventoryPointerScroll(event) {
+  if (!inventoryPointerStart || event.pointerId !== inventoryPointerStart.pointerId) return;
+
+  const deltaX = inventoryPointerStart.x - event.clientX;
+  const deltaY = inventoryPointerStart.y - event.clientY;
+  if (Math.abs(deltaX) < 8 || Math.abs(deltaX) <= Math.abs(deltaY)) return;
+
+  event.preventDefault();
+  if (!inventoryPointerStart.dragging) {
+    inventoryPointerStart.dragging = true;
+    inventoryTableDragging.value = true;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  const scrollbar = inventoryHorizontalScrollbar.value;
+  if (scrollbar) scrollbar.scrollLeft = inventoryPointerStart.scrollLeft + deltaX;
+}
+function endInventoryPointerScroll(event) {
+  if (!inventoryPointerStart || event.pointerId !== inventoryPointerStart.pointerId) return;
+  if (inventoryPointerStart.dragging && event.currentTarget.hasPointerCapture(event.pointerId)) {
+    event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+  inventoryPointerStart = null;
+  inventoryTableDragging.value = false;
+}
 const shiftsAccess = computed(() =>
   getInventoryShiftAccess({
     role: props.role,
@@ -1106,6 +1180,14 @@ watch(
     newItemUnit.value = "";
   },
 );
+watch(
+  [columns, () => visibleItemEntries.value.length, pending],
+  async () => {
+    await nextTick();
+    measureInventoryTable();
+  },
+  { flush: "post" },
+);
 watch(selectedDate, (date) => {
   if (props.isTester)
     localStorage.setItem("diw_v02_inventory_operational_date", date);
@@ -1127,13 +1209,16 @@ watch(selectedShift, () => {
 });
 onMounted(() => {
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  window.addEventListener("resize", measureInventoryTable);
   shiftWindowTimer = window.setInterval(() => {
     currentMinute.value = jakartaMinuteOfDay();
   }, 15_000);
+  void nextTick(measureInventoryTable);
   void loadInventory();
 });
 onUnmounted(() => {
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
+  window.removeEventListener("resize", measureInventoryTable);
   if (shiftWindowTimer) window.clearInterval(shiftWindowTimer);
 });
 </script>
@@ -1308,8 +1393,36 @@ onUnmounted(() => {
           )
         }}
       </p>
-      <div class="table-scroll">
-        <table class="inventory-table">
+      <div
+        ref="inventoryHorizontalScrollbar"
+        class="inventory-horizontal-scroll"
+        aria-hidden="true"
+        @scroll="syncInventoryScroll"
+      >
+        <div
+          class="inventory-horizontal-scroll-spacer"
+          :style="{ width: `${inventoryTableWidth}px` }"
+          aria-hidden="true"
+        ></div>
+      </div>
+      <div
+        ref="inventoryTableScrollElement"
+        class="table-scroll"
+        :class="{ 'table-scroll--dragging': inventoryTableDragging }"
+        tabindex="0"
+        :aria-label="translate('Tabel Daily Inventory. Geser untuk melihat kolom lainnya.')"
+        @wheel="scrollInventoryOnWheel"
+        @keydown="scrollInventoryByKeyboard"
+        @pointerdown="startInventoryPointerScroll"
+        @pointermove="moveInventoryPointerScroll"
+        @pointerup="endInventoryPointerScroll"
+        @pointercancel="endInventoryPointerScroll"
+      >
+        <table
+          ref="inventoryTableElement"
+          class="inventory-table"
+          :style="{ transform: `translateX(-${inventoryScrollLeft}px)` }"
+        >
           <thead>
             <tr>
               <th v-for="column in columns" :key="column.key">
@@ -1617,7 +1730,7 @@ onUnmounted(() => {
 
 .inventory-page .inventory-card {
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
   padding: 0;
   border: 1px solid #e2e8f0;
   border-radius: 16px;
@@ -1695,22 +1808,43 @@ onUnmounted(() => {
   font-size: 11px;
 }
 
+.inventory-page .inventory-horizontal-scroll {
+  height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.inventory-page .inventory-horizontal-scroll::-webkit-scrollbar { display: none; }
+.inventory-horizontal-scroll-spacer { height: 1px; }
+
 .inventory-page .table-scroll {
-  max-height: calc(100dvh - 350px);
-  overflow: auto;
+  max-height: none;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  overflow: visible;
+  touch-action: pan-y;
   border: 0;
   border-radius: 0;
 }
+.inventory-page .table-scroll { cursor: grab; }
+.inventory-page .table-scroll--dragging {
+  cursor: grabbing;
+  user-select: none;
+}
 
 .inventory-page .inventory-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
 }
 
 .inventory-page .inventory-table th {
   position: sticky;
-  top: 0;
+  top: 64px;
   z-index: 2;
   padding: 9px 10px;
   border-bottom: 1px solid #e2e8f0;
@@ -1721,6 +1855,14 @@ onUnmounted(() => {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .inventory-page .inventory-table th { top: 128px; }
+}
+
+@media (max-width: 480px) {
+  .inventory-page .inventory-table th { top: 148px; }
 }
 
 .inventory-page .inventory-table td {
@@ -1832,7 +1974,6 @@ onUnmounted(() => {
 
 @media (max-width: 900px) {
   .inventory-page .inventory-submit-bar { left: 0; }
-  .inventory-page .table-scroll { max-height: calc(100dvh - 390px); }
 }
 
 @media (max-width: 640px) {
@@ -1850,6 +1991,5 @@ onUnmounted(() => {
   .inventory-page .inventory-submit-bar {
     padding: 8px 12px;
   }
-  .inventory-page .table-scroll { max-height: calc(100dvh - 490px); }
 }
 </style>

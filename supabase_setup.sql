@@ -3394,10 +3394,10 @@
 
   drop policy if exists "Admin can manage POS charges" on public.kasir_charges;
   drop policy if exists "Superadmin can manage POS charges" on public.kasir_charges;
-  create policy "Superadmin can manage POS charges"
+  create policy "Admin can manage POS charges"
   on public.kasir_charges for all to authenticated
-  using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin')
-  with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'superadmin');
+  using (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'))
+  with check (lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin'));
 
   drop policy if exists "Kasir and admin can read POS promotions" on public.kasir_promotions;
   create policy "Kasir and admin can read POS promotions"
