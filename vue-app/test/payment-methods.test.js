@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  DEFAULT_CASH_QUICK_AMOUNTS,
   isCashPaymentMethod,
   isCashPaymentTitle,
   isPaymentMethodIncludedInCashClosing,
+  normalizeCashQuickAmounts,
   PAYMENT_METHOD_ICON_OPTIONS,
   PAYMENT_METHOD_TYPES,
   resolvePaymentMethodIcon,
   resolvePaymentMethodType
 } from "../src/domain/paymentMethods.js";
+
+test("cash quick amounts default for legacy methods and preserve editable presets", () => {
+  assert.deepEqual(normalizeCashQuickAmounts(undefined), DEFAULT_CASH_QUICK_AMOUNTS);
+  assert.deepEqual(normalizeCashQuickAmounts([25000, 75000]), [25000, 75000]);
+  assert.deepEqual(normalizeCashQuickAmounts([]), []);
+});
+
+test("cash quick amounts reject invalid and duplicate values", () => {
+  assert.throws(() => normalizeCashQuickAmounts([0]), /bilangan bulat positif/);
+  assert.throws(() => normalizeCashQuickAmounts([1000000000000]), /bilangan bulat positif/);
+  assert.throws(() => normalizeCashQuickAmounts([50000, 50000]), /tidak boleh duplikat/);
+  assert.throws(() => normalizeCashQuickAmounts("50000,100000"), /tidak valid/);
+});
 
 test("legacy cash methods keep keypad behavior while explicit configuration wins", () => {
   assert.equal(resolvePaymentMethodType({ title: "Tunai" }), PAYMENT_METHOD_TYPES.CASH);

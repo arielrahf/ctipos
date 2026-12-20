@@ -62,12 +62,36 @@ export function filterOrdersForShift(orders, shift, fallbackEmployeeId = "") {
 
   const employeeId = String(shift.employeeId || fallbackEmployeeId).toLowerCase();
   return orders.filter(order => {
+    if (String(order.kasir_shift_id || "") === String(shift.id)) return true;
     const orderTime = Date.parse(order.created_at);
     return Number.isFinite(orderTime) &&
       orderTime >= startTime &&
       orderTime <= endTime &&
       (!employeeId || String(order.created_by || "").toLowerCase() === employeeId);
   });
+}
+
+export function getShiftForOrder(order, shifts, fallbackEmployeeId = "") {
+  if (!order || !Array.isArray(shifts)) return null;
+
+  const linkedShift = shifts.find(shift =>
+    String(shift.id) === String(order.kasir_shift_id || "")
+  );
+  if (linkedShift) return linkedShift;
+
+  const orderTime = Date.parse(order.created_at);
+  if (!Number.isFinite(orderTime)) return null;
+
+  return shifts.find(shift => {
+    const startTime = Date.parse(shift.startedAt);
+    const endTime = Date.parse(shift.endedAt || new Date().toISOString());
+    const employeeId = String(shift.employeeId || fallbackEmployeeId).toLowerCase();
+    return Number.isFinite(startTime) &&
+      Number.isFinite(endTime) &&
+      orderTime >= startTime &&
+      orderTime <= endTime &&
+      (!employeeId || String(order.created_by || "").toLowerCase() === employeeId);
+  }) || null;
 }
 
 export function getNextShiftSelection(selectedShiftId, clickedShiftId, activeShiftId = "") {

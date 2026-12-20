@@ -123,6 +123,17 @@ function isUuid(value: unknown): value is string {
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
+function isValidCashQuickAmounts(value: unknown): value is number[] {
+  return Array.isArray(value) &&
+    value.every((amount: unknown) =>
+      typeof amount === "number" &&
+      Number.isSafeInteger(amount) &&
+      amount > 0 &&
+      amount <= 999999999999
+    ) &&
+    new Set(value).size === value.length;
+}
+
 function isDateOnly(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split("-").map(Number);
@@ -1563,7 +1574,7 @@ Deno.serve(async (request: Request) => {
 
     const { data: method, error: methodError } = await adminClient
       .from("payment_methods")
-      .select("id, qr_image_path, icon_key")
+      .select("id, qr_image_path, icon_key, cash_quick_amounts")
       .eq("id", paymentMethodId)
       .eq("outlet_id", callerOutletId)
       .maybeSingle();
@@ -1618,6 +1629,15 @@ Deno.serve(async (request: Request) => {
     }
     if (typeof payload.includeInCashClosing !== "boolean") {
       return jsonResponse({ error: "Pengaturan kas akhir metode pembayaran tidak valid." }, 400);
+    }
+    let cashQuickAmounts: number[] | null = null;
+    if (paymentType === "cash") {
+      if (!isValidCashQuickAmounts(payload.cashQuickAmounts)) {
+        return jsonResponse({
+          error: "Nominal cepat harus berupa daftar bilangan bulat positif, maksimal 12 digit, tanpa duplikat.",
+        }, 400);
+      }
+      cashQuickAmounts = payload.cashQuickAmounts;
     }
     const removeQrImage = payload.removeQrImage === true;
     const qrImage = payload.qrDataUrl === null || payload.qrDataUrl === undefined
@@ -1691,12 +1711,15 @@ Deno.serve(async (request: Request) => {
         is_active: payload.isActive,
         payment_type: paymentType,
         include_in_cash_closing: payload.includeInCashClosing,
+        ...(cashQuickAmounts !== null
+          ? { cash_quick_amounts: cashQuickAmounts }
+          : {}),
         icon_key: iconKey,
         qr_image_path: qrImagePath || null,
       })
       .eq("id", paymentMethodId)
       .eq("outlet_id", callerOutletId)
-      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, cash_quick_amounts, icon_key, qr_image_path")
       .single();
     if (updateError) {
       if (uploadedQrPath) {

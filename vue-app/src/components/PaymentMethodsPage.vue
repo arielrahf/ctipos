@@ -6,6 +6,7 @@ import { requestConfirmation } from "../domain/confirmation.js";
 import { watchForToast } from "../domain/toast.js";
 import {
   isCashPaymentMethod,
+  normalizeCashQuickAmounts,
   PAYMENT_METHOD_ICON_OPTIONS,
   PAYMENT_METHOD_TYPES,
   resolvePaymentMethodIcon,
@@ -75,6 +76,7 @@ function createDraft(method) {
     include_in_cash_closing: typeof method.include_in_cash_closing === "boolean"
       ? method.include_in_cash_closing
       : isCashPaymentMethod(method),
+    cash_quick_amounts: normalizeCashQuickAmounts(method.cash_quick_amounts),
     qr_image_path: method.qr_image_path || "",
     qr_image_url: method.qr_image_url || getQrImageUrl(method.qr_image_path),
     qr_data_url: "",
@@ -93,7 +95,7 @@ async function loadMethods() {
   try {
     const { data, error } = await supabase
       .from("payment_methods")
-      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, cash_quick_amounts, icon_key, qr_image_path")
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
     if (error) throw error;
@@ -138,7 +140,7 @@ async function addMethod() {
         include_in_cash_closing: paymentType === PAYMENT_METHOD_TYPES.CASH,
         icon_key: resolvePaymentMethodIcon({ title: validated.title })
       })
-      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, cash_quick_amounts, icon_key, qr_image_path")
       .single();
     if (error) throw error;
     methods.value = [...methods.value, inserted];
@@ -174,6 +176,18 @@ async function saveMethod(method) {
     return;
   }
 
+  let cashQuickAmounts = null;
+  if (draft.payment_type === PAYMENT_METHOD_TYPES.CASH) {
+    try {
+      cashQuickAmounts = normalizeCashQuickAmounts(draft.cash_quick_amounts);
+    } catch (error) {
+      errorMessage.value = error instanceof Error
+        ? error.message
+        : "Nominal cepat tidak valid.";
+      return;
+    }
+  }
+
   saving.value = true;
   errorMessage.value = "";
   statusMessage.value = "";
@@ -188,6 +202,7 @@ async function saveMethod(method) {
         iconKey: draft.icon_key,
         paymentType: draft.payment_type,
         includeInCashClosing: Boolean(draft.include_in_cash_closing),
+        cashQuickAmounts,
         qrDataUrl: draft.qr_data_url || null,
         removeQrImage: Boolean(draft.remove_qr_image)
       }
@@ -291,6 +306,20 @@ function removeQrImage(method) {
   draft.qr_data_url = "";
   draft.qr_image_url = "";
   draft.remove_qr_image = true;
+}
+
+function addCashQuickAmount(method) {
+  const draft = drafts.value[String(method.id)];
+  if (!draft) return;
+  draft.cash_quick_amounts = [...draft.cash_quick_amounts, ""];
+}
+
+function removeCashQuickAmount(method, index) {
+  const draft = drafts.value[String(method.id)];
+  if (!draft) return;
+  draft.cash_quick_amounts = draft.cash_quick_amounts.filter((_, amountIndex) =>
+    amountIndex !== index
+  );
 }
 
 function handlePaymentTypeChange(method) {
@@ -412,6 +441,55 @@ onBeforeUnmount(() => {
                 <small>{{ translate("Nominal bersih metode ini dihitung ke kas akhir yang diharapkan. Kas akhir aktual tetap dihitung dan diinput kasir.") }}</small>
               </span>
             </label>
+            <section
+              v-if="drafts[String(method.id)].payment_type === PAYMENT_METHOD_TYPES.CASH"
+              class="payment-method-cash-quick-amounts payment-method-wide"
+              :aria-label="translate('Nominal cepat di numpad')"
+            >
+              <div class="payment-method-quick-amounts-heading">
+                <strong>{{ translate("Nominal cepat di numpad") }}</strong>
+                <small>{{ translate("Atur tombol nominal tambahan yang tampil di kasir.") }}</small>
+              </div>
+              <div v-if="drafts[String(method.id)].cash_quick_amounts.length" class="payment-method-quick-amount-list">
+                <label
+                  v-for="(amount, index) in drafts[String(method.id)].cash_quick_amounts"
+                  :key="index"
+                  class="payment-method-quick-amount"
+                >
+                  <span>{{ translate("Nominal") }} {{ index + 1 }}</span>
+                  <div>
+                    <span>Rp</span>
+                    <input
+                      v-model.number="drafts[String(method.id)].cash_quick_amounts[index]"
+                      type="number"
+                      min="1"
+                      max="999999999999"
+                      step="1"
+                      :aria-label="`${translate('Nominal cepat')} ${index + 1}`"
+                      :disabled="saving"
+                    />
+                    <button
+                      type="button"
+                      class="payment-method-remove-quick-amount"
+                      :aria-label="`${translate('Hapus nominal cepat')} ${index + 1}`"
+                      :disabled="saving"
+                      @click="removeCashQuickAmount(method, index)"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </label>
+              </div>
+              <small v-else>{{ translate("Belum ada nominal tambahan; tombol Uang Pas dan numpad tetap tersedia.") }}</small>
+              <button
+                type="button"
+                class="payment-method-add-quick-amount"
+                :disabled="saving"
+                @click="addCashQuickAmount(method)"
+              >
+                + {{ translate("Tambah nominal cepat") }}
+              </button>
+            </section>
             <label class="payment-method-wide">
               {{ translate("Ikon checkout") }}
               <select v-model="drafts[String(method.id)].icon_key" :disabled="saving">
@@ -596,6 +674,56 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding-top: 14px;
   border-top: 1px solid #edf1f0;
+}
+.payment-method-cash-quick-amounts {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #dfe9e5;
+  border-radius: 12px;
+  background: #f7faf9;
+}
+.payment-method-quick-amounts-heading { display: grid; gap: 3px; }
+.payment-method-quick-amounts-heading strong { color: #23332d; font-size: 12px; }
+.payment-method-quick-amounts-heading small,
+.payment-method-cash-quick-amounts > small { color: #6b7b82; font-size: 10px; font-weight: 500; line-height: 1.4; }
+.payment-method-quick-amount-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 10px;
+}
+.payment-method-fields .payment-method-quick-amount {
+  display: grid;
+  gap: 5px;
+}
+.payment-method-quick-amount > span { color: #53656c; font-size: 10px; }
+.payment-method-quick-amount > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.payment-method-quick-amount > div > span { color: #6b7b82; font-size: 11px; font-weight: 700; }
+.payment-method-quick-amount > div input { min-width: 0; flex: 1; }
+.payment-method-remove-quick-amount {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border: 1px solid #f1c7c4;
+  border-radius: 8px;
+  background: #fff;
+  color: #a43535;
+  font-size: 18px;
+}
+.payment-method-add-quick-amount {
+  justify-self: start;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #cfe0da;
+  border-radius: 8px;
+  background: #fff;
+  color: #176b58;
+  font-size: 11px;
+  font-weight: 700;
 }
 .payment-method-qr { display: grid; gap: 8px; }
 .payment-method-wide { grid-column: 1 / -1; }

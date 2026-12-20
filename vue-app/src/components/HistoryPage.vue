@@ -1,9 +1,12 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { Clock3 } from "@lucide/vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { formatRupiah } from "../domain/currency.js";
 import { getBookkeepingDateRange } from "../domain/bookkeeping.js";
+import { getShiftForOrder } from "../domain/shiftHistory.js";
+import { getShiftPeriod } from "../domain/shiftPeriod.js";
 import { reservationOrderNetSalesCents } from "../domain/reservationSales.js";
 import { watchForToast } from "../domain/toast.js";
 import {
@@ -42,6 +45,7 @@ const currentDate = ref(todayJakarta());
 const pending = ref(false);
 const loadError = ref("");
 const cashierOrders = ref([]);
+const cashierOrderShifts = ref([]);
 const cashierOrdersPending = ref(false);
 const cashierOrdersError = ref("");
 const cashierShifts = ref([]);
@@ -373,6 +377,15 @@ function formatTimestamp(value) {
     : date.toLocaleString(language.value === "en" ? "en-US" : "id-ID");
 }
 
+function getCashierOrderShiftPeriod(order) {
+  const shift = getShiftForOrder(
+    order,
+    cashierOrderShifts.value,
+    order?.created_by
+  );
+  return getShiftPeriod(shift?.startedAt);
+}
+
 function reservationStatusTitle(status) {
   const labels = {
     booked: "Terjadwal",
@@ -541,6 +554,61 @@ async function fetchCashierHistoryRows(buildQuery, dateRange) {
   }
 }
 
+async function loadCashierOrderShifts(orders, dateRange) {
+  const shiftsById = new Map();
+  const addShifts = shifts => {
+    for (const shift of shifts || []) shiftsById.set(String(shift.id), shift);
+  };
+  const shiftFields = "id, cashier_id, employee_name, started_at, ended_at";
+  const linkedShiftIds = [...new Set(
+    orders.map(order => String(order.kasir_shift_id || "")).filter(Boolean)
+  )];
+
+  for (let offset = 0; offset < linkedShiftIds.length; offset += 100) {
+    const { data, error } = await supabase
+      .from("kasir_shifts")
+      .select(shiftFields)
+      .in("id", linkedShiftIds.slice(offset, offset + 100));
+    if (error) throw error;
+    addShifts(data);
+  }
+
+  const legacyOrders = orders.filter(order => !order.kasir_shift_id);
+  const legacyOrderTimes = legacyOrders
+    .map(order => Date.parse(order.created_at))
+    .filter(Number.isFinite);
+  if (legacyOrders.length && legacyOrderTimes.length) {
+    const minOrderTime = legacyOrderTimes.reduce((min, time) => Math.min(min, time), Infinity);
+    const maxOrderTime = legacyOrderTimes.reduce((max, time) => Math.max(max, time), -Infinity);
+    const overlapRange = dateRange || {
+      start: new Date(minOrderTime).toISOString(),
+      end: new Date(maxOrderTime).toISOString()
+    };
+    const cashierIds = [...new Set(
+      legacyOrders.map(order => String(order.created_by || "")).filter(Boolean)
+    )];
+    const buildQuery = () => {
+      let query = supabase
+        .from("kasir_shifts")
+        .select(shiftFields)
+        .lte("started_at", overlapRange.end)
+        .or(`ended_at.gte.${overlapRange.start},ended_at.is.null`);
+      if (cashierIds.length) query = query.in("cashier_id", cashierIds);
+      return query
+        .order("started_at", { ascending: false })
+        .order("id", { ascending: false });
+    };
+    addShifts(await fetchCashierHistoryRows(buildQuery, overlapRange));
+  }
+
+  return [...shiftsById.values()].map(shift => ({
+    ...shift,
+    employeeId: String(shift.cashier_id || ""),
+    startedAt: shift.started_at || "",
+    endedAt: shift.ended_at || ""
+  }));
+}
+
 async function loadCashierOrders() {
   if (!canViewCashierHistory.value) return;
   const request = ++cashierRequestVersion;
@@ -552,7 +620,7 @@ async function loadCashierOrders() {
     const buildQuery = () => {
       let query = supabase
         .from("orders")
-        .select("id, display_order_number, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)");
+        .select("id, kasir_shift_id, created_by, display_order_number, customer_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)");
       if (dateRange) {
         query = query
           .gte("created_at", dateRange.start)
@@ -563,7 +631,10 @@ async function loadCashierOrders() {
         .order("id", { ascending: false });
     };
     const orders = await fetchCashierHistoryRows(buildQuery, dateRange);
+    if (request !== cashierRequestVersion) return;
+    const orderShifts = await loadCashierOrderShifts(orders, dateRange);
     if (request === cashierRequestVersion) {
+      cashierOrderShifts.value = orderShifts;
       cashierOrders.value = orders.map(order => ({
         ...order,
         displayOrderNumber: order.display_order_number ?? order.id
@@ -573,6 +644,7 @@ async function loadCashierOrders() {
     console.error("Gagal memuat History Kasir di Admin:", error);
     if (request === cashierRequestVersion) {
       cashierOrders.value = [];
+      cashierOrderShifts.value = [];
       cashierOrdersError.value = `History Kasir gagal dimuat: ${error.message || "Kesalahan tidak diketahui."}`;
     }
   } finally {
@@ -1983,7 +2055,15 @@ onUnmounted(() => {
                 <td>{{ order.customer_name || "—" }}</td>
                 <td>{{ order.order_type || "—" }}</td>
                 <td>{{ formatRupiah(order.total) }}</td>
-                <td>{{ formatTimestamp(order.created_at) }}</td>
+                <td>
+                  <span class="cashier-order-time">
+                    <span>{{ formatTimestamp(order.created_at) }}</span>
+                    <span v-if="getCashierOrderShiftPeriod(order)" class="cashier-shift-period-badge">
+                      <Clock3 aria-hidden="true" />
+                      {{ translate("Shift") }}: {{ translate(getCashierOrderShiftPeriod(order)) }}
+                    </span>
+                  </span>
+                </td>
                 <td>
                   <button type="button" class="order-detail-button" @click="selectedCashierOrder = order">
                     {{ translate("Detail Nota") }}
@@ -2023,6 +2103,7 @@ onUnmounted(() => {
             <thead>
               <tr>
                 <th>{{ translate("Kasir") }}</th>
+                <th>{{ translate("Shift") }}</th>
                 <th>{{ translate("Status") }}</th>
                 <th>{{ translate("Mulai") }}</th>
                 <th>{{ translate("Selesai (kolom)") }}</th>
@@ -2034,6 +2115,13 @@ onUnmounted(() => {
             <tbody>
               <tr v-for="shift in cashierHistoryPageRows" :key="shift.id">
                 <td>{{ shift.employee_name || translate("Kasir") }}</td>
+                <td>
+                  <span v-if="getShiftPeriod(shift.started_at)" class="cashier-shift-period-badge">
+                    <Clock3 aria-hidden="true" />
+                    {{ translate("Shift") }}: {{ translate(getShiftPeriod(shift.started_at)) }}
+                  </span>
+                  <span v-else>—</span>
+                </td>
                 <td>
                   <span
                     class="cashier-shift-status"
@@ -2647,11 +2735,41 @@ onUnmounted(() => {
 }
 
 .cashier-orders-table {
-  min-width: 800px;
+  min-width: 900px;
 }
 
 .cashier-shifts-table {
-  min-width: 800px;
+  min-width: 900px;
+}
+
+.cashier-order-time {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cashier-shift-period-badge {
+  display: inline-flex;
+  min-height: 1.35rem;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #1e293b;
+  border-radius: 0.4rem;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 0.7rem;
+  font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.cashier-shift-period-badge svg {
+  width: 0.8rem;
+  height: 0.8rem;
+  flex: 0 0 0.8rem;
+  stroke-width: 2;
 }
 
 .cashier-shift-status {

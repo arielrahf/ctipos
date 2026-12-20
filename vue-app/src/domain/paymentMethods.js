@@ -4,6 +4,15 @@ export const PAYMENT_METHOD_TYPES = Object.freeze({
   QR_STATIC: "qr_static"
 });
 
+export const DEFAULT_CASH_QUICK_AMOUNTS = Object.freeze([
+  50000,
+  100000,
+  200000,
+  500000
+]);
+
+const maximumCashQuickAmount = 999999999999;
+
 export const PAYMENT_METHOD_ICON_OPTIONS = Object.freeze([
   { value: "cash", label: "Tunai" },
   { value: "qris", label: "QRIS / QR" },
@@ -16,6 +25,31 @@ export const PAYMENT_METHOD_ICON_OPTIONS = Object.freeze([
 const paymentMethodIconKeys = new Set(
   PAYMENT_METHOD_ICON_OPTIONS.map(option => option.value)
 );
+
+export function normalizeCashQuickAmounts(value) {
+  if (value === null || value === undefined) {
+    return [...DEFAULT_CASH_QUICK_AMOUNTS];
+  }
+  if (!Array.isArray(value)) {
+    throw new Error("Daftar nominal cepat tidak valid.");
+  }
+
+  const amounts = value.map(amount => {
+    const normalized = typeof amount === "number" ? amount : Number(amount);
+    if (
+      !Number.isSafeInteger(normalized) ||
+      normalized <= 0 ||
+      normalized > maximumCashQuickAmount
+    ) {
+      throw new Error("Nominal cepat harus berupa bilangan bulat positif maksimal 12 digit.");
+    }
+    return normalized;
+  });
+  if (new Set(amounts).size !== amounts.length) {
+    throw new Error("Nominal cepat tidak boleh duplikat.");
+  }
+  return amounts;
+}
 
 export function resolvePaymentMethodType(method) {
   const type = String(method?.payment_type || "").trim();

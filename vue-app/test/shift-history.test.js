@@ -3,10 +3,12 @@ import { test } from "node:test";
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
+  getShiftForOrder,
   getNextShiftSelection,
   getShiftEndReportForRemoteUpdate,
   reconcileCashierShiftHistory
 } from "../src/domain/shiftHistory.js";
+import { getShiftPeriod } from "../src/domain/shiftPeriod.js";
 
 const now = new Date(2025, 5, 23, 12);
 const shifts = [
@@ -53,6 +55,30 @@ test("shift transactions compare instants across timezone offsets", () => {
   ];
 
   assert.deepEqual(filterOrdersForShift(orders, shift).map(order => order.id), ["inside"]);
+});
+
+test("order-linked shift determines the period even when transaction time is later", () => {
+  const dayShift = {
+    id: "day-shift",
+    startedAt: "2025-06-23T12:00:00+07:00",
+    endedAt: "2025-06-23T23:00:00+07:00",
+    employeeId: "cashier-1"
+  };
+  const lateOrder = {
+    id: "late-order",
+    kasir_shift_id: "day-shift",
+    created_at: "2025-06-23T15:00:00Z",
+    created_by: "cashier-1"
+  };
+
+  assert.equal(getShiftForOrder(lateOrder, [dayShift]), dayShift);
+  assert.equal(getShiftPeriod(getShiftForOrder(lateOrder, [dayShift]).startedAt), "Siang");
+  const legacyOrder = { ...lateOrder, kasir_shift_id: null };
+  assert.equal(getShiftForOrder(legacyOrder, [dayShift]), dayShift);
+  assert.deepEqual(
+    filterOrdersForShift([lateOrder], dayShift).map(order => order.id),
+    ["late-order"]
+  );
 });
 
 test("deselecting a previous shift restores the active shift selection", () => {

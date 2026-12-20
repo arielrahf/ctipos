@@ -22,6 +22,7 @@ import { requestConfirmation } from "../domain/confirmation.js";
 import {
   isCashPaymentMethod,
   isCashPaymentTitle,
+  normalizeCashQuickAmounts,
   resolvePaymentMethodIcon,
   resolvePaymentMethodType
 } from "../domain/paymentMethods.js";
@@ -64,6 +65,7 @@ import {
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
+  getShiftForOrder,
   getNextShiftSelection,
   getShiftEndReportForRemoteUpdate,
   reconcileCashierShiftHistory
@@ -846,6 +848,11 @@ const currentShiftRevenue = computed(() => {
 const currentShiftPeriod = computed(() =>
   getShiftPeriod(currentShift.value?.startedAt)
 );
+function getOrderShiftPeriod(order) {
+  return getShiftPeriod(
+    getShiftForOrder(order, shiftSessions.value, props.employeeId)?.startedAt
+  );
+}
 const visibleShiftHistory = computed(() =>
   filterCompletedShiftSessions(
     shiftSessions.value,
@@ -1160,14 +1167,7 @@ function setPromoFreeQuantity(item, value) {
 function getOrderDisplayNumber(order) {
   const savedNumber = Number(order.display_order_number);
   if (Number.isSafeInteger(savedNumber) && savedNumber > 0) return savedNumber;
-  const orderTime = new Date(order.created_at).getTime();
-  const shift = shiftSessions.value.find(item => {
-    const employeeId = item.employeeId || props.employeeId;
-    return Number.isFinite(orderTime) &&
-      orderTime >= new Date(item.startedAt).getTime() &&
-      orderTime <= new Date(item.endedAt || Date.now()).getTime() &&
-      (!employeeId || String(order.created_by) === String(employeeId));
-  });
+  const shift = getShiftForOrder(order, shiftSessions.value, props.employeeId);
   const number = Number(shift?.orderNumbers?.[String(order.id)]);
   return Number.isSafeInteger(number) && number > 0 ? number : order.id;
 }
@@ -2985,7 +2985,7 @@ async function loadPaymentMethods() {
   try {
     const { data, error } = await supabase
       .from("payment_methods")
-      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, icon_key, qr_image_path")
+      .select("id, title, is_active, sort_order, payment_type, include_in_cash_closing, cash_quick_amounts, icon_key, qr_image_path")
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
     if (error) throw error;
@@ -3008,6 +3008,7 @@ async function loadPaymentMethods() {
         include_in_cash_closing: typeof method.include_in_cash_closing === "boolean"
           ? method.include_in_cash_closing
           : resolvePaymentMethodType(method) === "cash",
+        cash_quick_amounts: normalizeCashQuickAmounts(method.cash_quick_amounts),
         qr_image_url: qrImageUrl
       };
     });
@@ -3494,7 +3495,7 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
   try {
     const { data: savedOrder, error } = await supabase
       .from("orders")
-      .select("id, created_by, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
+      .select("id, kasir_shift_id, created_by, display_order_number, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, total, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .eq("id", orderId)
       .single();
     if (error) throw error;
@@ -3802,7 +3803,7 @@ async function loadOrders() {
     if (!supabase) throw new Error("Layanan aplikasi belum tersedia.");
     let request = supabase
       .from("orders")
-      .select("id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
+      .select("id, kasir_shift_id, display_order_number, created_by, customer_name, reservation_name, order_type, payment_method_title, subtotal, discount_amount, tax, additional_fee, total, reservation_id, deposit_applied, cash_received, change_due, created_at, order_items(id, product_name, quantity, price, subtotal, discount_amount, promo_free_quantity, notes, bundle_components, order_item_refunds(id, quantity, amount, reservation_deposit_refund, reason, created_at)), order_charges(id, charge_type, charge_title, percentage, amount), order_promotions(code, title, discount_amount)")
       .order("id", { ascending: false });
     if (activeView.value === "history" && historyDate.value) {
       const start = new Date(`${historyDate.value}T00:00:00`);
@@ -5469,7 +5470,15 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                           <td>{{ order.order_type }}</td>
                           <td>{{ formatRupiah(order.total) }}</td>
                           <td>{{ refundedAmount(order) ? formatRupiah(refundedAmount(order)) : "—" }}</td>
-                          <td>{{ formatTimestamp(order.created_at) }}</td>
+                          <td>
+                            <span class="kasir-transaction-time">
+                              <span>{{ formatTimestamp(order.created_at) }}</span>
+                              <span v-if="getOrderShiftPeriod(order)" class="kasir-transaction-shift-badge">
+                                <Clock3 aria-hidden="true" />
+                                {{ translate("Shift") }}: {{ translate(getOrderShiftPeriod(order)) }}
+                              </span>
+                            </span>
+                          </td>
                           <td>
                             <button
                               class="kasir-order-detail"
@@ -5562,7 +5571,15 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <td>{{ order.order_type }}</td>
               <td>{{ formatRupiah(order.total) }}</td>
               <td>{{ refundedAmount(order) ? formatRupiah(refundedAmount(order)) : "—" }}</td>
-              <td>{{ formatTimestamp(order.created_at) }}</td>
+              <td>
+                <span class="kasir-transaction-time">
+                  <span>{{ formatTimestamp(order.created_at) }}</span>
+                  <span v-if="getOrderShiftPeriod(order)" class="kasir-transaction-shift-badge">
+                    <Clock3 aria-hidden="true" />
+                    {{ translate("Shift") }}: {{ translate(getOrderShiftPeriod(order)) }}
+                  </span>
+                </span>
+              </td>
               <td>
                 <button
                   class="kasir-order-detail"
