@@ -3004,7 +3004,7 @@ onBeforeUnmount(() => {
                   <label>
                     {{ translate("Kelompok Kasir") }}
                     <select v-model="bundleDraft.menu_group" required :disabled="applying">
-                      <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
+                      <option v-for="group in menuGroups" :key="group" :value="group">{{ group }}</option>
                     </select>
                   </label>
                   <label>
@@ -3731,7 +3731,7 @@ onBeforeUnmount(() => {
                     @change="changeRecipeMenuGroup"
                   >
                     <option v-for="group in menuGroups" :key="group" :value="group">
-                      {{ translate(group) }}
+                      {{ group }}
                     </option>
                   </select>
                 </label>

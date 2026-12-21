@@ -324,6 +324,10 @@
 }
 
 .kasir-page .kasir-cart .kasir-promo-trigger {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.15;
   border-color: #a7f3d0;
   background: #ecfdf5;
   color: #047857;
@@ -1027,4 +1031,23 @@
     box-shadow: none !important;
     color: #172a33 !important;
   }
+}
+
+.kasir-page .kasir-categories button.active {
+  border-color: #059669 !important;
+  background: #059669 !important;
+  color: #fff !important;
+}
+
+.kasir-page .kasir-categories button.active:hover {
+  border-color: #047857 !important;
+  background: #047857 !important;
+}
+
+.kasir-page .kasir-language-select {
+  width: 100%;
+}
+
+.kasir-page .kasir-product-placeholder {
+  background: linear-gradient(145deg, #1e293b, #f8fafc) !important;
 }

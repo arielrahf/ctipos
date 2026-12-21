@@ -507,6 +507,10 @@ watchForToast(endShiftReportError);
 const configuredMenuGroups = ref(["Makanan", "Minuman"]);
 const menuGroups = computed(() => ["Semua", ...configuredMenuGroups.value, "Best Seller"]);
 const UNCATEGORIZED_SUBCATEGORY = "__uncategorized__";
+function menuGroupLabel(group) {
+  return group === "Semua" || group === "Best Seller" ? translate(group) : group;
+}
+
 const subcategories = computed(() => {
   if (selectedMenuGroup.value === "Semua") return [];
   if (selectedMenuGroup.value === "Best Seller") return configuredMenuGroups.value;
@@ -4711,18 +4715,6 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <Power class="kasir-sidebar-icon" aria-hidden="true" />
         {{ translate("Akhiri Shift") }}
       </button>
-      <label class="kasir-language-control">
-        <span class="sr-only">{{ translate("Pemilih bahasa") }}</span>
-        <select
-          :value="language"
-          :aria-label="translate('Pemilih bahasa')"
-          :disabled="languageSaving"
-          @change="emit('language-change', $event.target.value)"
-        >
-          <option value="id">ID</option>
-          <option value="en">EN</option>
-        </select>
-      </label>
     </aside>
 
     <div class="kasir-main-content">
@@ -4809,7 +4801,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: stockSelectedMenuGroup === group }"
           @click="selectStockMenuGroup(group)"
         >
-          {{ translate(group) }}
+          {{ menuGroupLabel(group) }}
         </button>
       </div>
       <div
@@ -4822,7 +4814,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ active: stockSelectedSubcategory === 'Semua' }"
           @click="stockSelectedSubcategory = 'Semua'"
         >
-          {{ translate("Semua") }} {{ translate(stockSelectedMenuGroup) }}
+          {{ translate("Semua") }} {{ stockSelectedMenuGroup }}
         </button>
         <button
           v-for="subcategory in stockSubcategories"
@@ -5074,7 +5066,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :class="{ active: selectedMenuGroup === group }"
             @click="selectMenuGroup(group)"
           >
-            {{ translate(group) }}
+            {{ menuGroupLabel(group) }}
           </button>
         </div>
         <div
@@ -5087,7 +5079,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :class="{ active: selectedSubcategory === 'Semua' }"
             @click="selectedSubcategory = 'Semua'"
           >
-            {{ translate("Semua") }} {{ translate(selectedMenuGroup) }}
+            {{ translate("Semua") }} {{ selectedMenuGroup }}
           </button>
           <button
             v-for="subcategory in subcategories"
@@ -5229,7 +5221,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             :aria-label="customerName ? `${translate('Ubah pelanggan')} ${customerName}` : translate('Tambah pelanggan')"
             @click="openCustomerDialog"
           >
-            {{ customerName ? `${customerName} · ${orderType}` : "+ Pelanggan" }}
+            <template v-if="customerName">{{ customerName }} · {{ orderType }}</template>
+            <template v-else>+ {{ translate("Pelanggan") }}</template>
           </button>
           <button
             v-if="activeReservation"
@@ -5790,6 +5783,22 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <p>{{ translate("Pengaturan printer dan sinkronisasi data kasir.") }}</p>
         </div>
       </div>
+      <section class="kasir-setting-card">
+        <h3>{{ translate("Bahasa") }}</h3>
+        <label>
+          {{ translate("Pemilih bahasa") }}
+          <select
+            class="kasir-language-select"
+            :value="language"
+            :aria-label="translate('Pemilih bahasa')"
+            :disabled="languageSaving"
+            @change="emit('language-change', $event.target.value)"
+          >
+            <option value="id">ID</option>
+            <option value="en">EN</option>
+          </select>
+        </label>
+      </section>
       <section class="kasir-setting-card">
         <h3>{{ translate("Printer nota") }}</h3>
         <h4>{{ translate(nativeBluetoothPrinting ? "PRINTER YANG TER CONNECT" : "PRINTER DESKTOP TERSIMPAN") }}</h4>

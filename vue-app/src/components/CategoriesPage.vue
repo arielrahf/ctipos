@@ -669,7 +669,7 @@ onBeforeUnmount(() => {
         <label>
           {{ translate("Kelompok menu") }}
           <select v-model="newCategory.menu_group" :aria-label="translate('Kelompok menu subkategori baru')" :disabled="saving">
-            <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
+            <option v-for="group in menuGroups" :key="group" :value="group">{{ group }}</option>
           </select>
         </label>
         <button class="primary-button" type="submit" :disabled="saving">
@@ -689,7 +689,7 @@ onBeforeUnmount(() => {
         <article v-for="category in categories" :key="category.id" class="category-entry">
           <div class="category-entry-details">
             <strong>{{ category.name }}</strong>
-            <span>{{ translate(category.menu_group) }} · {{ category.recipeCount }} {{ translate("resep") }} · {{ category.productCount }} {{ translate("produk") }}</span>
+            <span>{{ category.menu_group }} · {{ category.recipeCount }} {{ translate("resep") }} · {{ category.productCount }} {{ translate("produk") }}</span>
           </div>
           <div class="category-actions">
             <button class="secondary-button" type="button" :disabled="saving" @click="startEditing(category)">
@@ -747,7 +747,7 @@ onBeforeUnmount(() => {
               <label>
                 {{ translate("Kelompok menu") }}
                 <select v-model="editDraft.menu_group" :disabled="saving">
-                  <option v-for="group in menuGroups" :key="group" :value="group">{{ translate(group) }}</option>
+                  <option v-for="group in menuGroups" :key="group" :value="group">{{ group }}</option>
                 </select>
               </label>
             </div>
@@ -816,7 +816,7 @@ onBeforeUnmount(() => {
               <div class="category-recipe-add">
                 <h3>{{ translate("Tambahkan menu dari resep") }}</h3>
                 <p class="muted">
-                  {{ translate("Pilih menu") }} {{ translate(editDraft.menu_group) }} {{ translate("yang ingin dimasukkan.") }}
+                  {{ translate("Pilih menu") }} {{ editDraft.menu_group }} {{ translate("yang ingin dimasukkan.") }}
                   {{ translate("Menu yang dipilih akan dipindahkan dari kategori sebelumnya.") }}
                 </p>
                 <p v-if="!canAssignRecipes(editingCategory)" class="category-recipe-save-note">
@@ -839,7 +839,7 @@ onBeforeUnmount(() => {
                   </label>
                 </div>
                 <p v-else class="muted">
-                  {{ translate("Tidak ada menu resep lain untuk kelompok") }} {{ translate(editDraft.menu_group) }}.
+                  {{ translate("Tidak ada menu resep lain untuk kelompok") }} {{ editDraft.menu_group }}.
                 </p>
                 <button
                   class="primary-button"

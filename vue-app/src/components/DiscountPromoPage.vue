@@ -349,135 +349,151 @@ onBeforeUnmount(() => {
     <p v-if="errorMessage" class="notice error-notice" role="alert">{{ translate(errorMessage) }}</p>
     <p v-if="statusMessage" class="notice" role="status">{{ translate(statusMessage) }}</p>
 
-    <section v-if="editable && showForm" class="card discount-promo-form-card">
-      <div class="discount-promo-form-heading">
-        <h2>{{ translate(editingId ? "Ubah Diskon/Promo" : "Tambah Diskon/Promo") }}</h2>
-        <button
-          class="secondary-button"
-          type="button"
-          :disabled="saving"
-          @click="editingId ? resetForm() : showForm = false"
+    <Teleport to="body">
+      <Transition name="discount-promo-modal">
+        <div
+          v-if="editable && showForm"
+          class="discount-promo-modal-backdrop"
+          @click.self="!saving && resetForm()"
         >
-          {{ translate(editingId ? "Batal ubah" : "Tutup") }}
-        </button>
-      </div>
-      <form class="discount-promo-form" @submit.prevent="savePromotion">
-        <label>
-          {{ translate("Kode") }}
-          <input v-model="form.code" maxlength="32" :placeholder="translate('Contoh: DISKON10%')" :disabled="saving" required />
-        </label>
-        <label>
-          {{ translate("Nama") }}
-          <input v-model="form.title" maxlength="80" :placeholder="translate('Contoh: Diskon 10%')" :disabled="saving" required />
-        </label>
-        <label>
-          {{ translate("Jenis") }}
-          <select v-model="form.promotion_type" :disabled="saving">
-            <option v-for="type in promotionTypes" :key="type.value" :value="type.value">
-              {{ translate(type.label) }}
-            </option>
-          </select>
-        </label>
-
-        <label v-if="form.promotion_type === 'discount_percentage'">
-          {{ translate("Persentase diskon (%)") }}
-          <input
-            v-model="form.discount_percentage"
-            type="number"
-            min="0.01"
-            max="100"
-            step="0.01"
-            :disabled="saving"
-            required
-          />
-        </label>
-
-        <template v-else-if="form.promotion_type === 'buy_x_get_y'">
-          <label>
-            {{ translate("Jumlah produk yang harus dibeli") }}
-            <input v-model="form.buy_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
-          </label>
-          <label>
-            {{ translate("Jumlah produk gratis") }}
-            <input v-model="form.reward_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
-          </label>
-          <label class="discount-promo-wide">
-            {{ translate("Produk yang dihitung sebagai pembelian") }}
-            <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
-              <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
-              </option>
-            </select>
-            <small>{{ translate("Pilih semua produk yang boleh dihitung untuk syarat beli.") }}</small>
-          </label>
-          <label class="discount-promo-wide">
-            {{ translate("Produk yang boleh menjadi hadiah") }}
-            <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
-              <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
-              </option>
-            </select>
-            <small>{{ translate("Kasir memilih produk hadiah dari daftar ini saat promo diterapkan.") }}</small>
-          </label>
-        </template>
-
-        <template v-else>
-          <label class="discount-promo-wide">
-            {{ translate("Produk yang dihitung dalam minimal belanja") }}
-            <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
-              <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
-              </option>
-            </select>
-            <small>{{ translate("Kosongkan untuk menghitung subtotal semua produk dalam keranjang.") }}</small>
-          </label>
-          <label class="discount-promo-wide">
-            {{ translate("Produk yang boleh menjadi hadiah") }}
-            <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
-              <option v-for="product in products" :key="product.id" :value="String(product.id)">
-                {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
-              </option>
-            </select>
-          </label>
-          <div class="discount-promo-tiers discount-promo-wide">
-            <div class="discount-promo-tiers-heading">
-              <h3>{{ translate("Tingkat minimal belanja") }}</h3>
-              <button class="secondary-button" type="button" :disabled="saving" @click="addSpendTier">
-                {{ translate("Tambah tingkat") }}
-              </button>
-            </div>
-            <div v-for="(tier, index) in form.spend_tiers" :key="index" class="discount-promo-tier">
-              <label>
-                {{ translate("Minimal belanja") }} ({{ getOutletCurrencySymbol() }})
-                <input v-model="tier.minimum_spend" type="number" min="1" step="1" :disabled="saving" required />
-              </label>
-              <label>
-                {{ translate("Jumlah produk gratis") }}
-                <input v-model="tier.gift_quantity" type="number" min="1" step="1" :disabled="saving" required />
-              </label>
+          <section
+            class="discount-promo-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="discount-promo-modal-title"
+            @keydown.esc.stop="!saving && resetForm()"
+          >
+            <div class="discount-promo-form-heading">
+              <h2 id="discount-promo-modal-title">{{ translate(editingId ? "Ubah Diskon/Promo" : "Tambah Diskon/Promo") }}</h2>
               <button
-                class="discount-promo-remove-tier"
+                class="secondary-button"
                 type="button"
-                :disabled="saving || form.spend_tiers.length === 1"
-                @click="removeSpendTier(index)"
+                :disabled="saving"
+                @click="resetForm"
               >
-                {{ translate("Hapus tingkat") }}
+                {{ translate(editingId ? "Batal ubah" : "Tutup") }}
               </button>
             </div>
-          </div>
-        </template>
+            <form class="discount-promo-form" @submit.prevent="savePromotion">
+              <label>
+                {{ translate("Kode") }}
+                <input v-model="form.code" maxlength="32" :placeholder="translate('Contoh: DISKON10%')" :disabled="saving" required />
+              </label>
+              <label>
+                {{ translate("Nama") }}
+                <input v-model="form.title" maxlength="80" :placeholder="translate('Contoh: Diskon 10%')" :disabled="saving" required />
+              </label>
+              <label>
+                {{ translate("Jenis") }}
+                <select v-model="form.promotion_type" :disabled="saving">
+                  <option v-for="type in promotionTypes" :key="type.value" :value="type.value">
+                    {{ translate(type.label) }}
+                  </option>
+                </select>
+              </label>
 
-        <label class="discount-promo-active">
-          <input v-model="form.is_active" type="checkbox" :disabled="saving" />
-          {{ translate("Kode aktif di Kasir") }}
-        </label>
-        <div class="discount-promo-form-actions discount-promo-wide">
-          <button class="primary-button" type="submit" :disabled="saving || loading">
-            {{ saving ? translate("Menyimpan...") : editingId ? translate("Simpan perubahan") : translate("Tambah kode") }}
-          </button>
+              <label v-if="form.promotion_type === 'discount_percentage'">
+                {{ translate("Persentase diskon (%)") }}
+                <input
+                  v-model="form.discount_percentage"
+                  type="number"
+                  min="0.01"
+                  max="100"
+                  step="0.01"
+                  :disabled="saving"
+                  required
+                />
+              </label>
+
+              <template v-else-if="form.promotion_type === 'buy_x_get_y'">
+                <label>
+                  {{ translate("Jumlah produk yang harus dibeli") }}
+                  <input v-model="form.buy_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
+                </label>
+                <label>
+                  {{ translate("Jumlah produk gratis") }}
+                  <input v-model="form.reward_quantity" type="number" min="1" max="100" step="1" :disabled="saving" required />
+                </label>
+                <label class="discount-promo-wide">
+                  {{ translate("Produk yang dihitung sebagai pembelian") }}
+                  <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
+                    <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                      {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
+                    </option>
+                  </select>
+                  <small>{{ translate("Pilih semua produk yang boleh dihitung untuk syarat beli.") }}</small>
+                </label>
+                <label class="discount-promo-wide">
+                  {{ translate("Produk yang boleh menjadi hadiah") }}
+                  <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
+                    <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                      {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
+                    </option>
+                  </select>
+                  <small>{{ translate("Kasir memilih produk hadiah dari daftar ini saat promo diterapkan.") }}</small>
+                </label>
+              </template>
+
+              <template v-else>
+                <label class="discount-promo-wide">
+                  {{ translate("Produk yang dihitung dalam minimal belanja") }}
+                  <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
+                    <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                      {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
+                    </option>
+                  </select>
+                  <small>{{ translate("Kosongkan untuk menghitung subtotal semua produk dalam keranjang.") }}</small>
+                </label>
+                <label class="discount-promo-wide">
+                  {{ translate("Produk yang boleh menjadi hadiah") }}
+                  <select v-model="form.reward_product_ids" multiple size="5" :disabled="saving">
+                    <option v-for="product in products" :key="product.id" :value="String(product.id)">
+                      {{ product.name }} · {{ Number(product.price).toLocaleString(language === "en" ? "en-US" : "id-ID") }}
+                    </option>
+                  </select>
+                </label>
+                <div class="discount-promo-tiers discount-promo-wide">
+                  <div class="discount-promo-tiers-heading">
+                    <h3>{{ translate("Tingkat minimal belanja") }}</h3>
+                    <button class="secondary-button" type="button" :disabled="saving" @click="addSpendTier">
+                      {{ translate("Tambah tingkat") }}
+                    </button>
+                  </div>
+                  <div v-for="(tier, index) in form.spend_tiers" :key="index" class="discount-promo-tier">
+                    <label>
+                      {{ translate("Minimal belanja") }} ({{ getOutletCurrencySymbol() }})
+                      <input v-model="tier.minimum_spend" type="number" min="1" step="1" :disabled="saving" required />
+                    </label>
+                    <label>
+                      {{ translate("Jumlah produk gratis") }}
+                      <input v-model="tier.gift_quantity" type="number" min="1" step="1" :disabled="saving" required />
+                    </label>
+                    <button
+                      class="discount-promo-remove-tier"
+                      type="button"
+                      :disabled="saving || form.spend_tiers.length === 1"
+                      @click="removeSpendTier(index)"
+                    >
+                      {{ translate("Hapus tingkat") }}
+                    </button>
+                  </div>
+                </div>
+              </template>
+
+              <label class="discount-promo-active">
+                <input v-model="form.is_active" type="checkbox" :disabled="saving" />
+                {{ translate("Kode aktif di Kasir") }}
+              </label>
+              <div class="discount-promo-form-actions discount-promo-wide">
+                <button class="primary-button" type="submit" :disabled="saving || loading">
+                  {{ saving ? translate("Menyimpan...") : editingId ? translate("Simpan perubahan") : translate("Tambah kode") }}
+                </button>
+              </div>
+            </form>
+          </section>
         </div>
-      </form>
-    </section>
+      </Transition>
+    </Teleport>
 
     <section class="card discount-promo-list-card">
       <div class="discount-promo-list-heading">
@@ -536,7 +552,29 @@ onBeforeUnmount(() => {
 .discount-promo-page { display: grid; gap: 18px; }
 .discount-promo-page h2, .discount-promo-page h3 { margin: 0; }
 .discount-promo-page h2 { font-size: 17px; }
-.discount-promo-form-card, .discount-promo-list-card { margin: 0; }
+.discount-promo-list-card { margin: 0; }
+.discount-promo-modal-backdrop {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: 18px;
+  background: rgb(15 23 42 / 58%);
+}
+.discount-promo-modal {
+  display: grid;
+  width: min(100%, 820px);
+  max-height: calc(100dvh - 36px);
+  gap: 16px;
+  overflow-y: auto;
+  padding: 22px;
+  border: 1px solid #e1e9e9;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgb(0 0 0 / 28%);
+}
 .discount-promo-heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .discount-promo-form-heading, .discount-promo-list-heading, .discount-promo-tiers-heading {
   display: flex;
@@ -550,7 +588,7 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  margin-top: 14px;
+  margin-top: 0;
 }
 .discount-promo-form label, .discount-promo-tier label {
   display: grid;
@@ -655,11 +693,30 @@ onBeforeUnmount(() => {
 .discount-promo-row-actions button + button { margin-left: 5px; }
 .discount-promo-readonly .discount-promo-list-card { background: #f3f5f4; }
 .discount-promo-readonly-notice { color: #59645f; background: #eef1ef; border-color: #dce2df; }
+.discount-promo-modal-enter-active,
+.discount-promo-modal-leave-active { transition: opacity .18s ease; }
+.discount-promo-modal-enter-active .discount-promo-modal,
+.discount-promo-modal-leave-active .discount-promo-modal {
+  transition: opacity .18s ease, transform .2s cubic-bezier(.2, .8, .2, 1);
+}
+.discount-promo-modal-enter-from,
+.discount-promo-modal-leave-to { opacity: 0; }
+.discount-promo-modal-enter-from .discount-promo-modal,
+.discount-promo-modal-leave-to .discount-promo-modal { opacity: 0; transform: translateY(12px) scale(.97); }
 @media (max-width: 640px) {
   .discount-promo-form { grid-template-columns: 1fr; }
   .discount-promo-wide { grid-column: auto; }
   .discount-promo-tier { grid-template-columns: 1fr 1fr; }
   .discount-promo-remove-tier { grid-column: 1 / -1; }
   .discount-promo-heading-actions { justify-content: flex-start; }
+  .discount-promo-modal-backdrop { align-items: end; padding: 10px; }
+  .discount-promo-modal { max-height: calc(100dvh - 20px); padding: 16px; border-radius: 16px 16px 12px 12px; }
+  .discount-promo-form-heading { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .discount-promo-modal-enter-active,
+  .discount-promo-modal-leave-active,
+  .discount-promo-modal-enter-active .discount-promo-modal,
+  .discount-promo-modal-leave-active .discount-promo-modal { transition: none; }
 }
 </style>

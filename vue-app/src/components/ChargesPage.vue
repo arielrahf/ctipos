@@ -314,6 +314,7 @@ onBeforeUnmount(() => {
                 type="checkbox"
                 :disabled="saving || !editable"
               />
+              <span class="charge-switch" aria-hidden="true"></span>
               <span>{{ translate(drafts[String(charge.id)].is_active ? "Aktif" : "Nonaktif") }}</span>
             </label>
           </div>
@@ -445,8 +446,8 @@ onBeforeUnmount(() => {
 }
 .charge-entry-title p { margin: 3px 0 0; color: #6b7b82; font-size: 11px; }
 .charge-toggle {
+  position: relative;
   display: grid;
-  min-height: 34px;
   justify-items: end;
   gap: 3px;
   color: #6b7b82;
@@ -454,11 +455,47 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 .charge-toggle input {
-  width: 36px;
-  height: 20px;
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  width: 48px;
+  height: 26px;
   margin: 0;
-  accent-color: #16735f;
+  opacity: 0;
+  cursor: pointer;
 }
+.charge-switch {
+  position: relative;
+  display: block;
+  width: 48px;
+  height: 26px;
+  border-radius: 999px;
+  background: #d3dcd8;
+  pointer-events: none;
+  transition: background-color .18s ease;
+}
+.charge-switch::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(22 45 37 / 22%);
+  content: "";
+  transition: transform .18s ease;
+}
+.charge-toggle input:checked + .charge-switch { background: #00bf63; }
+.charge-toggle input:checked + .charge-switch::after { transform: translateX(22px); }
+.charge-toggle input:focus-visible { outline: none; }
+.charge-toggle input:focus-visible + .charge-switch {
+  outline: 3px solid rgb(0 191 99 / 28%);
+  outline-offset: 2px;
+}
+.charge-toggle input:disabled { cursor: not-allowed; opacity: 0; }
+.charge-toggle input:disabled + .charge-switch { cursor: not-allowed; opacity: .6; }
 .charge-fields {
   grid-template-columns: minmax(0, 1fr) minmax(100px, .55fr);
   padding-top: 14px;

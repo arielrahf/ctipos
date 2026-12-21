@@ -1891,6 +1891,8 @@ onUnmounted(() => {
 .inventory-page .inventory-table tbody tr:hover td { background: #f8fafc; }
 
 .inventory-page .inventory-table input:not([type="checkbox"]) {
+  width: 80px;
+  max-width: 100%;
   min-width: 66px;
   min-height: 30px;
   padding: 5px 7px;

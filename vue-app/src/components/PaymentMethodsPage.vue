@@ -410,6 +410,7 @@ onBeforeUnmount(() => {
                 type="checkbox"
                 :disabled="saving"
               />
+              <span class="payment-method-switch" aria-hidden="true"></span>
               <span>{{ translate(drafts[String(method.id)].is_active ? "Aktif" : "Nonaktif") }}</span>
             </label>
           </div>
@@ -436,6 +437,7 @@ onBeforeUnmount(() => {
                 type="checkbox"
                 :disabled="saving"
               />
+              <span class="payment-method-switch" aria-hidden="true"></span>
               <span>
                 <strong>{{ translate("Masuk kas akhir seharusnya") }}</strong>
                 <small>{{ translate("Nominal bersih metode ini dihitung ke kas akhir yang diharapkan. Kas akhir aktual tetap dihitung dan diinput kasir.") }}</small>
@@ -594,7 +596,7 @@ onBeforeUnmount(() => {
 .payment-method-empty { margin: 0; padding: 18px 20px; }
 .payment-method-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 14px;
 }
@@ -639,6 +641,7 @@ onBeforeUnmount(() => {
 }
 .payment-method-type { display: inline-block; margin-top: 3px; color: #16735f; font-size: 10px; font-weight: 700; }
 .payment-method-active {
+  position: relative;
   display: grid;
   flex: 0 0 auto;
   justify-items: end;
@@ -647,8 +650,62 @@ onBeforeUnmount(() => {
   font-size: 10px;
   font-weight: 700;
 }
-.payment-method-active input { width: 36px; height: 20px; margin: 0; accent-color: #16735f; }
+.payment-method-active input,
+.payment-method-cash-closing input {
+  position: absolute;
+  z-index: 1;
+  width: 48px;
+  height: 26px;
+  flex: 0 0 48px;
+  margin: 0;
+  opacity: 0;
+  appearance: none;
+  cursor: pointer;
+}
+.payment-method-active input { top: 0; right: 0; }
+.payment-method-cash-closing input { top: 11px; left: 12px; }
+.payment-method-switch {
+  position: relative;
+  display: block;
+  width: 48px;
+  height: 26px;
+  flex: 0 0 48px;
+  border-radius: 999px;
+  background: #d3dcd8;
+  pointer-events: none;
+  transition: background-color .18s ease;
+}
+.payment-method-switch::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(22 45 37 / 22%);
+  content: "";
+  transition: transform .18s ease;
+}
+.payment-method-active input:checked + .payment-method-switch,
+.payment-method-cash-closing input:checked + .payment-method-switch { background: #00bf63; }
+.payment-method-active input:checked + .payment-method-switch::after,
+.payment-method-cash-closing input:checked + .payment-method-switch::after { transform: translateX(22px); }
+.payment-method-active input:focus-visible,
+.payment-method-cash-closing input:focus-visible {
+  outline: none;
+}
+.payment-method-active input:focus-visible + .payment-method-switch,
+.payment-method-cash-closing input:focus-visible + .payment-method-switch {
+  outline: 3px solid rgb(0 191 99 / 28%);
+  outline-offset: 2px;
+}
+.payment-method-active input:disabled,
+.payment-method-cash-closing input:disabled { cursor: not-allowed; }
+.payment-method-active input:disabled + .payment-method-switch,
+.payment-method-cash-closing input:disabled + .payment-method-switch { opacity: .6; }
 .payment-method-fields .payment-method-cash-closing {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -656,13 +713,6 @@ onBeforeUnmount(() => {
   border: 1px solid #dfe9e5;
   border-radius: 10px;
   background: #f7faf9;
-}
-.payment-method-cash-closing input {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  margin: 1px 0 0;
-  accent-color: #16735f;
 }
 .payment-method-cash-closing span { display: grid; gap: 3px; }
 .payment-method-cash-closing strong { color: #23332d; font-size: 11px; }

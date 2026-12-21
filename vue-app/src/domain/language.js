@@ -142,6 +142,7 @@ const translations = {
     "NO": "NO",
     "TANGGAL": "DATE",
     "Kembali ke keranjang": "Back to Cart",
+    "Bahasa": "Language",
     "Pemilih bahasa": "Language selector",
     "Persiapan shift": "Shift setup",
     "Kas Awal": "Opening Cash",
