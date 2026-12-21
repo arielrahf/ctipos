@@ -1421,7 +1421,10 @@ onUnmounted(() => {
         <table
           ref="inventoryTableElement"
           class="inventory-table"
-          :style="{ transform: `translateX(-${inventoryScrollLeft}px)` }"
+          :style="{
+            transform: `translateX(-${inventoryScrollLeft}px)`,
+            '--inventory-scroll-left': `${inventoryScrollLeft}px`,
+          }"
         >
           <thead>
             <tr>
@@ -1857,6 +1860,17 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.inventory-page .inventory-table th:first-child,
+.inventory-page .inventory-table td:first-child {
+  z-index: 3;
+  transform: translateX(var(--inventory-scroll-left, 0px));
+  background-clip: padding-box;
+  box-shadow: 1px 0 0 #e2e8f0, 8px 0 10px -10px rgb(15 23 42 / 40%);
+}
+.inventory-page .inventory-table td:first-child { position: relative; }
+.inventory-page .inventory-table th:first-child { z-index: 4; }
+.inventory-page .inventory-table tbody tr:hover td:first-child { background: #f8fafc; }
+
 @media (max-width: 720px) {
   .inventory-page .inventory-table th { top: 128px; }
 }
@@ -1894,10 +1908,7 @@ onUnmounted(() => {
   opacity: 1;
 }
 
-.inventory-page .inventory-table td:first-child {
-  min-width: 170px;
-  font-weight: 700;
-}
+.inventory-page .inventory-table td:first-child { min-width: 170px; font-weight: 700; }
 
 .inventory-page .unit-label {
   display: inline;

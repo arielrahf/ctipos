@@ -1558,6 +1558,7 @@
   to authenticated using (
     requester_id = auth.uid()
     or recipient_id = auth.uid()
+    or status = 'accepted'
     or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) in ('admin', 'superadmin')
   );
 
