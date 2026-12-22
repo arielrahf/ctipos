@@ -184,6 +184,18 @@ const navigationIconMap = {
 function navigationIcon(pageId) {
   return navigationIconMap[pageId] || Box;
 }
+
+function toggleNavigationDropdown() {
+  if (navigationDropdownElement.value?.open) {
+    closeNavigationDropdown();
+    return;
+  }
+  if (navigationDropdownElement.value) {
+    navigationDropdownElement.value.open = true;
+  }
+  navigationDropdownOpen.value = true;
+  positionNavigationDropdown();
+}
 const areas = ["waiter", "kitchen", "barista"];
 const areaLabels = {
   waiter: "Waiter",
@@ -229,6 +241,8 @@ const accountMenuOpen = ref(false);
 const accountMenuDetailsOpen = ref(false);
 const navigationDropdownElement = ref(null);
 const navigationDropdownMenuStyle = ref({});
+const navigationDropdownOpen = ref(false);
+const mobileNavigation = ref(false);
 const accountProfileCloseButton = ref(null);
 const accountProfileOpen = ref(false);
 const languageSaving = ref(false);
@@ -250,7 +264,42 @@ const pageError = ref("");
 function positionNavigationDropdown() {
   nextTick(() => {
     const dropdown = navigationDropdownElement.value;
-    if (!dropdown?.open || !window.matchMedia("(max-width: 900px)").matches) {
+    navigationDropdownOpen.value = Boolean(dropdown?.open);
+    if (!dropdown?.open) {
+      navigationDropdownMenuStyle.value = {};
+      return;
+    }
+
+    const menu = document.querySelector(".nav-dropdown-menu-teleported");
+    let contentHeight = 214;
+    if (menu) {
+      const hadEnterFrom = menu.classList.contains("nav-dropdown-popup-enter-from");
+      const hadEnterTo = menu.classList.contains("nav-dropdown-popup-enter-to");
+      menu.classList.remove(
+        "nav-dropdown-popup-enter-from",
+        "nav-dropdown-popup-enter-to"
+      );
+      void menu.offsetHeight;
+      const buttons = [...menu.querySelectorAll("button")];
+      const menuStyle = window.getComputedStyle(menu);
+      const buttonHeight = buttons[0]?.getBoundingClientRect().height || 36;
+      const rowGap = Number.parseFloat(menuStyle.rowGap) || 0;
+      const paddingTop = Number.parseFloat(menuStyle.paddingTop) || 0;
+      const paddingBottom = Number.parseFloat(menuStyle.paddingBottom) || 0;
+      const borderTop = Number.parseFloat(menuStyle.borderTopWidth) || 0;
+      const borderBottom = Number.parseFloat(menuStyle.borderBottomWidth) || 0;
+      contentHeight = buttons.length * buttonHeight +
+        Math.max(0, buttons.length - 1) * rowGap +
+        paddingTop + paddingBottom + borderTop + borderBottom;
+      if (hadEnterFrom) menu.classList.add("nav-dropdown-popup-enter-from");
+      if (hadEnterTo) menu.classList.add("nav-dropdown-popup-enter-to");
+    }
+    nextTick(() => {
+      document.querySelector(".nav-dropdown-menu-teleported")
+        ?.style.setProperty("--nav-dropdown-max-height", `${contentHeight}px`);
+    });
+
+    if (!mobileNavigation.value) {
       navigationDropdownMenuStyle.value = {};
       return;
     }
@@ -272,6 +321,19 @@ function positionNavigationDropdown() {
       top: `${top}px`
     };
   });
+}
+
+function closeNavigationDropdown() {
+  navigationDropdownOpen.value = false;
+  if (navigationDropdownElement.value) {
+    navigationDropdownElement.value.open = false;
+  }
+}
+
+let navigationMediaQuery = null;
+function syncMobileNavigation() {
+  mobileNavigation.value = Boolean(navigationMediaQuery?.matches);
+  if (!mobileNavigation.value) navigationDropdownMenuStyle.value = {};
 }
 
 watch(user, (activeUser, previousUser) => {
@@ -2267,6 +2329,9 @@ function navigateTo(pageId) {
     outletAccessError.value
   ) return;
   if (!visiblePages.value.some(page => page.id === pageId)) return;
+  if (mobileNavigation.value && navigationDropdownOpen.value) {
+    closeNavigationDropdown();
+  }
   const pageChanged = activePage.value !== pageId;
   activePage.value = pageId;
   saveActivePage(pageId);
@@ -3226,6 +3291,9 @@ async function saveCatalog() {
 
 onMounted(async () => {
   restoreRememberedLogin();
+  navigationMediaQuery = window.matchMedia("(max-width: 900px)");
+  syncMobileNavigation();
+  navigationMediaQuery.addEventListener("change", syncMobileNavigation);
   document.addEventListener("pointerdown", onAccountMenuOutsideClick);
   window.addEventListener("kopinisihub:push-open", onPushNotificationOpen);
   window.addEventListener("kopinisihub:push-received", onPushNotificationReceived);
@@ -3315,6 +3383,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (loginIntroTimer !== null) window.clearTimeout(loginIntroTimer);
+  navigationMediaQuery?.removeEventListener("change", syncMobileNavigation);
   document.removeEventListener("pointerdown", onAccountMenuOutsideClick);
   window.removeEventListener("kopinisihub:push-open", onPushNotificationOpen);
   window.removeEventListener("kopinisihub:push-received", onPushNotificationReceived);
@@ -3863,31 +3932,39 @@ onUnmounted(() => {
           v-if="managementPages.length"
           ref="navigationDropdownElement"
           class="nav-dropdown"
-          :open="managementPages.some(page => page.id === activePage)"
           @toggle="positionNavigationDropdown"
         >
           <summary
             :class="{ active: managementPages.some(page => page.id === activePage) }"
             :aria-current="managementPages.some(page => page.id === activePage) ? 'page' : undefined"
+            @click.prevent="toggleNavigationDropdown"
           >
             <span class="nav-summary-label">
               <Settings class="nav-page-icon" aria-hidden="true" />
               {{ translate("Kelola") }}
             </span>
           </summary>
-          <div class="nav-dropdown-menu" :style="navigationDropdownMenuStyle">
-            <button
-              v-for="page in managementPages"
-              :key="page.id"
-              type="button"
-              :class="{ active: activePage === page.id }"
-              :aria-current="activePage === page.id ? 'page' : undefined"
-              @click="navigateTo(page.id)"
-            >
-              <component :is="navigationIcon(page.id)" class="nav-page-icon" aria-hidden="true" />
-              <span>{{ translate(page.label) }}</span>
-            </button>
-          </div>
+          <Teleport to="body" :disabled="!mobileNavigation">
+            <Transition name="nav-dropdown-popup" :duration="{ enter: 720, leave: 720 }">
+              <div
+                v-if="navigationDropdownOpen"
+                class="nav-dropdown-menu nav-dropdown-menu-teleported"
+                :style="navigationDropdownMenuStyle"
+              >
+                <button
+                  v-for="page in managementPages"
+                  :key="page.id"
+                  type="button"
+                  :class="{ active: activePage === page.id }"
+                  :aria-current="activePage === page.id ? 'page' : undefined"
+                  @click="closeNavigationDropdown(); navigateTo(page.id)"
+                >
+                  <component :is="navigationIcon(page.id)" class="nav-page-icon" aria-hidden="true" />
+                  <span>{{ translate(page.label) }}</span>
+                </button>
+              </div>
+            </Transition>
+          </Teleport>
         </details>
         <p v-if="settingsPages.length" class="nav-section-label">
           {{ translate("PENGATURAN & DATA") }}

@@ -211,7 +211,7 @@ export function inventoryColumns(area, shift) {
   }
 
   return columns.filter(([key]) =>
-    !(shift === "Middle" && ["opening", "ending", "spoiled", "note"].includes(key)) &&
+    !(shift === "Middle" && ["ending", "spoiled", "note"].includes(key)) &&
     !(shift !== "Closing" && key === "spoiled") &&
     !(area === "barista" && shift !== "Closing" && key === "note")
   ).map(([key, label]) => ({ key, label }));

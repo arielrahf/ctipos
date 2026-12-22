@@ -144,6 +144,8 @@ const translations = {
     "Kembali ke keranjang": "Back to Cart",
     "Bahasa": "Language",
     "Pemilih bahasa": "Language selector",
+    "Pilih": "Select",
+    "Batal pilih": "Deselect",
     "Persiapan shift": "Shift setup",
     "Kas Awal": "Opening Cash",
     "Hitung dan masukkan total uang fisik di mesin kasir sebelum memulai shift.": "Count and enter the physical cash in the register before starting the shift.",

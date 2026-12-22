@@ -1509,11 +1509,20 @@ onUnmounted(() => {
                   type="number"
                   min="0"
                   step="any"
+                  :readonly="
+                    ['Closing', 'Middle'].includes(selectedShift) &&
+                    column.key === 'opening'
+                  "
+                  :aria-readonly="
+                    ['Closing', 'Middle'].includes(selectedShift) &&
+                    column.key === 'opening'
+                  "
                   :aria-label="translate(`${column.label} ${entry.item.name}`)"
                   :disabled="
                     isReadOnly ||
                     (column.key === 'out' && isRecipeOutLocked(entry.item)) ||
-                    (selectedShift === 'Closing' && column.key === 'opening') ||
+                    (['Closing', 'Middle'].includes(selectedShift) &&
+                      column.key === 'opening') ||
                     (selectedShift === 'Opening' && column.key === 'ending') ||
                     (selectedShift === 'Closing' && column.key === 'spoiled') ||
                     (isToken(entry.item) &&

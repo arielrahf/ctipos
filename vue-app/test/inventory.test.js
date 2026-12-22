@@ -670,7 +670,7 @@ test("Barista physical closing variance and middle columns match inventory rules
   assert.equal(formatSignedVariance(item.spoiled), "-3");
   assert.deepEqual(
     inventoryColumns("barista", "Middle").map(column => column.key),
-    ["name", "in", "out", "unpredicted_out", "waste", "test_product"]
+    ["name", "opening", "in", "out", "unpredicted_out", "waste", "test_product"]
   );
 });
 
