@@ -204,12 +204,14 @@
 .kasir-mobile-nav-toggle:focus-visible { outline: 2px solid #6ee7b7; outline-offset: 2px; }
 
 .kasir-sidebar {
-  position: sticky !important;
+  position: fixed !important;
   top: 64px !important;
+  left: 0;
+  width: 96px;
+  height: calc(100dvh - 64px) !important;
   z-index: 20;
   grid-column: 1;
   grid-row: 2;
-  height: 100% !important;
   align-self: stretch !important;
   min-height: 0;
   gap: 12px !important;
