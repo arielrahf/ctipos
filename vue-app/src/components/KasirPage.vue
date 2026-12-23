@@ -527,6 +527,13 @@ function menuGroupLabel(group) {
 const subcategories = computed(() => {
   if (selectedMenuGroup.value === "Semua") return [];
   if (selectedMenuGroup.value === "Best Seller") return configuredMenuGroups.value;
+  if (selectedMenuGroup.value === "Bundles") {
+    return [...new Set(products.value
+      .filter(product => product.is_bundle === true)
+      .map(product => String(product.menu_group || "").trim())
+      .filter(group => group && group !== "Bundles"))]
+      .sort((left, right) => left.localeCompare(right, "id"));
+  }
   const groupProducts = products.value.filter(product =>
     product.menu_group === selectedMenuGroup.value
   );
@@ -558,13 +565,18 @@ const visibleMenuProducts = computed(() =>
 );
 const filteredProducts = computed(() => visibleMenuProducts.value.filter(product => {
   const isBestSeller = selectedMenuGroup.value === "Best Seller";
+  const isBundleGroup = selectedMenuGroup.value === "Bundles";
   const matchesMenuGroup = selectedMenuGroup.value === "Semua" ||
     isBestSeller ||
-    product.menu_group === selectedMenuGroup.value;
+    (isBundleGroup
+      ? product.is_bundle === true
+      : product.menu_group === selectedMenuGroup.value);
   const matchesSubcategory = selectedMenuGroup.value === "Semua" ||
     selectedSubcategory.value === "Semua" ||
     (isBestSeller
       ? product.menu_group === selectedSubcategory.value
+      : isBundleGroup
+        ? product.menu_group === selectedSubcategory.value
       : selectedSubcategory.value === UNCATEGORIZED_SUBCATEGORY
         ? !product.category_name
         : product.category_name === selectedSubcategory.value);
