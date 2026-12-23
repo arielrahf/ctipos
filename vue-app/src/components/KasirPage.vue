@@ -54,7 +54,8 @@ import {
 } from "../domain/reservations.js";
 import {
   calculatePromotion,
-  normalizePromotionCode
+  normalizePromotionCode,
+  isPromotionCategoryItem
 } from "../domain/discountPromotions.js";
 import {
   CUSTOMER_RECEIPT_COPY_FORMATS,
@@ -720,8 +721,18 @@ const cartQuantityTotal = computed(() => cart.value.reduce(
   (total, item) => total + Number(item.quantity || 0),
   0
 ));
+const promotionCart = computed(() => cart.value.map(item => {
+  const product = products.value.find(menuItem =>
+    String(menuItem.id) === String(item.id)
+  );
+  return {
+    ...item,
+    menu_group: product?.menu_group || "",
+    category_id: product?.category_id ?? null
+  };
+}));
 const promotionCalculation = computed(() =>
-  calculatePromotion(appliedPromotion.value, cart.value)
+  calculatePromotion(appliedPromotion.value, promotionCart.value)
 );
 const promotionDiscountAmount = computed(() =>
   promotionCalculation.value.valid ? promotionCalculation.value.discountAmount : 0
@@ -730,12 +741,22 @@ const promotionLineDiscounts = computed(() => {
   const discounts = new Map();
   if (!promotionCalculation.value.valid || !appliedPromotion.value) return discounts;
 
-  if (appliedPromotion.value.promotion_type === "discount_percentage") {
+  if (
+    appliedPromotion.value.promotion_type === "discount_percentage" ||
+    appliedPromotion.value.promotion_type === "discount_category"
+  ) {
+    const discountItems = appliedPromotion.value.promotion_type === "discount_category"
+      ? promotionCart.value.filter(item =>
+        isPromotionCategoryItem(item, appliedPromotion.value)
+      )
+      : cart.value;
     let remainingDiscount = promotionDiscountAmount.value;
-    let remainingSubtotal = subtotal.value;
-    cart.value.forEach((item, index) => {
+    let remainingSubtotal = discountItems.reduce((total, item) =>
+      total + Number(item.price) * Number(item.quantity), 0
+    );
+    discountItems.forEach((item, index) => {
       const lineSubtotal = Number(item.price) * Number(item.quantity);
-      const lineDiscount = index === cart.value.length - 1
+      const lineDiscount = index === discountItems.length - 1
         ? remainingDiscount
         : remainingSubtotal > 0
           ? Math.min(
@@ -1169,7 +1190,7 @@ async function loadKasirPromotions() {
   try {
     const { data, error } = await supabase
       .from("kasir_promotions")
-      .select("id, code, title, promotion_type, discount_percentage, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers")
+      .select("id, code, title, promotion_type, discount_percentage, qualifying_menu_group, qualifying_category_ids, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers")
       .eq("is_active", true)
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
@@ -6651,7 +6672,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   {{ promotionCalculation.reason }}
                 </p>
                 <div
-                  v-if="appliedPromotion.promotion_type !== 'discount_percentage'"
+                  v-if="!['discount_percentage', 'discount_category'].includes(appliedPromotion.promotion_type)"
                   class="kasir-promo-gifts"
                 >
                   <p v-if="!eligiblePromoGiftItems.length">

@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   calculatePromotion,
-  normalizePromotionCode
+  normalizePromotionCode,
+  isPromotionCategoryItem
 } from "../src/domain/discountPromotions.js";
 
 test("promotion codes are normalized for case-insensitive lookup", () => {
@@ -21,6 +22,74 @@ test("percentage discount applies to the whole product subtotal", () => {
 
   assert.equal(result.valid, true);
   assert.equal(result.discountAmount, 5600);
+});
+
+test("category discount applies to all categories in its selected menu group when none are selected", () => {
+  const result = calculatePromotion({
+    promotion_type: "discount_category",
+    discount_percentage: 10,
+    qualifying_menu_group: "Makanan",
+    qualifying_category_ids: []
+  }, [
+    { id: 1, price: 20000, quantity: 2, menu_group: "Makanan", category_id: 1 },
+    { id: 2, price: 10000, quantity: 1, menu_group: "Makanan", category_id: 2 },
+    { id: 3, price: 15000, quantity: 1, menu_group: "Minuman", category_id: 3 },
+    { id: 4, price: 5000, quantity: 2, menu_group: "Makanan", category_id: null }
+  ]);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.qualifyingSubtotal, 60000);
+  assert.equal(result.discountAmount, 6000);
+});
+
+test("category discount can be limited to selected subcategories", () => {
+  const promotion = {
+    promotion_type: "discount_category",
+    discount_percentage: 10,
+    qualifying_menu_group: "Makanan",
+    qualifying_category_ids: [1]
+  };
+  const result = calculatePromotion(promotion, [
+    { id: 1, price: 20000, quantity: 2, menu_group: "Makanan", category_id: 1 },
+    { id: 2, price: 10000, quantity: 1, menu_group: "Makanan", category_id: 2 },
+    { id: 3, price: 15000, quantity: 1, menu_group: "Minuman", category_id: 3 }
+  ]);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.qualifyingSubtotal, 40000);
+  assert.equal(result.discountAmount, 4000);
+  assert.equal(isPromotionCategoryItem({
+    menu_group: "Makanan",
+    category_id: 2
+  }, promotion), false);
+});
+
+test("category discount is invalid when the cart has no matching products", () => {
+  const result = calculatePromotion({
+    promotion_type: "discount_category",
+    discount_percentage: 10,
+    qualifying_menu_group: "Makanan",
+    qualifying_category_ids: []
+  }, [
+    { id: 3, price: 15000, quantity: 1, menu_group: "Minuman", category_id: 3 }
+  ]);
+
+  assert.equal(result.valid, false);
+  assert.equal(result.discountAmount, 0);
+});
+
+test("category discount is invalid when rounding produces no discount", () => {
+  const result = calculatePromotion({
+    promotion_type: "discount_category",
+    discount_percentage: 1,
+    qualifying_menu_group: "Makanan",
+    qualifying_category_ids: []
+  }, [
+    { id: 1, price: 10, quantity: 1, menu_group: "Makanan", category_id: null }
+  ]);
+
+  assert.equal(result.valid, false);
+  assert.equal(result.discountAmount, 0);
 });
 
 test("buy X get Y supports different qualifying and reward products", () => {

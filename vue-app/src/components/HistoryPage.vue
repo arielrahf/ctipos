@@ -246,7 +246,7 @@ const canExportDay = computed(() =>
   props.areas.includes(String(props.role || "").toLowerCase())
 );
 const canViewCashierHistory = isAdmin;
-const cashierPageSizes = [10, 20, 30, 50, 100];
+const cashierPageSizes = [10, 20, 30, 50, 100, 0];
 const cashierHistoryPending = computed(() => {
   if (cashierHistoryTab.value === "shifts") {
     return cashierShiftsPending.value || cashierShiftDeletePending.value;
@@ -263,23 +263,29 @@ const activeCashierHistoryRows = computed(() => {
   if (cashierHistoryTab.value === "reservations") return cashierReservations.value;
   return cashierOrders.value;
 });
-const cashierHistoryPageCount = computed(() =>
-  Math.max(1, Math.ceil(activeCashierHistoryRows.value.length / cashierPageSize.value))
+const cashierHistoryPageCount = computed(() => cashierPageSize.value === 0
+  ? 1
+  : Math.max(1, Math.ceil(activeCashierHistoryRows.value.length / cashierPageSize.value))
 );
 const cashierHistoryPageRows = computed(() => {
+  if (cashierPageSize.value === 0) return activeCashierHistoryRows.value;
   const start = cashierPageIndex.value * cashierPageSize.value;
   return activeCashierHistoryRows.value.slice(start, start + cashierPageSize.value);
 });
 const cashierHistoryRangeStart = computed(() =>
   activeCashierHistoryRows.value.length
-    ? cashierPageIndex.value * cashierPageSize.value + 1
+    ? cashierPageSize.value === 0
+      ? 1
+      : cashierPageIndex.value * cashierPageSize.value + 1
     : 0
 );
 const cashierHistoryRangeEnd = computed(() =>
-  Math.min(
-    (cashierPageIndex.value + 1) * cashierPageSize.value,
-    activeCashierHistoryRows.value.length
-  )
+  cashierPageSize.value === 0
+    ? activeCashierHistoryRows.value.length
+    : Math.min(
+      (cashierPageIndex.value + 1) * cashierPageSize.value,
+      activeCashierHistoryRows.value.length
+    )
 );
 const areaLabel = computed(() => props.areaLabels[area.value] || area.value);
 
@@ -540,17 +546,15 @@ function getCashierHistoryDateRange() {
     : null;
 }
 
-async function fetchCashierHistoryRows(buildQuery, dateRange) {
+async function fetchCashierHistoryRows(buildQuery) {
   const rows = [];
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
-    const query = buildQuery();
-    const { data, error } = dateRange
-      ? await query.range(offset, offset + pageSize - 1)
-      : await query.limit(100);
+    const { data, error } = await buildQuery().range(offset, offset + pageSize - 1);
     if (error) throw error;
-    rows.push(...(data || []));
-    if (!dateRange || (data || []).length < pageSize) return rows;
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
   }
 }
 
@@ -598,7 +602,7 @@ async function loadCashierOrderShifts(orders, dateRange) {
         .order("started_at", { ascending: false })
         .order("id", { ascending: false });
     };
-    addShifts(await fetchCashierHistoryRows(buildQuery, overlapRange));
+    addShifts(await fetchCashierHistoryRows(buildQuery));
   }
 
   return [...shiftsById.values()].map(shift => ({
@@ -630,7 +634,7 @@ async function loadCashierOrders() {
         .order("created_at", { ascending: false })
         .order("id", { ascending: false });
     };
-    const orders = await fetchCashierHistoryRows(buildQuery, dateRange);
+    const orders = await fetchCashierHistoryRows(buildQuery);
     if (request !== cashierRequestVersion) return;
     const orderShifts = await loadCashierOrderShifts(orders, dateRange);
     if (request === cashierRequestVersion) {
@@ -674,7 +678,7 @@ async function loadCashierShifts() {
         .order("started_at", { ascending: false })
         .order("id", { ascending: false });
     };
-    const shifts = await fetchCashierHistoryRows(buildQuery, dateRange);
+    const shifts = await fetchCashierHistoryRows(buildQuery);
     if (request === cashierShiftRequestVersion) cashierShifts.value = shifts;
   } catch (error) {
     console.error("Gagal memuat History Shift Kasir di Admin:", error);
@@ -708,7 +712,7 @@ async function loadCashierRefunds() {
         .order("created_at", { ascending: false })
         .order("id", { ascending: false });
     };
-    const refunds = await fetchCashierHistoryRows(buildQuery, dateRange);
+    const refunds = await fetchCashierHistoryRows(buildQuery);
     if (request === cashierRefundRequestVersion) cashierRefunds.value = refunds;
   } catch (error) {
     console.error("Gagal memuat History Refund di Admin:", error);
@@ -742,7 +746,7 @@ async function loadCashierReservations() {
         .order("reserved_at", { ascending: false })
         .order("id", { ascending: false });
     };
-    const reservations = await fetchCashierHistoryRows(buildQuery, dateRange);
+    const reservations = await fetchCashierHistoryRows(buildQuery);
     if (request === cashierReservationRequestVersion) {
       const reservationOrderTotals = await loadReservationOrderTotals(reservations);
       if (request !== cashierReservationRequestVersion) return;
@@ -2277,7 +2281,9 @@ onUnmounted(() => {
             :aria-label="translate('Jumlah data History Kasir per halaman')"
             :disabled="cashierHistoryPending"
           >
-            <option v-for="size in cashierPageSizes" :key="size" :value="size">{{ size }}</option>
+            <option v-for="size in cashierPageSizes" :key="size" :value="size">
+              {{ size === 0 ? translate("Semua") : size }}
+            </option>
           </select>
         </label>
         <nav class="pagination cashier-pagination-controls" :aria-label="translate('Navigasi halaman History Kasir')">

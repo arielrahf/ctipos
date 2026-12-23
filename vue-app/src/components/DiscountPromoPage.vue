@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
@@ -12,10 +12,13 @@ const props = defineProps({
 
 const promotionTypes = [
   { value: "discount_percentage", label: "Diskon seluruh transaksi" },
+  { value: "discount_category", label: "Diskon kategori" },
   { value: "buy_x_get_y", label: "Beli X dapat Y" },
   { value: "minimum_spend_gifts", label: "Minimal belanja dapat hadiah" }
 ];
 const products = ref([]);
+const menuGroups = ref([]);
+const categories = ref([]);
 const promotions = ref([]);
 const loading = ref(false);
 const saving = ref(false);
@@ -30,6 +33,8 @@ function createEmptyForm() {
     title: "",
     promotion_type: "discount_percentage",
     discount_percentage: "10",
+    qualifying_menu_group: "",
+    qualifying_category_ids: [],
     buy_quantity: "2",
     reward_quantity: "1",
     qualifying_product_ids: [],
@@ -44,6 +49,11 @@ function createEmptyForm() {
 
 const form = ref(createEmptyForm());
 const editingId = ref(null);
+const eligibleCategories = computed(() =>
+  categories.value.filter(category =>
+    category.menu_group === form.value.qualifying_menu_group
+  )
+);
 
 function describeError(error) {
   if (error instanceof Error) return error.message;
@@ -72,6 +82,8 @@ function validateForm() {
     title,
     promotion_type: form.value.promotion_type,
     discount_percentage: null,
+    qualifying_menu_group: null,
+    qualifying_category_ids: [],
     buy_quantity: null,
     reward_quantity: null,
     qualifying_product_ids: numberList(form.value.qualifying_product_ids),
@@ -88,6 +100,25 @@ function validateForm() {
     payload.discount_percentage = percentage;
     payload.qualifying_product_ids = [];
     payload.reward_product_ids = [];
+  } else if (payload.promotion_type === "discount_category") {
+    const percentage = Number(form.value.discount_percentage);
+    if (!Number.isFinite(percentage) || percentage <= 0 || percentage > 100) {
+      return { error: "Persentase diskon harus lebih dari 0 dan maksimal 100." };
+    }
+    payload.qualifying_category_ids = numberList(form.value.qualifying_category_ids);
+    if (!menuGroups.value.includes(form.value.qualifying_menu_group)) {
+      return { error: "Pilih kelompok menu untuk diskon kategori." };
+    }
+    const availableCategoryIds = new Set(
+      eligibleCategories.value.map(category => String(category.id))
+    );
+    if (payload.qualifying_category_ids.some(id => !availableCategoryIds.has(String(id)))) {
+      return { error: "Pilih subkategori yang termasuk dalam kelompok menu tersebut." };
+    }
+    payload.discount_percentage = percentage;
+    payload.qualifying_menu_group = form.value.qualifying_menu_group;
+    payload.qualifying_product_ids = [];
+    payload.reward_product_ids = [];
   } else if (payload.promotion_type === "buy_x_get_y") {
     const buyQuantity = Number(form.value.buy_quantity);
     const rewardQuantity = Number(form.value.reward_quantity);
@@ -100,6 +131,8 @@ function validateForm() {
     }
     payload.buy_quantity = buyQuantity;
     payload.reward_quantity = rewardQuantity;
+    payload.qualifying_menu_group = null;
+    payload.qualifying_category_ids = [];
   } else if (payload.promotion_type === "minimum_spend_gifts") {
     if (!payload.reward_product_ids.length) {
       return { error: "Pilih produk yang boleh menjadi hadiah." };
@@ -116,6 +149,8 @@ function validateForm() {
       return { error: "Setiap tingkat minimal belanja harus unik dan memiliki jumlah hadiah yang valid." };
     }
     payload.spend_tiers = tiers;
+    payload.qualifying_menu_group = null;
+    payload.qualifying_category_ids = [];
   } else {
     return { error: "Jenis Diskon/Promo tidak valid." };
   }
@@ -131,23 +166,41 @@ async function loadData() {
   loading.value = true;
   errorMessage.value = "";
   try {
-    const [{ data: promotionRows, error: promotionError }, { data: productRows, error: productError }] =
+    const [
+      { data: promotionRows, error: promotionError },
+      { data: productRows, error: productError },
+      { data: categoryRows, error: categoriesError },
+      { data: groupRows, error: groupsError }
+    ] =
       await Promise.all([
         supabase
           .from("kasir_promotions")
-          .select("id, code, title, promotion_type, discount_percentage, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers, is_active, sort_order")
+          .select("id, code, title, promotion_type, discount_percentage, qualifying_menu_group, qualifying_category_ids, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers, is_active, sort_order")
           .order("sort_order", { ascending: true })
           .order("id", { ascending: true }),
         supabase
           .from("products")
           .select("id, name, price")
           .eq("is_active", true)
+          .order("name", { ascending: true }),
+        supabase
+          .from("categories")
+          .select("id, name, menu_group")
+          .order("menu_group", { ascending: true })
+          .order("name", { ascending: true }),
+        supabase
+          .from("kasir_menu_groups")
+          .select("name")
           .order("name", { ascending: true })
       ]);
     if (promotionError) throw promotionError;
     if (productError) throw productError;
+    if (categoriesError) throw categoriesError;
+    if (groupsError) throw groupsError;
     promotions.value = promotionRows || [];
     products.value = productRows || [];
+    categories.value = categoryRows || [];
+    menuGroups.value = (groupRows || []).map(group => group.name);
   } catch (error) {
     console.error("Gagal memuat Diskon/Promo:", error);
     errorMessage.value = `Diskon/Promo gagal dimuat: ${describeError(error)}`;
@@ -175,6 +228,17 @@ function promotionDescription(promotion) {
   if (promotion.promotion_type === "discount_percentage") {
     return `${translate("Diskon")} ${Number(promotion.discount_percentage)}% ${translate("seluruh transaksi")}`;
   }
+  if (promotion.promotion_type === "discount_category") {
+    const selectedCategories = numberList(promotion.qualifying_category_ids)
+      .map(categoryId => categories.value.find(category =>
+        Number(category.id) === categoryId
+      )?.name)
+      .filter(Boolean);
+    const categoryScope = selectedCategories.length
+      ? selectedCategories.join(", ")
+      : translate("semua subkategori");
+    return `${translate("Diskon")} ${Number(promotion.discount_percentage)}% · ${promotion.qualifying_menu_group} · ${categoryScope}`;
+  }
   if (promotion.promotion_type === "buy_x_get_y") {
     return `${translate("Beli")} ${promotion.buy_quantity} (${productNames(promotion.qualifying_product_ids)}), ${translate("dapat")} ${promotion.reward_quantity} ${translate("gratis dari:")} ${productNames(promotion.reward_product_ids)}`;
   }
@@ -196,6 +260,8 @@ function editPromotion(promotion) {
     title: promotion.title,
     promotion_type: promotion.promotion_type,
     discount_percentage: String(promotion.discount_percentage ?? 10),
+    qualifying_menu_group: promotion.qualifying_menu_group || "",
+    qualifying_category_ids: numberList(promotion.qualifying_category_ids).map(String),
     buy_quantity: String(promotion.buy_quantity ?? 2),
     reward_quantity: String(promotion.reward_quantity ?? 1),
     qualifying_product_ids: numberList(promotion.qualifying_product_ids).map(String),
@@ -392,7 +458,7 @@ onBeforeUnmount(() => {
                 </select>
               </label>
 
-              <label v-if="form.promotion_type === 'discount_percentage'">
+              <label v-if="['discount_percentage', 'discount_category'].includes(form.promotion_type)">
                 {{ translate("Persentase diskon (%)") }}
                 <input
                   v-model="form.discount_percentage"
@@ -404,6 +470,41 @@ onBeforeUnmount(() => {
                   required
                 />
               </label>
+
+              <template v-if="form.promotion_type === 'discount_category'">
+                <label>
+                  {{ translate("Kelompok menu") }}
+                  <select
+                    v-model="form.qualifying_menu_group"
+                    :disabled="saving"
+                    required
+                    @change="form.qualifying_category_ids = []"
+                  >
+                    <option value="" disabled>{{ translate("Pilih kelompok menu") }}</option>
+                    <option v-for="group in menuGroups" :key="group" :value="group">
+                      {{ group }}
+                    </option>
+                  </select>
+                </label>
+                <label class="discount-promo-wide">
+                  {{ translate("Subkategori (opsional)") }}
+                  <select
+                    v-model="form.qualifying_category_ids"
+                    multiple
+                    size="5"
+                    :disabled="saving || !form.qualifying_menu_group"
+                  >
+                    <option
+                      v-for="category in eligibleCategories"
+                      :key="category.id"
+                      :value="String(category.id)"
+                    >
+                      {{ category.name }}
+                    </option>
+                  </select>
+                  <small>{{ translate("Kosongkan subkategori untuk menerapkan diskon ke semua subkategori pada kelompok menu ini.") }}</small>
+                </label>
+              </template>
 
               <template v-else-if="form.promotion_type === 'buy_x_get_y'">
                 <label>
@@ -434,7 +535,7 @@ onBeforeUnmount(() => {
                 </label>
               </template>
 
-              <template v-else>
+              <template v-else-if="form.promotion_type === 'minimum_spend_gifts'">
                 <label class="discount-promo-wide">
                   {{ translate("Produk yang dihitung dalam minimal belanja") }}
                   <select v-model="form.qualifying_product_ids" multiple size="5" :disabled="saving">
@@ -549,10 +650,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.discount-promo-page { display: grid; gap: 18px; }
+.discount-promo-page { display: grid; min-width: 0; width: 100%; gap: 18px; }
 .discount-promo-page h2, .discount-promo-page h3 { margin: 0; }
 .discount-promo-page h2 { font-size: 17px; }
-.discount-promo-list-card { margin: 0; }
+.discount-promo-list-card { min-width: 0; margin: 0; }
 .discount-promo-modal-backdrop {
   position: fixed;
   z-index: 1200;
@@ -637,7 +738,19 @@ onBeforeUnmount(() => {
 }
 .discount-promo-form-actions { display: flex; justify-content: flex-end; }
 .discount-promo-form-actions button { min-height: 42px; }
-.discount-promo-table-wrap { overflow-x: auto; }
+.discount-promo-table-wrap {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-color: #94a3b8 #e2e8f0;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.discount-promo-table-wrap::-webkit-scrollbar { height: 8px; }
+.discount-promo-table-wrap::-webkit-scrollbar-thumb { border-radius: 999px; background: #94a3b8; }
+.discount-promo-table-wrap::-webkit-scrollbar-track { background: #e2e8f0; }
 .discount-promo-table { width: 100%; min-width: 720px; border-collapse: collapse; text-align: left; }
 .discount-promo-table th {
   padding: 12px 14px;

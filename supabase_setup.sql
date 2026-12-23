@@ -2658,9 +2658,13 @@
       check (code = upper(trim(code)) and code ~ '^[A-Z0-9%_-]{3,32}$'),
     title text not null check (char_length(trim(title)) between 1 and 80),
     promotion_type text not null check (
-      promotion_type in ('discount_percentage', 'buy_x_get_y', 'minimum_spend_gifts')
+      promotion_type in (
+        'discount_percentage', 'discount_category', 'buy_x_get_y', 'minimum_spend_gifts'
+      )
     ),
     discount_percentage numeric(7, 4),
+    qualifying_menu_group text,
+    qualifying_category_ids bigint[] not null default '{}'::bigint[],
     buy_quantity integer,
     reward_quantity integer,
     qualifying_product_ids bigint[] not null default '{}'::bigint[],
@@ -2677,6 +2681,18 @@
       (promotion_type = 'discount_percentage'
         and discount_percentage is not null
         and discount_percentage > 0 and discount_percentage <= 100
+        and qualifying_menu_group is null
+        and cardinality(qualifying_category_ids) = 0
+        and buy_quantity is null and reward_quantity is null
+        and cardinality(qualifying_product_ids) = 0
+        and cardinality(reward_product_ids) = 0
+        and jsonb_array_length(spend_tiers) = 0)
+      or
+      (promotion_type = 'discount_category'
+        and discount_percentage is not null
+        and discount_percentage > 0 and discount_percentage <= 100
+        and qualifying_menu_group is not null
+        and length(trim(qualifying_menu_group)) between 1 and 40
         and buy_quantity is null and reward_quantity is null
         and cardinality(qualifying_product_ids) = 0
         and cardinality(reward_product_ids) = 0
@@ -2684,6 +2700,8 @@
       or
       (promotion_type = 'buy_x_get_y'
         and discount_percentage is null
+        and qualifying_menu_group is null
+        and cardinality(qualifying_category_ids) = 0
         and buy_quantity is not null and buy_quantity > 0
         and reward_quantity is not null and reward_quantity > 0
         and cardinality(qualifying_product_ids) > 0
@@ -2692,6 +2710,8 @@
       or
       (promotion_type = 'minimum_spend_gifts'
         and discount_percentage is null
+        and qualifying_menu_group is null
+        and cardinality(qualifying_category_ids) = 0
         and buy_quantity is null and reward_quantity is null
         and cardinality(reward_product_ids) > 0
         and jsonb_array_length(spend_tiers) > 0)
@@ -2705,13 +2725,116 @@
     code text not null,
     title text not null,
     promotion_type text not null check (
-      promotion_type in ('discount_percentage', 'buy_x_get_y', 'minimum_spend_gifts')
+      promotion_type in (
+        'discount_percentage', 'discount_category', 'buy_x_get_y', 'minimum_spend_gifts'
+      )
     ),
     discount_amount numeric(14, 2) not null check (discount_amount >= 0),
     details jsonb not null default '{}'::jsonb
       check (jsonb_typeof(details) = 'object'),
     created_at timestamptz not null default now()
   );
+
+  alter table public.kasir_promotions
+    add column if not exists qualifying_menu_group text;
+  alter table public.kasir_promotions
+    add column if not exists qualifying_category_ids bigint[] not null default '{}'::bigint[];
+
+  do $$
+  declare
+    constraint_row record;
+  begin
+    for constraint_row in
+      select constraint_definition.conname
+      from pg_constraint as constraint_definition
+      where constraint_definition.conrelid = 'public.kasir_promotions'::regclass
+        and constraint_definition.contype = 'c'
+        and pg_get_constraintdef(constraint_definition.oid) ilike '%promotion_type%'
+    loop
+      execute format(
+        'alter table public.kasir_promotions drop constraint %I',
+        constraint_row.conname
+      );
+    end loop;
+  end;
+  $$;
+
+  alter table public.kasir_promotions
+    add constraint kasir_promotions_promotion_type_check
+    check (promotion_type in (
+      'discount_percentage', 'discount_category', 'buy_x_get_y', 'minimum_spend_gifts'
+    ));
+  alter table public.kasir_promotions
+    drop constraint if exists kasir_promotions_category_ids_check;
+  alter table public.kasir_promotions
+    add constraint kasir_promotions_category_ids_check
+    check (array_position(qualifying_category_ids, null) is null);
+  alter table public.kasir_promotions
+    add constraint kasir_promotions_configuration_check
+    check (
+      (promotion_type = 'discount_percentage'
+        and discount_percentage is not null
+        and discount_percentage > 0 and discount_percentage <= 100
+        and qualifying_menu_group is null
+        and cardinality(qualifying_category_ids) = 0
+        and buy_quantity is null and reward_quantity is null
+        and cardinality(qualifying_product_ids) = 0
+        and cardinality(reward_product_ids) = 0
+        and jsonb_array_length(spend_tiers) = 0)
+      or
+      (promotion_type = 'discount_category'
+        and discount_percentage is not null
+        and discount_percentage > 0 and discount_percentage <= 100
+        and qualifying_menu_group is not null
+        and length(trim(qualifying_menu_group)) between 1 and 40
+        and buy_quantity is null and reward_quantity is null
+        and cardinality(qualifying_product_ids) = 0
+        and cardinality(reward_product_ids) = 0
+        and jsonb_array_length(spend_tiers) = 0)
+      or
+      (promotion_type = 'buy_x_get_y'
+        and discount_percentage is null
+        and qualifying_menu_group is null
+        and cardinality(qualifying_category_ids) = 0
+        and buy_quantity is not null and buy_quantity > 0
+        and reward_quantity is not null and reward_quantity > 0
+        and cardinality(qualifying_product_ids) > 0
+        and cardinality(reward_product_ids) > 0
+        and jsonb_array_length(spend_tiers) = 0)
+      or
+      (promotion_type = 'minimum_spend_gifts'
+        and discount_percentage is null
+        and qualifying_menu_group is null
+        and cardinality(qualifying_category_ids) = 0
+        and buy_quantity is null and reward_quantity is null
+        and cardinality(reward_product_ids) > 0
+        and jsonb_array_length(spend_tiers) > 0)
+    );
+
+  do $$
+  declare
+    constraint_row record;
+  begin
+    for constraint_row in
+      select constraint_definition.conname
+      from pg_constraint as constraint_definition
+      where constraint_definition.conrelid = 'public.order_promotions'::regclass
+        and constraint_definition.contype = 'c'
+        and pg_get_constraintdef(constraint_definition.oid) ilike '%promotion_type%'
+    loop
+      execute format(
+        'alter table public.order_promotions drop constraint %I',
+        constraint_row.conname
+      );
+    end loop;
+  end;
+  $$;
+
+  alter table public.order_promotions
+    add constraint order_promotions_promotion_type_check
+    check (promotion_type in (
+      'discount_percentage', 'discount_category', 'buy_x_get_y', 'minimum_spend_gifts'
+    ));
 
   create table if not exists public.order_charges (
     id bigint generated by default as identity primary key,
@@ -6200,6 +6323,7 @@
         select * into promo_row
         from public.kasir_promotions
         where code = promo_code_normalized
+          and outlet_id = public.current_outlet_id()
           and is_active
         for share;
         if not found then
@@ -6215,6 +6339,30 @@
           where configured_menu.id is null or not configured_menu.is_active
         ) then
           raise exception 'Pengaturan produk dalam kode Diskon/Promo sudah tidak tersedia.';
+        end if;
+        if promo_row.promotion_type = 'discount_category' then
+          if not exists (
+            select 1
+            from public.kasir_menu_groups as menu_group
+            where menu_group.outlet_id = public.current_outlet_id()
+              and menu_group.name = promo_row.qualifying_menu_group
+          ) then
+            raise exception 'Kelompok menu dalam Diskon Kategori sudah tidak tersedia.';
+          end if;
+          if cardinality(promo_row.qualifying_category_ids) <> (
+            select count(distinct selected.category_id)
+            from unnest(promo_row.qualifying_category_ids) as selected(category_id)
+          ) or exists (
+            select 1
+            from unnest(promo_row.qualifying_category_ids) as selected(category_id)
+            left join public.categories as category
+              on category.id = selected.category_id
+              and category.outlet_id = public.current_outlet_id()
+              and category.menu_group = promo_row.qualifying_menu_group
+            where category.id is null
+          ) then
+            raise exception 'Subkategori dalam Diskon Kategori sudah tidak tersedia.';
+          end if;
         end if;
       elsif exists (
         select 1
@@ -6346,9 +6494,27 @@
 
       if p_payment_method_id is null then
         if promo_code_normalized <> ''
-          and promo_row.promotion_type = 'discount_percentage'
+          and promo_row.promotion_type in ('discount_percentage', 'discount_category')
           and promo_row.discount_percentage = 100 then
-          payment_method_title := 'Diskon/Promo';
+          if promo_row.promotion_type = 'discount_percentage'
+            or not exists (
+              select 1
+              from jsonb_array_elements(p_items) as entry(value)
+              join public.products as product_row
+                on product_row.id = (entry.value ->> 'product_id')::bigint
+              where product_row.menu_group is distinct from promo_row.qualifying_menu_group
+                or (
+                  cardinality(promo_row.qualifying_category_ids) > 0
+                  and (
+                    product_row.category_id is null
+                    or not (product_row.category_id = any(promo_row.qualifying_category_ids))
+                  )
+                )
+            ) then
+            payment_method_title := 'Diskon/Promo';
+          else
+            raise exception 'Pilih metode pembayaran yang valid.';
+          end if;
         else
           raise exception 'Pilih metode pembayaran yang valid.';
         end if;
@@ -6893,6 +7059,70 @@
             promo_remaining_discount := promo_remaining_discount - promo_item_discount;
             promo_remaining_subtotal := promo_remaining_subtotal - promo_line_gross;
           end loop;
+        elsif promo_row.promotion_type = 'discount_category' then
+          if promo_selected_gift_quantity <> 0 then
+            raise exception 'Diskon Kategori tidak menerima produk hadiah.';
+          end if;
+          select coalesce(sum(order_item.price * order_item.quantity), 0)
+          into promo_qualifying_subtotal
+          from public.order_items as order_item
+          join public.products as product_row on product_row.id = order_item.product_id
+          where order_item.order_id = order_row_id
+            and product_row.menu_group = promo_row.qualifying_menu_group
+            and (
+              cardinality(promo_row.qualifying_category_ids) = 0
+              or product_row.category_id = any(promo_row.qualifying_category_ids)
+            );
+          promo_discount_amount := round(
+            promo_qualifying_subtotal * promo_row.discount_percentage / 100,
+            0
+          );
+          select count(*) into promo_line_count
+          from public.order_items as order_item
+          join public.products as product_row on product_row.id = order_item.product_id
+          where order_item.order_id = order_row_id
+            and product_row.menu_group = promo_row.qualifying_menu_group
+            and (
+              cardinality(promo_row.qualifying_category_ids) = 0
+              or product_row.category_id = any(promo_row.qualifying_category_ids)
+            );
+          promo_remaining_discount := promo_discount_amount;
+          promo_remaining_subtotal := promo_qualifying_subtotal;
+          promo_line_index := 0;
+          for discount_item in
+            select order_item.id, order_item.price * order_item.quantity as gross_subtotal
+            from public.order_items as order_item
+            join public.products as product_row on product_row.id = order_item.product_id
+            where order_item.order_id = order_row_id
+              and product_row.menu_group = promo_row.qualifying_menu_group
+              and (
+                cardinality(promo_row.qualifying_category_ids) = 0
+                or product_row.category_id = any(promo_row.qualifying_category_ids)
+              )
+            order by order_item.id
+          loop
+            promo_line_index := promo_line_index + 1;
+            promo_line_gross := discount_item.gross_subtotal;
+            if promo_line_index = promo_line_count then
+              promo_item_discount := promo_remaining_discount;
+            else
+              promo_item_discount := round(
+                promo_remaining_discount * promo_line_gross / promo_remaining_subtotal,
+                2
+              );
+            end if;
+            promo_item_discount := least(
+              greatest(promo_item_discount, 0),
+              promo_remaining_discount,
+              promo_line_gross
+            );
+            update public.order_items
+            set discount_amount = promo_item_discount,
+                subtotal = promo_line_gross - promo_item_discount
+            where id = discount_item.id;
+            promo_remaining_discount := promo_remaining_discount - promo_item_discount;
+            promo_remaining_subtotal := promo_remaining_subtotal - promo_line_gross;
+          end loop;
         else
           if exists (
             select 1
@@ -6978,11 +7208,21 @@
         end if;
         promo_details := jsonb_build_object(
           'discount_percentage', case
-            when promo_row.promotion_type = 'discount_percentage'
+            when promo_row.promotion_type in ('discount_percentage', 'discount_category')
               then promo_row.discount_percentage
             else null
           end,
           'qualifying_subtotal', promo_qualifying_subtotal,
+          'qualifying_menu_group', case
+            when promo_row.promotion_type = 'discount_category'
+              then promo_row.qualifying_menu_group
+            else null
+          end,
+          'qualifying_category_ids', case
+            when promo_row.promotion_type = 'discount_category'
+              then to_jsonb(promo_row.qualifying_category_ids)
+            else '[]'::jsonb
+          end,
           'gift_quantity', promo_selected_gift_quantity,
           'gift_items', coalesce((
             select jsonb_agg(jsonb_build_object(

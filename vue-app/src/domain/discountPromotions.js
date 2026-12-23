@@ -16,6 +16,16 @@ function matchingProducts(cart, productIds) {
   return cart.filter(item => !allowedIds.size || allowedIds.has(String(item.id)));
 }
 
+export function isPromotionCategoryItem(item, promotion) {
+  const categoryIds = new Set(
+    (promotion?.qualifying_category_ids || []).map(id => String(id))
+  );
+  const itemMenuGroup = item.menu_group ?? item.menuGroup;
+  const itemCategoryId = item.category_id ?? item.categoryId;
+  return String(itemMenuGroup || "") === String(promotion?.qualifying_menu_group || "") &&
+    (!categoryIds.size || categoryIds.has(String(itemCategoryId)));
+}
+
 function selectedGifts(cart, rewardProductIds) {
   const allowedIds = new Set((rewardProductIds || []).map(id => String(id)));
   const invalidGift = cart.some(item =>
@@ -67,7 +77,6 @@ export function calculatePromotion(promotion, cart) {
         qualifyingSubtotal: subtotal
       };
     }
-
     const percentage = Number(promotion.discount_percentage);
     if (!Number.isFinite(percentage) || percentage <= 0 || percentage > 100) {
       return {
@@ -85,6 +94,47 @@ export function calculatePromotion(promotion, cart) {
       discountAmount: Math.round(subtotal * percentage / 100),
       giftsRequired: 0,
       qualifyingSubtotal: subtotal
+    };
+  }
+
+  if (promotion.promotion_type === "discount_category") {
+    if (gifts.quantity > 0) {
+      return {
+        valid: false,
+        reason: "Kode diskon kategori tidak menerima pilihan produk gratis.",
+        discountAmount: 0,
+        giftsRequired: 0,
+        qualifyingSubtotal: 0
+      };
+    }
+
+    const percentage = Number(promotion.discount_percentage);
+    if (!Number.isFinite(percentage) || percentage <= 0 || percentage > 100) {
+      return {
+        valid: false,
+        reason: "Pengaturan persentase diskon tidak valid.",
+        discountAmount: 0,
+        giftsRequired: 0,
+        qualifyingSubtotal: 0
+      };
+    }
+
+    const qualifyingSubtotal = items
+      .filter(item => isPromotionCategoryItem(item, promotion))
+      .reduce((total, item) =>
+        total + Number(item.price) * Math.max(0, Number(item.quantity) - selectedFreeQuantity(item)), 0
+      );
+    const discountAmount = Math.round(qualifyingSubtotal * percentage / 100);
+    return {
+      valid: qualifyingSubtotal > 0 && discountAmount > 0,
+      reason: qualifyingSubtotal <= 0
+        ? "Tambahkan produk dari kelompok menu yang memenuhi syarat promo."
+        : discountAmount <= 0
+          ? "Nominal diskon kategori harus lebih dari Rp0."
+          : "",
+      discountAmount,
+      giftsRequired: 0,
+      qualifyingSubtotal
     };
   }
 
