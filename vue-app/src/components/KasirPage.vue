@@ -53,9 +53,9 @@ import {
   getReservationProgress
 } from "../domain/reservations.js";
 import {
-  calculatePromotion,
-  normalizePromotionCode,
-  isPromotionCategoryItem
+  calculatePromotions,
+  getCashierVisiblePromotions,
+  normalizePromotionCode
 } from "../domain/discountPromotions.js";
 import {
   CUSTOMER_RECEIPT_COPY_FORMATS,
@@ -63,6 +63,12 @@ import {
   isValidCustomerReceiptCopyFormats,
   normalizeCustomerReceiptCopyFormats
 } from "../domain/customerReceiptCopies.js";
+import {
+  CREW_RECEIPT_MENU_GROUPS,
+  createDefaultCrewReceiptCopyGroups,
+  isValidCrewReceiptCopyGroups,
+  normalizeCrewReceiptCopyGroups
+} from "../domain/crewReceiptCopies.js";
 import {
   filterCompletedShiftSessions,
   filterOrdersForShift,
@@ -101,6 +107,8 @@ import {
   formatRefundReceiptEscPos,
   formatShiftReceiptEscPos,
   getCrewTicketItemGroups,
+  getCrewBundleContents,
+  getCrewTicketItemsForGroups,
   formatReceiptCustomerName,
   formatOrderItemNote,
   normalizeOrderItemNote,
@@ -221,7 +229,7 @@ const promotionsLoading = ref(false);
 const promotionsLoaded = ref(false);
 const promotionsError = ref("");
 const promotionCodeInput = ref("");
-const appliedPromotion = ref(null);
+const appliedPromotions = ref([]);
 const promotionError = ref("");
 const chargesLoaded = ref(false);
 const chargesLoading = ref(false);
@@ -290,6 +298,7 @@ const printerConfigDraft = ref({
   copies: 1,
   printTo: "customer",
   customerCopyFormats: createDefaultCustomerReceiptCopyFormats(),
+  crewCopyMenuGroups: createDefaultCrewReceiptCopyGroups(),
   copyDelays: createDefaultPrinterCopyDelays(),
   copyDelayEnabled: false,
   copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
@@ -301,6 +310,12 @@ const printerConfigDraft = ref({
   refundPrintPaperWidth: 58
 });
 const printerPreviewType = computed(() => printerConfigDraft.value.printTo || "customer");
+const printerPreviewCrewMenuGroups = computed(() =>
+  normalizeCrewReceiptCopyGroups(printerConfigDraft.value.crewCopyMenuGroups)[0]
+);
+const printerPreviewCrewItems = computed(() =>
+  getCrewTicketItemsForGroups(printerPreviewOrder.items, printerPreviewCrewMenuGroups.value)
+);
 const printerPreviewWidth = computed(() =>
   Math.round(getThermalPaperFormat(printerConfigDraft.value.paperWidth).widthDots / 384 * 260)
 );
@@ -338,8 +353,9 @@ const printerPreviewOrder = {
   orderType: "Dine In",
   createdAt: new Date().toISOString(),
   items: [
-    { name: "Kopi Susu Gula Aren", quantity: 2, price: 18000, subtotal: 36000, notes: "Less ice" },
-    { name: "Americano", quantity: 1, price: 20000, subtotal: 20000, notes: "" }
+    { name: "Kopi Susu Gula Aren", quantity: 2, price: 18000, subtotal: 36000, notes: "Less ice", menu_group: "Minuman" },
+    { name: "Americano", quantity: 1, price: 20000, subtotal: 20000, notes: "", menu_group: "Minuman" },
+    { name: "Roti Bakar", quantity: 1, price: 15000, subtotal: 15000, notes: "", menu_group: "Makanan" }
   ],
   charges: [
     { title: "PPN (10%)", amount: 5600 },
@@ -731,60 +747,27 @@ const promotionCart = computed(() => cart.value.map(item => {
     category_id: product?.category_id ?? null
   };
 }));
+const cashierVisiblePromotions = computed(() =>
+  getCashierVisiblePromotions(kasirPromotions.value)
+);
 const promotionCalculation = computed(() =>
-  calculatePromotion(appliedPromotion.value, promotionCart.value)
+  calculatePromotions(appliedPromotions.value, promotionCart.value)
 );
 const promotionDiscountAmount = computed(() =>
   promotionCalculation.value.valid ? promotionCalculation.value.discountAmount : 0
 );
 const promotionLineDiscounts = computed(() => {
-  const discounts = new Map();
-  if (!promotionCalculation.value.valid || !appliedPromotion.value) return discounts;
-
-  if (
-    appliedPromotion.value.promotion_type === "discount_percentage" ||
-    appliedPromotion.value.promotion_type === "discount_category"
-  ) {
-    const discountItems = appliedPromotion.value.promotion_type === "discount_category"
-      ? promotionCart.value.filter(item =>
-        isPromotionCategoryItem(item, appliedPromotion.value)
-      )
-      : cart.value;
-    let remainingDiscount = promotionDiscountAmount.value;
-    let remainingSubtotal = discountItems.reduce((total, item) =>
-      total + Number(item.price) * Number(item.quantity), 0
-    );
-    discountItems.forEach((item, index) => {
-      const lineSubtotal = Number(item.price) * Number(item.quantity);
-      const lineDiscount = index === discountItems.length - 1
-        ? remainingDiscount
-        : remainingSubtotal > 0
-          ? Math.min(
-            remainingDiscount,
-            Math.round(remainingDiscount * lineSubtotal / remainingSubtotal * 100) / 100
-          )
-          : 0;
-      discounts.set(item.cartItemId, lineDiscount);
-      remainingDiscount -= lineDiscount;
-      remainingSubtotal -= lineSubtotal;
-    });
-  } else {
-    cart.value.forEach(item => {
-      discounts.set(
-        item.cartItemId,
-        Number(item.price) * Number(item.promoFreeQuantity || 0)
-      );
-    });
-  }
-  return discounts;
+  return promotionCalculation.value.valid
+    ? promotionCalculation.value.lineDiscounts
+    : new Map();
 });
 const netSubtotal = computed(() => Math.max(0, subtotal.value - promotionDiscountAmount.value));
-const eligiblePromoGiftItems = computed(() => {
+const eligiblePromoGiftItems = promotion => {
   const allowedIds = new Set(
-    (appliedPromotion.value?.reward_product_ids || []).map(id => String(id))
+    (promotion?.reward_product_ids || []).map(id => String(id))
   );
   return cart.value.filter(item => allowedIds.has(String(item.id)));
-});
+};
 const taxCharges = computed(() => kasirCharges.value.filter(charge => charge.charge_type === "tax"));
 const additionalFeeCharges = computed(() =>
   kasirCharges.value.filter(charge => charge.charge_type === "additional_fee")
@@ -844,8 +827,8 @@ const paymentPreview = computed(() => completedOrder.value || {
     quantity: item.quantity,
     price: Number(item.price),
     subtotal: Number(item.price) * item.quantity -
-      (promotionLineDiscounts.value.get(item.cartItemId) || 0),
-    discountAmount: promotionLineDiscounts.value.get(item.cartItemId) || 0,
+      (promotionLineDiscounts.value.get(String(item.cartItemId)) || 0),
+    discountAmount: promotionLineDiscounts.value.get(String(item.cartItemId)) || 0,
     promoFreeQuantity: Number(item.promoFreeQuantity) || 0,
     notes: cartItemNotes(item),
     bundle_components: (item.bundle_components || []).map(component => ({
@@ -869,8 +852,12 @@ const paymentPreview = computed(() => completedOrder.value || {
   ],
   subtotal: subtotal.value,
   discountAmount: promotionDiscountAmount.value,
-  promoCode: promotionCalculation.value.valid ? appliedPromotion.value?.code || "" : "",
-  promoTitle: promotionCalculation.value.valid ? appliedPromotion.value?.title || "" : "",
+  promoCode: promotionCalculation.value.valid
+    ? appliedPromotions.value.map(promotion => promotion.code).join(", ")
+    : "",
+  promoTitle: promotionCalculation.value.valid
+    ? appliedPromotions.value.map(promotion => promotion.title).join(", ")
+    : "",
   total: grandTotal.value,
   depositApplied: reservationPayment.value.depositApplied,
   amountDue: reservationPayment.value.amountDue,
@@ -1190,7 +1177,7 @@ async function loadKasirPromotions() {
   try {
     const { data, error } = await supabase
       .from("kasir_promotions")
-      .select("id, code, title, promotion_type, discount_percentage, qualifying_menu_group, qualifying_category_ids, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers")
+      .select("id, code, title, promotion_type, discount_percentage, qualifying_menu_group, qualifying_category_ids, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers, show_in_cashier")
       .eq("is_active", true)
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true });
@@ -1225,31 +1212,129 @@ function applyPromotionCode() {
     promotionError.value = "Kode Diskon/Promo tidak ditemukan atau sedang nonaktif.";
     return;
   }
-  cart.value = cart.value.map(item => ({ ...item, promoFreeQuantity: 0 }));
-  appliedPromotion.value = promotion;
-  promotionCodeInput.value = promotion.code;
+  applyPromotion(promotion);
+}
+
+function applyPromotion(promotion) {
+  if (appliedPromotions.value.some(item =>
+    normalizePromotionCode(item.code) === normalizePromotionCode(promotion.code)
+  )) {
+    promotionError.value = "Kode Diskon/Promo tersebut sudah diterapkan.";
+    return;
+  }
+  appliedPromotions.value = [...appliedPromotions.value, promotion];
+  promotionCodeInput.value = "";
   promotionError.value = "";
   checkoutRequestId.value = "";
 }
 
-function clearAppliedPromotion() {
-  resetPromotionSelection();
+function promotionQuickDescription(promotion) {
+  if (promotion.promotion_type === "discount_percentage") {
+    return `${translate("Diskon")} ${Number(promotion.discount_percentage)}% ${translate("seluruh transaksi")}`;
+  }
+  if (promotion.promotion_type === "discount_category") {
+    const subcategoryCount = Array.isArray(promotion.qualifying_category_ids)
+      ? promotion.qualifying_category_ids.length
+      : 0;
+    return `${translate("Diskon")} ${Number(promotion.discount_percentage)}% · ${promotion.qualifying_menu_group} · ${
+      subcategoryCount
+        ? `${subcategoryCount} ${translate("subkategori")}`
+        : translate("semua subkategori")
+    }`;
+  }
+  if (promotion.promotion_type === "buy_x_get_y") {
+    return `${translate("Beli")} ${promotion.buy_quantity} · ${translate("dapat")} ${promotion.reward_quantity} ${translate("hadiah")}`;
+  }
+  const tierCount = Array.isArray(promotion.spend_tiers)
+    ? promotion.spend_tiers.length
+    : 0;
+  return `${translate("Minimal belanja dapat hadiah")} · ${tierCount} ${translate("tingkat")}`;
+}
+
+function isPromotionApplied(promotion) {
+  return appliedPromotions.value.some(item =>
+    normalizePromotionCode(item.code) === normalizePromotionCode(promotion.code)
+  );
+}
+
+function clearAppliedPromotion(promotion) {
+  const code = normalizePromotionCode(promotion?.code);
+  appliedPromotions.value = appliedPromotions.value.filter(item =>
+    normalizePromotionCode(item.code) !== code
+  );
+  cart.value = cart.value.map(item => {
+    const promoGiftQuantities = { ...(item.promoGiftQuantities || {}) };
+    delete promoGiftQuantities[code];
+    return {
+      ...item,
+      promoGiftQuantities,
+      promoFreeQuantity: Object.values(promoGiftQuantities).reduce(
+        (total, quantity) => total + (Number(quantity) || 0),
+        0
+      )
+    };
+  });
+  promotionError.value = "";
   checkoutRequestId.value = "";
 }
 
 function resetPromotionSelection() {
-  appliedPromotion.value = null;
+  appliedPromotions.value = [];
   promotionCodeInput.value = "";
   promotionError.value = "";
-  cart.value = cart.value.map(item => ({ ...item, promoFreeQuantity: 0 }));
+  cart.value = cart.value.map(item => ({
+    ...item,
+    promoFreeQuantity: 0,
+    promoGiftQuantities: {}
+  }));
 }
 
-function setPromoFreeQuantity(item, value) {
+function setPromoFreeQuantity(item, code, value) {
   const quantity = Number(value);
-  item.promoFreeQuantity = Number.isSafeInteger(quantity)
-    ? Math.max(0, Math.min(item.quantity, quantity))
+  const normalizedCode = normalizePromotionCode(code);
+  const otherAllocatedQuantity = Object.entries(item.promoGiftQuantities || {})
+    .filter(([allocatedCode]) => normalizePromotionCode(allocatedCode) !== normalizedCode)
+    .reduce((total, [, allocatedQuantity]) =>
+      total + Math.max(0, Number(allocatedQuantity) || 0), 0
+    );
+  const nextQuantity = Number.isSafeInteger(quantity)
+    ? Math.max(0, Math.min(item.quantity - otherAllocatedQuantity, quantity))
     : 0;
+  const promoGiftQuantities = { ...(item.promoGiftQuantities || {}) };
+  if (nextQuantity) promoGiftQuantities[normalizedCode] = nextQuantity;
+  else delete promoGiftQuantities[normalizedCode];
+  item.promoGiftQuantities = promoGiftQuantities;
+  item.promoFreeQuantity = Object.values(promoGiftQuantities).reduce(
+    (total, allocatedQuantity) => total + (Number(allocatedQuantity) || 0),
+    0
+  );
   checkoutRequestId.value = "";
+}
+
+function availablePromoGiftQuantity(item, code) {
+  const normalizedCode = normalizePromotionCode(code);
+  const otherAllocatedQuantity = Object.entries(item.promoGiftQuantities || {})
+    .filter(([allocatedCode]) => normalizePromotionCode(allocatedCode) !== normalizedCode)
+    .reduce((total, [, quantity]) => total + Math.max(0, Number(quantity) || 0), 0);
+  return Math.max(0, Number(item.quantity) - otherAllocatedQuantity);
+}
+
+function clampPromoGiftAllocations(item) {
+  let remainingQuantity = Number(item.quantity) || 0;
+  const promoGiftQuantities = {};
+  for (const [code, quantity] of Object.entries(item.promoGiftQuantities || {})) {
+    const allocatedQuantity = Math.min(
+      remainingQuantity,
+      Math.max(0, Math.trunc(Number(quantity) || 0))
+    );
+    if (allocatedQuantity > 0) promoGiftQuantities[code] = allocatedQuantity;
+    remainingQuantity -= allocatedQuantity;
+  }
+  item.promoGiftQuantities = promoGiftQuantities;
+  item.promoFreeQuantity = Object.values(promoGiftQuantities).reduce(
+    (total, quantity) => total + quantity,
+    0
+  );
 }
 
 function getOrderDisplayNumber(order) {
@@ -1808,6 +1893,7 @@ function normalizePrinterConfigurations(settings) {
       copies: Number.isInteger(copies) && copies >= 1 && copies <= 5 ? copies : 1,
       printTo,
       customerCopyFormats: normalizeCustomerReceiptCopyFormats(saved.customerCopyFormats),
+      crewCopyMenuGroups: normalizeCrewReceiptCopyGroups(saved.crewCopyMenuGroups),
       copyDelays,
       copyDelayEnabled: selectedCopyDelay.enabled,
       copyDelaySeconds: selectedCopyDelay.seconds,
@@ -1845,6 +1931,7 @@ function getPrinterConfiguration(address) {
     copies: 1,
     printTo,
     customerCopyFormats: createDefaultCustomerReceiptCopyFormats(),
+    crewCopyMenuGroups: createDefaultCrewReceiptCopyGroups(),
     copyDelays: createDefaultPrinterCopyDelays(),
     copyDelayEnabled: false,
     copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
@@ -1880,7 +1967,8 @@ function openPrinterSettings(printer) {
   const config = getPrinterConfiguration(printer.address);
   printerConfigDraft.value = {
     ...config,
-    customerCopyFormats: [...config.customerCopyFormats]
+    customerCopyFormats: [...config.customerCopyFormats],
+    crewCopyMenuGroups: config.crewCopyMenuGroups.map(groups => [...groups])
   };
   printerSettingsOpen.value = true;
 }
@@ -1892,6 +1980,7 @@ function savePrinterConfiguration() {
   const copies = Number(printerConfigDraft.value.copies);
   const printTo = printerConfigDraft.value.printTo;
   const customerCopyFormats = printerConfigDraft.value.customerCopyFormats;
+  const crewCopyMenuGroups = printerConfigDraft.value.crewCopyMenuGroups;
   const copyDelays = printerConfigDraft.value.copyDelays;
   const shiftPrintCopies = Number(printerConfigDraft.value.shiftPrintCopies);
   const shiftPrintPaperWidth = Number(printerConfigDraft.value.shiftPrintPaperWidth);
@@ -1903,6 +1992,7 @@ function savePrinterConfiguration() {
     copies < 1 ||
     copies > 5 ||
     !isValidCustomerReceiptCopyFormats(customerCopyFormats) ||
+    !isValidCrewReceiptCopyGroups(crewCopyMenuGroups) ||
     !isValidPrinterCopyDelays(copyDelays) ||
     !Number.isInteger(shiftPrintCopies) ||
     shiftPrintCopies < 1 ||
@@ -1954,6 +2044,7 @@ function savePrinterConfiguration() {
       copies,
       printTo,
       customerCopyFormats,
+      crewCopyMenuGroups,
       copyDelays,
       copyDelayEnabled: copyDelays[printTo].enabled,
       copyDelaySeconds: copyDelays[printTo].seconds,
@@ -2119,10 +2210,12 @@ async function printToBluetooth(type, order) {
   printerActionPending.value = type;
   errorMessage.value = "";
   try {
+    let crewCopiesPrinted = 0;
     for (const { address, config } of printers) {
       const { widthDots } = getThermalPaperFormat(config.paperWidth);
       const copyDelaySeconds = getPrinterCopyDelaySeconds(config, type);
       if (isCrew) {
+        let printerCopiesPrinted = 0;
         const crewLogoRaster = crewReceiptLogoUrl.value
           ? await rasterizeReceiptLogo(
             crewReceiptLogoUrl.value,
@@ -2130,17 +2223,30 @@ async function printToBluetooth(type, order) {
             widthDots
           )
           : null;
-        await printConfiguredPrinterBytes(
-          address,
-          formatCrewTicketEscPos(
-            order,
-            config.paperWidth,
-            resolvedOutletBranding.value,
-            crewLogoRaster
-          ),
-          config.copies,
-          copyDelaySeconds
-        );
+        const copyMenuGroups = normalizeCrewReceiptCopyGroups(config.crewCopyMenuGroups);
+        for (let copyIndex = 0; copyIndex < config.copies; copyIndex += 1) {
+          const copyItems = getCrewTicketItemsForGroups(
+            order.items,
+            copyMenuGroups[copyIndex]
+          );
+          if (!copyItems.length) continue;
+          if (printerCopiesPrinted > 0 && copyDelaySeconds > 0) {
+            await new Promise(resolve => setTimeout(resolve, copyDelaySeconds * 1000));
+          }
+          await printConfiguredPrinterBytes(
+            address,
+            formatCrewTicketEscPos(
+              { ...order, items: copyItems },
+              config.paperWidth,
+              resolvedOutletBranding.value,
+              crewLogoRaster
+            ),
+            1,
+            0
+          );
+          crewCopiesPrinted += 1;
+          printerCopiesPrinted += 1;
+        }
         continue;
       }
 
@@ -2178,6 +2284,10 @@ async function printToBluetooth(type, order) {
         );
         await printConfiguredPrinterBytes(address, receipt, 1, 0);
       }
+    }
+    if (isCrew && crewCopiesPrinted === 0) {
+      statusMessage.value = "Tidak ada item yang cocok dengan kelompok menu pada pengaturan salinan struk karyawan.";
+      return false;
     }
     statusMessage.value = `Nota ${isCrew ? "Karyawan" : "Customer"} berhasil dikirim ke ${printers.length} printer.`;
     return true;
@@ -2467,7 +2577,7 @@ function saveOpenOrders(nextOrders) {
 
 function clearCurrentOrder() {
   cart.value = [];
-  appliedPromotion.value = null;
+  appliedPromotions.value = [];
   promotionCodeInput.value = "";
   promotionError.value = "";
   customerName.value = "";
@@ -2567,6 +2677,7 @@ function getSavedReservationCartItems() {
       price: Number(product.price),
       quantity: Number(savedItem.quantity),
       promoFreeQuantity: 0,
+      promoGiftQuantities: {},
       customizationOptions: Array.isArray(savedItem.customization_options)
         ? [...savedItem.customization_options]
         : [],
@@ -2615,7 +2726,7 @@ async function saveReservationCart() {
     errorMessage.value = "Checkout bill yang sudah dimuat sebelum menyimpan pesanan baru.";
     return;
   }
-  if (appliedPromotion.value) {
+  if (appliedPromotions.value.length) {
     errorMessage.value = "Simpan keranjang tanpa promo. Promo dapat dipilih saat checkout akhir.";
     return;
   }
@@ -2687,6 +2798,7 @@ function parkCurrentOrder() {
     items: cart.value.map(item => ({
       ...item,
       promoFreeQuantity: 0,
+      promoGiftQuantities: {},
       customizationOptions: [...item.customizationOptions],
       recipeChoices: (item.recipeChoices || []).map(choice => ({ ...choice })),
       recipeModifiers: (item.recipeModifiers || []).map(modifier => ({ ...modifier }))
@@ -2741,6 +2853,7 @@ async function resumeOpenOrder(order, openBill = false) {
   cart.value = order.items.map(item => ({
     ...item,
     promoFreeQuantity: 0,
+    promoGiftQuantities: {},
     name: productsById.get(String(item.id))?.name || item.name,
     customizationOptions: Array.isArray(item.customizationOptions) ? [...item.customizationOptions] : [],
     recipeChoices: Array.isArray(item.recipeChoices)
@@ -3377,6 +3490,7 @@ function addProductToCart(
       price: Number(product.price),
       quantity: 1,
       promoFreeQuantity: 0,
+      promoGiftQuantities: {},
       customizationOptions: [...customizationOptions],
       customizationNote,
       recipeChoices: [...recipeChoices],
@@ -3551,6 +3665,7 @@ function changeQuantity(cartItemId, amount) {
     cart.value = cart.value.filter(cartItem => cartItem.cartItemId !== cartItemId);
   } else {
     item.quantity = nextQuantity;
+    clampPromoGiftAllocations(item);
   }
 }
 
@@ -3626,7 +3741,7 @@ function checkout() {
   ) return;
   if (!cart.value.length || checkingOut.value) return;
   if (chargesLoading.value || !chargesLoaded.value || chargesError.value) return;
-  if (appliedPromotion.value && !promotionCalculation.value.valid) {
+  if (appliedPromotions.value.length && !promotionCalculation.value.valid) {
     promotionError.value = promotionCalculation.value.reason;
     return;
   }
@@ -3725,8 +3840,10 @@ async function loadSavedOrderDetails(orderId, requestId, fallbackReceipt) {
       createdAt: savedOrder.created_at || fallbackReceipt.createdAt,
       subtotal: Number(savedOrder.subtotal),
       discountAmount: Number(savedOrder.discount_amount) || 0,
-      promoCode: savedOrder.order_promotions?.[0]?.code || fallbackReceipt.promoCode || "",
-      promoTitle: savedOrder.order_promotions?.[0]?.title || fallbackReceipt.promoTitle || "",
+      promoCode: savedOrder.order_promotions?.map(promotion => promotion.code).join(", ") ||
+        fallbackReceipt.promoCode || "",
+      promoTitle: savedOrder.order_promotions?.map(promotion => promotion.title).join(", ") ||
+        fallbackReceipt.promoTitle || "",
       total: Number(savedOrder.total),
       reservationName: savedOrder.reservation_name || "",
       depositApplied: Number(savedOrder.deposit_applied) || 0,
@@ -3779,7 +3896,7 @@ async function confirmPayment() {
     errorMessage.value = "Gambar QR untuk metode ini belum tersedia. Pilih metode lain atau perbarui gambar QR sebelum checkout.";
     return;
   }
-  if (appliedPromotion.value && !promotionCalculation.value.valid) {
+  if (appliedPromotions.value.length && !promotionCalculation.value.valid) {
     errorMessage.value = promotionCalculation.value.reason;
     activeView.value = "menu";
     return;
@@ -3835,6 +3952,12 @@ async function confirmPayment() {
         product_id: item.id,
         quantity: item.quantity,
         promo_free_quantity: Number(item.promoFreeQuantity) || 0,
+        promo_gift_allocations: Object.entries(item.promoGiftQuantities || {})
+          .filter(([, quantity]) => Number(quantity) > 0)
+          .map(([code, quantity]) => ({
+            code,
+            quantity: Number(quantity)
+          })),
         notes: cartItemNotes(item),
         recipe_choices: serializeRecipeSelections(
           item.recipeChoices || [],
@@ -3847,7 +3970,9 @@ async function confirmPayment() {
       p_cash_received: reservationPayment.value.amountDue > 0 && isCashSelected.value
         ? cashReceivedAmount.value
         : null,
-      p_promo_code: appliedPromotion.value?.code || null,
+      p_promo_code: appliedPromotions.value.length
+        ? appliedPromotions.value.map(promotion => promotion.code).join(",")
+        : null,
       p_preparation_queue_enabled: deviceSettings.value.preparationQueueEnabled === true
     };
     const { data: result, error } = activeReservation.value
@@ -3878,8 +4003,12 @@ async function confirmPayment() {
         : new Date().toISOString(),
       subtotal: Number(result.subtotal ?? subtotal.value),
       discountAmount: Number(result.discount_amount ?? promotionDiscountAmount.value),
-      promoCode: result.promo_code || (promotionCalculation.value.valid ? appliedPromotion.value?.code : "") || "",
-      promoTitle: result.promo_title || (promotionCalculation.value.valid ? appliedPromotion.value?.title : "") || "",
+      promoCode: result.promo_code || (promotionCalculation.value.valid
+        ? appliedPromotions.value.map(promotion => promotion.code).join(", ")
+        : ""),
+      promoTitle: result.promo_title || (promotionCalculation.value.valid
+        ? appliedPromotions.value.map(promotion => promotion.title).join(", ")
+        : ""),
       total: Number(result.total ?? grandTotal.value),
       depositApplied: Number(result.deposit_applied ?? reservationPayment.value.depositApplied),
       amountDue: Number(result.amount_due ?? reservationPayment.value.amountDue),
@@ -4331,14 +4460,35 @@ async function printCrewOrder() {
       menuGroup: item.menuGroup || item.menu_group ||
         products.value.find(product => String(product.id) === String(item.id))?.menu_group ||
         "Minuman",
-      notes: cartItemNotes(item)
+      notes: cartItemNotes(item),
+      bundle_components: (item.bundle_components || []).map(component => ({
+        name: component.name,
+        quantity: component.quantity
+      }))
     }))
   };
   if (nativeBluetoothPrinting || webSerialPrinterConfigured.value) {
     await printToBluetooth("crew", crewOrder);
     return;
   }
-  crewOrderForPrint.value = crewOrder;
+  const crewPrinterConfig = Object.values(deviceSettings.value.printerConfigs)
+    .find(config => config.printTo === "crew");
+  const copyCount = crewPrinterConfig?.copies || 1;
+  const copyMenuGroups = normalizeCrewReceiptCopyGroups(
+    crewPrinterConfig?.crewCopyMenuGroups
+  );
+  const crewCopies = Array.from({ length: copyCount }, (_, copyIndex) => ({
+    ...crewOrder,
+    items: getCrewTicketItemsForGroups(
+      crewOrder.items,
+      copyMenuGroups[copyIndex]
+    )
+  })).filter(copy => copy.items.length);
+  if (!crewCopies.length) {
+    statusMessage.value = "Tidak ada item yang cocok dengan kelompok menu pada pengaturan salinan struk karyawan.";
+    return;
+  }
+  crewOrderForPrint.value = crewCopies;
   await nextTick();
   document.body.classList.add("kasir-crew-printing");
   window.print();
@@ -5354,11 +5504,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </button>
           <button
             class="kasir-promo-trigger"
-            :class="{ active: appliedPromotion }"
+            :class="{ active: appliedPromotions.length }"
             type="button"
             :disabled="checkingOut"
-            :aria-label="appliedPromotion
-              ? `Diskon/Promo diterapkan: ${appliedPromotion.title}. Buka pengaturan promo`
+            :aria-label="appliedPromotions.length
+              ? `Diskon/Promo diterapkan: ${appliedPromotions.map(promotion => promotion.title).join(', ')}. Buka pengaturan promo`
               : 'Buka Diskon/Promo'"
             @click="showPromotionDialog = true"
           >
@@ -5425,6 +5575,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           :class="{ 'kasir-cart-order-tools-open-bill': activeReservation?.bill_mode === 'open_bill' }"
         >
           <button
+            v-if="!activeReservation"
             type="button"
             :class="{ cancel: activeDraftOrderId }"
             :disabled="!cart.length || checkingOut"
@@ -5451,13 +5602,15 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             <div v-show="cartSummaryExpanded" id="kasir-cart-summary-details" class="kasir-summary-breakdown">
               <div class="kasir-summary-breakdown-inner">
                 <div class="kasir-summary-row"><span>Subtotal</span><span>{{ formatRupiah(subtotal) }}</span></div>
-                <div
-                  v-if="appliedPromotion && promotionCalculation.valid && promotionDiscountAmount > 0"
-                  class="kasir-summary-row kasir-promo-summary"
-                >
-                  <span>Diskon/Promo · {{ appliedPromotion.code }}</span>
-                  <span>−{{ formatRupiah(promotionDiscountAmount) }}</span>
-                </div>
+                <template v-for="result in promotionCalculation.results" :key="`promo-summary-${result.promotion.code}`">
+                  <div
+                    v-if="result.valid && result.discountAmount > 0"
+                    class="kasir-summary-row kasir-promo-summary"
+                  >
+                    <span>Diskon/Promo · {{ result.promotion.code }}</span>
+                    <span>−{{ formatRupiah(result.discountAmount) }}</span>
+                  </div>
+                </template>
                 <div v-for="charge in taxCharges" :key="`tax-${charge.id}`" class="kasir-summary-row">
                   <span>{{ charge.title }} ({{ Math.trunc(charge.percentage) }}%)</span>
                   <span>{{ formatRupiah(chargeAmount(charge)) }}</span>
@@ -5501,7 +5654,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <button
             class="kasir-checkout"
             type="button"
-            :disabled="!isOnline || !cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut || (Boolean(appliedPromotion) && !promotionCalculation.valid)"
+            :disabled="!isOnline || !cart.length || !customerName || !orderType || !chargesLoaded || chargesLoading || Boolean(chargesError) || checkingOut || (Boolean(appliedPromotions.length) && !promotionCalculation.valid)"
             @click="checkout"
           >
             {{ !isOnline ? translate("Checkout setelah online") : checkingOut ? "Memproses..." : "Checkout" }}
@@ -6113,6 +6266,30 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       </select>
                     </label>
                   </section>
+                  <section
+                    v-if="printerConfigDraft.printTo === 'crew'"
+                    class="kasir-printer-copy-formats"
+                  >
+                    <div>
+                      <h3>{{ translate("Kelompok menu per salinan") }}</h3>
+                      <p>{{ translate("Pilih kelompok menu yang dicetak pada setiap salinan. Satu salinan boleh mencakup keduanya.") }}</p>
+                    </div>
+                    <fieldset
+                      v-for="copyIndex in printerConfigDraft.copies"
+                      :key="copyIndex"
+                      class="kasir-crew-copy-groups"
+                    >
+                      <legend>{{ translate("Salinan") }} {{ copyIndex }}</legend>
+                      <label v-for="menuGroup in CREW_RECEIPT_MENU_GROUPS" :key="menuGroup">
+                        <input
+                          v-model="printerConfigDraft.crewCopyMenuGroups[copyIndex - 1]"
+                          type="checkbox"
+                          :value="menuGroup"
+                        />
+                        {{ translate(menuGroup) }}
+                      </label>
+                    </fieldset>
+                  </section>
                 </div>
                 <div class="kasir-printer-settings-preview">
                   <h3>{{ translate("Preview") }} {{ translate(printerPreviewType === "crew" ? "Karyawan" : "Customer") }}</h3>
@@ -6150,7 +6327,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ translate(printerPreviewOrder.orderType) }}</dd></div>
                     </dl>
                     <div class="kasir-printer-preview-items">
-                      <article v-for="item in printerPreviewOrder.items" :key="item.name">
+                      <article
+                        v-for="item in printerPreviewType === 'crew' ? printerPreviewCrewItems : printerPreviewOrder.items"
+                        :key="item.name"
+                      >
                         <template v-if="printerPreviewType === 'customer'">
                           <div class="kasir-printer-preview-line">
                             <span>{{ item.name }} × {{ item.quantity }}</span>
@@ -6538,8 +6718,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
       </Transition>
     </Teleport>
 
-    <div v-if="crewOrderForPrint" class="kasir-crew-print" aria-hidden="true">
-      <article class="kasir-crew-print-copy">
+    <div v-if="crewOrderForPrint?.length" class="kasir-crew-print" aria-hidden="true">
+      <article
+        v-for="(crewCopy, copyIndex) in crewOrderForPrint"
+        :key="copyIndex"
+        class="kasir-crew-print-copy"
+      >
         <header
           v-if="crewReceiptSectionVisible('branding')"
           class="kasir-crew-print-brand"
@@ -6556,27 +6740,27 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           v-if="crewReceiptSectionVisible('orderNumber')"
           class="kasir-crew-print-meta"
           :style="crewReceiptSectionStyle('orderNumber')"
-        ><div><dt>{{ translate("Nomor Pesanan:") }}</dt><dd>#{{ crewOrderForPrint.displayOrderNumber ?? crewOrderForPrint.orderId ?? "—" }}</dd></div></dl>
+        ><div><dt>{{ translate("Nomor Pesanan:") }}</dt><dd>#{{ crewCopy.displayOrderNumber ?? crewCopy.orderId ?? "—" }}</dd></div></dl>
         <dl
           v-if="crewReceiptSectionVisible('date')"
           class="kasir-crew-print-meta"
           :style="crewReceiptSectionStyle('date')"
-        ><div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(crewOrderForPrint.createdAt) }}</dd></div></dl>
+        ><div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(crewCopy.createdAt) }}</dd></div></dl>
         <dl
           v-if="crewReceiptSectionVisible('time')"
           class="kasir-crew-print-meta"
           :style="crewReceiptSectionStyle('time')"
-        ><div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(crewOrderForPrint.createdAt) }}</dd></div></dl>
+        ><div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(crewCopy.createdAt) }}</dd></div></dl>
         <dl
           v-if="crewReceiptSectionVisible('customer')"
           class="kasir-crew-print-meta"
           :style="crewReceiptSectionStyle('customer')"
-        ><div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(crewOrderForPrint) || translate("Pelanggan") }}</dd></div></dl>
+        ><div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(crewCopy) || translate("Pelanggan") }}</dd></div></dl>
         <dl
           v-if="crewReceiptSectionVisible('orderType')"
           class="kasir-crew-print-meta"
           :style="crewReceiptSectionStyle('orderType')"
-        ><div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewOrderForPrint.orderType || translate("Jenis belum dipilih") }}</dd></div></dl>
+        ><div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewCopy.orderType || translate("Jenis belum dipilih") }}</dd></div></dl>
         <section
           v-if="crewReceiptSectionVisible('items')"
           class="kasir-crew-print-items"
@@ -6584,7 +6768,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         >
           <hr />
           <div
-            v-for="group in getCrewTicketItemGroups(crewOrderForPrint.items)"
+            v-for="group in getCrewTicketItemGroups(crewCopy.items)"
             :key="group.title"
             class="kasir-crew-print-group"
           >
@@ -6594,6 +6778,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 <strong>{{ item.name }}</strong>
                 <strong>x {{ item.quantity }}</strong>
               </div>
+              <small v-if="getCrewBundleContents(item).length">
+                {{ translate("Isi paket:") }}
+                {{ getCrewBundleContents(item).map(component => `${component.quantity}× ${component.name}`).join(" + ") }}
+              </small>
               <small v-if="formatOrderItemNote(item.notes)">{{ formatOrderItemNote(item.notes) }}</small>
             </div>
           </div>
@@ -6642,12 +6830,44 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   v-model="promotionCodeInput"
                   type="text"
                   autocomplete="off"
-                  :disabled="promotionsLoading || checkingOut || Boolean(appliedPromotion)"
+                  :disabled="promotionsLoading || checkingOut"
                 />
                 <button type="submit" :disabled="promotionsLoading || checkingOut">
                   {{ translate("Terapkan") }}
                 </button>
               </form>
+              <section
+                v-if="promotionsLoaded"
+                class="kasir-promo-shortcuts"
+                :aria-label="translate('Promo tersedia')"
+              >
+                <div class="kasir-promo-shortcuts-heading">
+                  <h3>{{ translate("Promo tersedia") }}</h3>
+                  <span>{{ cashierVisiblePromotions.length }}</span>
+                </div>
+                <p v-if="!cashierVisiblePromotions.length" class="kasir-promo-shortcuts-empty">
+                  {{ translate("Belum ada promo yang ditampilkan di Kasir. Kode aktif tetap dapat dimasukkan secara manual.") }}
+                </p>
+                <article
+                  v-for="promotion in cashierVisiblePromotions"
+                  :key="`cashier-promo-${promotion.id}`"
+                  class="kasir-promo-shortcut"
+                >
+                  <div class="kasir-promo-shortcut-copy">
+                    <strong>{{ promotion.title }}</strong>
+                    <span class="kasir-promo-shortcut-code">{{ promotion.code }}</span>
+                    <small>{{ promotionQuickDescription(promotion) }}</small>
+                  </div>
+                  <button
+                    type="button"
+                    :aria-label="`${translate('Terapkan promo')} ${promotion.code}`"
+                    :disabled="checkingOut || isPromotionApplied(promotion)"
+                    @click="applyPromotion(promotion)"
+                  >
+                    {{ translate(isPromotionApplied(promotion) ? "Sudah diterapkan" : "Terapkan") }}
+                  </button>
+                </article>
+              </section>
               <p v-if="promotionsLoading" class="kasir-promo-message">{{ translate("Memuat kode promo...") }}</p>
               <p v-if="promotionsError" class="kasir-promo-message error" role="alert">
                 {{ translate(promotionsError) }}
@@ -6658,36 +6878,44 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <p v-if="promotionError" class="kasir-promo-message error" role="alert">
                 {{ translate(promotionError) }}
               </p>
-              <div v-if="appliedPromotion" class="kasir-promo-applied">
+              <div
+                v-for="result in promotionCalculation.results"
+                :key="`applied-promo-${result.promotion.code}`"
+                class="kasir-promo-applied"
+              >
                 <div class="kasir-promo-applied-heading">
-                  <strong>{{ appliedPromotion.title }} · {{ appliedPromotion.code }}</strong>
-                  <button type="button" :disabled="checkingOut" @click="clearAppliedPromotion">
+                  <strong>{{ result.promotion.title }} · {{ result.promotion.code }}</strong>
+                  <button
+                    type="button"
+                    :disabled="checkingOut"
+                    @click="clearAppliedPromotion(result.promotion)"
+                  >
                     {{ translate("Hapus") }}
                   </button>
                 </div>
-                <p v-if="promotionCalculation.valid" class="kasir-promo-message">
-                  {{ translate("Promo diterapkan · potongan") }} {{ formatRupiah(promotionDiscountAmount) }}
+                <p v-if="result.valid" class="kasir-promo-message">
+                  {{ translate("Promo diterapkan · potongan") }} {{ formatRupiah(result.discountAmount) }}
                 </p>
                 <p v-else class="kasir-promo-message error" role="status">
-                  {{ promotionCalculation.reason }}
+                  {{ result.reason }}
                 </p>
                 <div
-                  v-if="!['discount_percentage', 'discount_category'].includes(appliedPromotion.promotion_type)"
+                  v-if="!['discount_percentage', 'discount_category'].includes(result.promotion.promotion_type)"
                   class="kasir-promo-gifts"
                 >
-                  <p v-if="!eligiblePromoGiftItems.length">
+                  <p v-if="!eligiblePromoGiftItems(result.promotion).length">
                     {{ translate("Tambahkan produk hadiah yang memenuhi syarat ke keranjang.") }}
                   </p>
-                  <label v-for="item in eligiblePromoGiftItems" :key="item.cartItemId">
+                  <label v-for="item in eligiblePromoGiftItems(result.promotion)" :key="item.cartItemId">
                     {{ item.name }} · {{ translate("jumlah gratis") }}
                     <input
-                      :value="Number(item.promoFreeQuantity) || 0"
+                      :value="Number(item.promoGiftQuantities?.[normalizePromotionCode(result.promotion.code)]) || 0"
                       type="number"
                       min="0"
-                      :max="item.quantity"
+                      :max="availablePromoGiftQuantity(item, result.promotion.code)"
                       step="1"
                       :disabled="checkingOut"
-                      @change="setPromoFreeQuantity(item, $event.target.value)"
+                      @change="setPromoFreeQuantity(item, result.promotion.code, $event.target.value)"
                     />
                   </label>
                 </div>

@@ -441,6 +441,25 @@ export function getCrewTicketItemGroups(items) {
   return groups.filter(group => group.items.length);
 }
 
+export function getCrewBundleContents(item) {
+  const bundleQuantity = Math.max(0, Number(item?.quantity) || 0);
+  return (Array.isArray(item?.bundle_components) ? item.bundle_components : [])
+    .map(component => ({
+      name: String(component?.name || "Menu"),
+      quantity: Math.max(0, Number(component?.quantity) || 1) * bundleQuantity
+    }))
+    .filter(component => component.quantity > 0);
+}
+
+export function getCrewTicketItemsForGroups(items, menuGroups) {
+  const allowedGroups = new Set(
+    Array.isArray(menuGroups) ? menuGroups : []
+  );
+  return getCrewTicketItemGroups(items)
+    .filter(group => allowedGroups.has(group.title))
+    .flatMap(group => group.items);
+}
+
 export function formatCrewTicket(order, paperWidthMm = 58, outletBranding = {}) {
   const columns = getThermalPaperFormat(paperWidthMm).columns;
   const items = Array.isArray(order?.items) ? order.items : [];
@@ -472,6 +491,12 @@ export function formatCrewTicket(order, paperWidthMm = 58, outletBranding = {}) 
         lines.push(`${group.title}:`);
         for (const item of group.items) {
           lines.push(...crewItemLines(item, wrapText, columns));
+          const bundleContents = getCrewBundleContents(item);
+          if (bundleContents.length) {
+            addWrapped(lines, `  ${translate("Isi paket:")} ${bundleContents
+              .map(component => `${component.quantity}× ${component.name}`)
+              .join(" + ")}`, columns);
+          }
           if (item.notes) addWrapped(lines, crewNote(item.notes), columns);
         }
       }
@@ -943,6 +968,15 @@ export function formatCrewTicketEscPos(
         builder.lines(wrapThermalText(`${group.title}:`, columns), { bold: true });
         for (const item of group.items) {
           builder.lines(crewItemLines(item, wrapThermalText, columns), { bold: true });
+          const bundleContents = getCrewBundleContents(item);
+          if (bundleContents.length) {
+            builder.lines(wrapThermalText(
+              `  ${translate("Isi paket:")} ${bundleContents
+                .map(component => `${component.quantity}× ${component.name}`)
+                .join(" + ")}`,
+              columns
+            ));
+          }
           if (item.notes) builder.lines(wrapThermalText(crewNote(item.notes), columns));
         }
       }

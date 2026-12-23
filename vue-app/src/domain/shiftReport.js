@@ -83,27 +83,39 @@ export function buildShiftReport(
     const discountAmount = Math.max(0, Number(order.discount_amount) || 0);
     if (discountAmount > 0) {
       discountTotal += discountAmount;
-      const orderPromotion = Array.isArray(order.order_promotions)
-        ? order.order_promotions[0]
-        : order.order_promotions;
-      const code = String(orderPromotion?.code || "").trim();
-      const title = String(orderPromotion?.title || "").trim();
-      const key = code
-        ? `code:${normalizedTitle(code)}`
-        : title
-          ? `title:${normalizedTitle(title)}`
-          : "unknown";
-      if (!promotionTotals.has(key)) {
-        promotionTotals.set(key, {
-          code,
-          title: title || (code ? "" : "Promo tanpa rincian"),
-          amount: 0,
-          orderCount: 0
-        });
+      const orderPromotions = Array.isArray(order.order_promotions)
+        ? order.order_promotions
+        : order.order_promotions
+          ? [order.order_promotions]
+          : [];
+      const promotionRows = orderPromotions.length
+        ? orderPromotions
+        : [{ code: "", title: "Promo tanpa rincian", discount_amount: discountAmount }];
+      for (const orderPromotion of promotionRows) {
+        const code = String(orderPromotion?.code || "").trim();
+        const title = String(orderPromotion?.title || "").trim();
+        const key = code
+          ? `code:${normalizedTitle(code)}`
+          : title
+            ? `title:${normalizedTitle(title)}`
+            : "unknown";
+        if (!promotionTotals.has(key)) {
+          promotionTotals.set(key, {
+            code,
+            title: title || (code ? "" : "Promo tanpa rincian"),
+            amount: 0,
+            orderCount: 0
+          });
+        }
+        const promotion = promotionTotals.get(key);
+        const promotionDiscount = Number(orderPromotion?.discount_amount);
+        promotion.amount += Number.isFinite(promotionDiscount)
+          ? Math.max(0, promotionDiscount)
+          : promotionRows.length === 1
+            ? discountAmount
+            : 0;
+        promotion.orderCount += 1;
       }
-      const promotion = promotionTotals.get(key);
-      promotion.amount += discountAmount;
-      promotion.orderCount += 1;
     }
 
     for (const charge of order.order_charges || []) {

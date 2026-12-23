@@ -1,13 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  calculatePromotions,
   calculatePromotion,
+  getCashierVisiblePromotions,
   normalizePromotionCode,
   isPromotionCategoryItem
 } from "../src/domain/discountPromotions.js";
 
 test("promotion codes are normalized for case-insensitive lookup", () => {
   assert.equal(normalizePromotionCode("  diskon10% "), "DISKON10%");
+});
+
+test("cashier shortcut list hides opted-out promotions but keeps legacy rows visible", () => {
+  const promotions = [
+    { code: "SHOW", show_in_cashier: true },
+    { code: "HIDE", show_in_cashier: false },
+    { code: "LEGACY" }
+  ];
+
+  assert.deepEqual(
+    getCashierVisiblePromotions(promotions).map(promotion => promotion.code),
+    ["SHOW", "LEGACY"]
+  );
 });
 
 test("percentage discount applies to the whole product subtotal", () => {
@@ -144,4 +159,89 @@ test("gift quantities that do not match the qualifying tier are rejected", () =>
 
   assert.equal(result.valid, false);
   assert.equal(result.reason, "Pilih tepat 1 produk hadiah untuk promo ini.");
+});
+
+test("percentage promotions stack and cap the combined discount at the item price", () => {
+  const result = calculatePromotions([
+    { code: "SEVENTY", promotion_type: "discount_percentage", discount_percentage: 70 },
+    { code: "SIXTY", promotion_type: "discount_percentage", discount_percentage: 60 }
+  ], [
+    { id: 1, cartItemId: "line-1", price: 1000, quantity: 1 }
+  ]);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.discountAmount, 1000);
+  assert.equal(result.results[0].discountAmount, 700);
+  assert.equal(result.results[1].discountAmount, 300);
+  assert.equal(result.lineDiscounts.get("line-1"), 1000);
+});
+
+test("gift quantities are allocated and audited independently for each promotion", () => {
+  const result = calculatePromotions([
+    {
+      code: "GIFT-A",
+      promotion_type: "buy_x_get_y",
+      buy_quantity: 1,
+      reward_quantity: 1,
+      qualifying_product_ids: [1],
+      reward_product_ids: [2]
+    },
+    {
+      code: "GIFT-B",
+      promotion_type: "minimum_spend_gifts",
+      qualifying_product_ids: [1],
+      reward_product_ids: [3],
+      spend_tiers: [{ minimum_spend: 10000, gift_quantity: 1 }]
+    }
+  ], [
+    { id: 1, cartItemId: "qualifier", price: 10000, quantity: 1 },
+    {
+      id: 2,
+      cartItemId: "gift-a",
+      price: 3000,
+      quantity: 1,
+      promoGiftQuantities: { "GIFT-A": 1 }
+    },
+    {
+      id: 3,
+      cartItemId: "gift-b",
+      price: 4000,
+      quantity: 1,
+      promoGiftQuantities: { "GIFT-B": 1 }
+    }
+  ]);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.discountAmount, 7000);
+  assert.deepEqual(result.results.map(promotion => promotion.giftsRequired), [1, 1]);
+  assert.equal(result.lineDiscounts.get("gift-a"), 3000);
+  assert.equal(result.lineDiscounts.get("gift-b"), 4000);
+});
+
+test("percentage promotions exclude gifts from the discount base and add their values once", () => {
+  const result = calculatePromotions([
+    { code: "HALF", promotion_type: "discount_percentage", discount_percentage: 50 },
+    {
+      code: "GIFT",
+      promotion_type: "buy_x_get_y",
+      buy_quantity: 1,
+      reward_quantity: 1,
+      qualifying_product_ids: [1],
+      reward_product_ids: [2]
+    }
+  ], [
+    { id: 1, cartItemId: "qualifier", price: 1000, quantity: 1 },
+    {
+      id: 2,
+      cartItemId: "gift",
+      price: 400,
+      quantity: 1,
+      promoGiftQuantities: { GIFT: 1 }
+    }
+  ]);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.discountAmount, 900);
+  assert.equal(result.lineDiscounts.get("qualifier"), 500);
+  assert.equal(result.lineDiscounts.get("gift"), 400);
 });

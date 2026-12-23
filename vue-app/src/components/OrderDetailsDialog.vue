@@ -468,8 +468,8 @@ onUnmounted(() => window.removeEventListener("afterprint", finishPrint));
               <div v-if="Number(order.discount_amount) > 0">
                 <span>
                   {{ translate("Diskon/Promo") }}
-                  <small v-if="order.order_promotions?.[0]?.code">
-                    {{ order.order_promotions[0].code }}
+                  <small v-if="order.order_promotions?.length">
+                    {{ order.order_promotions.map(promotion => promotion.code).filter(Boolean).join(", ") }}
                   </small>
                 </span>
                 <strong>−{{ formatRupiah(order.discount_amount) }}</strong>

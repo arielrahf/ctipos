@@ -7,6 +7,8 @@ import {
   formatCustomerReceipt,
   formatCustomerReceiptEscPos,
   formatOrderItemNote,
+  getCrewBundleContents,
+  getCrewTicketItemsForGroups,
   normalizeOrderItemNote,
   formatReceiptChargePercentage,
   formatRefundReceiptEscPos,
@@ -311,6 +313,33 @@ test("crew ticket prints order notes without customer receipt prices", () => {
   assert.match(ticket, /Catatan: Less ice, no sugar\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
   assert.doesNotMatch(ticket, /Catatan: Catatan:/);
   assert.doesNotMatch(ticket, /Rp18\.000/);
+});
+
+test("crew tickets print bundle contents scaled by bundle quantity", () => {
+  const order = {
+    items: [{
+      name: "Paket Ngopi",
+      quantity: 2,
+      bundle_components: [
+        { name: "Kopi Susu", quantity: 1 },
+        { name: "Roti Bakar", quantity: 2 }
+      ]
+    }]
+  };
+  const tickets = [
+    formatCrewTicket(order),
+    printableText(formatCrewTicketEscPos(order))
+  ];
+
+  assert.deepEqual(getCrewBundleContents(order.items[0]), [
+    { name: "Kopi Susu", quantity: 2 },
+    { name: "Roti Bakar", quantity: 4 }
+  ]);
+  for (const ticket of tickets) {
+    assert.match(ticket, /Paket Ngopi\s+x 2/);
+    assert.match(ticket, /Isi paket: 2[×x] Kopi Susu \+\s*4[×x]\s*Roti Bakar/);
+    assert.doesNotMatch(ticket, /Rp/);
+  }
 });
 
 test("reservation receipts combine reservation and customer names", () => {
@@ -672,6 +701,26 @@ test("crew tickets group drinks before food regardless of cart order", () => {
     assert.ok(foodHeading < foodItem);
     assert.match(ticket, /Ice Chocolate +x 1\n\nMakanan:/);
   }
+});
+
+test("crew receipt copies can independently select food, drinks, or both", () => {
+  const items = [
+    { name: "Roti Bakar", quantity: 1, menu_group: "Makanan" },
+    { name: "Americano", quantity: 1, menu_group: "Minuman" }
+  ];
+
+  assert.deepEqual(
+    getCrewTicketItemsForGroups(items, ["Makanan"]).map(item => item.name),
+    ["Roti Bakar"]
+  );
+  assert.deepEqual(
+    getCrewTicketItemsForGroups(items, ["Minuman"]).map(item => item.name),
+    ["Americano"]
+  );
+  assert.deepEqual(
+    getCrewTicketItemsForGroups(items, ["Makanan", "Minuman"]).map(item => item.name),
+    ["Americano", "Roti Bakar"]
+  );
 });
 
 test("shift receipt separates pre-tax sales, tax, payment details, and final total", () => {

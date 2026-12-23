@@ -206,6 +206,30 @@
 .kasir-topbar-refresh:focus-visible,
 .kasir-mobile-nav-toggle:focus-visible { outline: 2px solid #6ee7b7; outline-offset: 2px; }
 
+.kasir-crew-copy-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+}
+
+.kasir-crew-copy-groups legend {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.kasir-crew-copy-groups label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kasir-crew-copy-groups input { width: auto; }
+
 .kasir-sidebar {
   position: fixed !important;
   top: 64px !important;
@@ -818,6 +842,13 @@
 
 .kasir-sidebar-backdrop { display: none; }
 
+@media print {
+  .kasir-crew-print-copy + .kasir-crew-print-copy {
+    break-before: page;
+    page-break-before: always;
+  }
+}
+
 @media (max-width: 1100px) {
   .kasir-page {
     height: auto !important;
@@ -1055,4 +1086,99 @@
 
 .kasir-page .kasir-product-placeholder {
   background: linear-gradient(145deg, #1e293b, #f8fafc) !important;
+}
+
+.kasir-promo-shortcuts {
+  display: grid;
+  max-height: 240px;
+  gap: 7px;
+  overflow-y: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--kasir-border);
+}
+
+.kasir-promo-shortcuts-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kasir-promo-shortcuts-heading h3 {
+  margin: 0;
+  color: var(--kasir-ink);
+  font-size: 12px;
+}
+
+.kasir-promo-shortcuts-heading > span {
+  color: var(--kasir-muted);
+  font-size: 10px;
+}
+
+.kasir-promo-shortcuts-empty {
+  margin: 0;
+  color: var(--kasir-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.kasir-promo-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--kasir-border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.kasir-promo-shortcut-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.kasir-promo-shortcut-copy strong {
+  overflow: hidden;
+  color: var(--kasir-ink);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kasir-promo-shortcut-code {
+  width: fit-content;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--kasir-soft);
+  color: var(--kasir-primary-dark);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.kasir-promo-shortcut-copy small {
+  color: var(--kasir-muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.kasir-promo-shortcut > button {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border: 1px solid #a7f3d0;
+  border-radius: 7px;
+  background: #ecfdf5;
+  color: #047857;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.kasir-promo-shortcut > button:disabled {
+  border-color: var(--kasir-border);
+  background: #f1f5f9;
+  color: var(--kasir-muted);
+  cursor: not-allowed;
 }

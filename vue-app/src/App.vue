@@ -36,6 +36,7 @@ import {
   isAttendanceActive
 } from "./domain/attendance.js";
 import { requestConfirmation } from "./domain/confirmation.js";
+import { getAuthErrorMessage } from "./domain/authErrors.js";
 import { formatRupiah, setOutletCurrencyCode } from "./domain/currency.js";
 import {
   getLoginSessionTimeRemaining,
@@ -2209,7 +2210,7 @@ async function restoreSession() {
     }
   } catch (error) {
     console.error("Gagal memulihkan sesi:", error);
-    loginError.value = `Sesi tidak dapat dipulihkan: ${error.message}`;
+    loginError.value = `Sesi tidak dapat dipulihkan: ${getAuthErrorMessage(error)}`;
   } finally {
     sessionPending.value = false;
   }
@@ -2237,10 +2238,7 @@ async function login() {
     }
   } catch (error) {
     console.error("Login gagal:", error);
-    const message = error.message === "Invalid login credentials"
-      ? "Akun tidak ditemukan"
-      : error.message;
-    loginError.value = `Gagal masuk: ${message}`;
+    loginError.value = `Gagal masuk: ${getAuthErrorMessage(error)}`;
   } finally {
     loginPending.value = false;
   }

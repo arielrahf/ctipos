@@ -133,6 +133,21 @@ test("shift report totals discounts and groups their promotion details", () => {
   ]);
 });
 
+test("shift report attributes combined discounts to each promotion code", () => {
+  const report = buildShiftReport([{
+    discount_amount: 10000,
+    order_promotions: [
+      { code: "DISKON70", title: "Diskon 70%", discount_amount: 7000 },
+      { code: "DISKON30", title: "Diskon 30%", discount_amount: 3000 }
+    ]
+  }]);
+
+  assert.deepEqual(report.promotionTotals, [
+    { code: "DISKON30", title: "Diskon 30%", amount: 3000, orderCount: 1 },
+    { code: "DISKON70", title: "Diskon 70%", amount: 7000, orderCount: 1 }
+  ]);
+});
+
 test("shift item prices average multiple sales and fall back to unit price", () => {
   const report = buildShiftReport([
     {

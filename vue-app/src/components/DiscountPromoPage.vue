@@ -25,6 +25,7 @@ const saving = ref(false);
 const errorMessage = ref("");
 const statusMessage = ref("");
 const showForm = ref(false);
+const visibilitySavingId = ref(null);
 watchForToast(errorMessage);
 
 function createEmptyForm() {
@@ -43,7 +44,8 @@ function createEmptyForm() {
       { minimum_spend: "50000", gift_quantity: "1" },
       { minimum_spend: "100000", gift_quantity: "2" }
     ],
-    is_active: true
+    is_active: true,
+    show_in_cashier: true
   };
 }
 
@@ -89,7 +91,8 @@ function validateForm() {
     qualifying_product_ids: numberList(form.value.qualifying_product_ids),
     reward_product_ids: numberList(form.value.reward_product_ids),
     spend_tiers: [],
-    is_active: Boolean(form.value.is_active)
+    is_active: Boolean(form.value.is_active),
+    show_in_cashier: Boolean(form.value.show_in_cashier)
   };
 
   if (payload.promotion_type === "discount_percentage") {
@@ -175,7 +178,7 @@ async function loadData() {
       await Promise.all([
         supabase
           .from("kasir_promotions")
-          .select("id, code, title, promotion_type, discount_percentage, qualifying_menu_group, qualifying_category_ids, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers, is_active, sort_order")
+          .select("id, code, title, promotion_type, discount_percentage, qualifying_menu_group, qualifying_category_ids, buy_quantity, reward_quantity, qualifying_product_ids, reward_product_ids, spend_tiers, is_active, show_in_cashier, sort_order")
           .order("sort_order", { ascending: true })
           .order("id", { ascending: true }),
         supabase
@@ -273,7 +276,8 @@ function editPromotion(promotion) {
         minimum_spend: String(tier.minimum_spend),
         gift_quantity: String(tier.gift_quantity)
       })),
-    is_active: Boolean(promotion.is_active)
+    is_active: Boolean(promotion.is_active),
+    show_in_cashier: promotion.show_in_cashier !== false
   };
   statusMessage.value = "";
 }
@@ -294,8 +298,45 @@ function removeSpendTier(index) {
   if (form.value.spend_tiers.length > 1) form.value.spend_tiers.splice(index, 1);
 }
 
+async function togglePromotionVisibility(promotion) {
+  if (!props.editable || saving.value || visibilitySavingId.value !== null) return;
+  if (!supabase) {
+    errorMessage.value = "Layanan aplikasi belum tersedia.";
+    return;
+  }
+
+  const nextVisibility = promotion.show_in_cashier === false;
+  visibilitySavingId.value = promotion.id;
+  errorMessage.value = "";
+  statusMessage.value = "";
+  try {
+    const { error } = await supabase
+      .from("kasir_promotions")
+      .update({
+        show_in_cashier: nextVisibility,
+        updated_at: new Date().toISOString()
+      })
+      .eq("id", promotion.id)
+      .select("id")
+      .single();
+    if (error) throw error;
+    promotion.show_in_cashier = nextVisibility;
+    statusMessage.value = nextVisibility
+      ? `Kode ${promotion.code} akan ditampilkan di Kasir.`
+      : `Kode ${promotion.code} disembunyikan dari daftar Kasir, tetapi tetap dapat digunakan dengan mengetik kodenya.`;
+    window.dispatchEvent(new CustomEvent("kopinisihub:data-updated", {
+      detail: { table: "kasir_promotions" }
+    }));
+  } catch (error) {
+    console.error("Gagal mengubah tampilan Diskon/Promo di Kasir:", error);
+    errorMessage.value = `Pengaturan tampil di Kasir gagal disimpan: ${describeError(error)}`;
+  } finally {
+    visibilitySavingId.value = null;
+  }
+}
+
 async function savePromotion() {
-  if (!props.editable || saving.value) return;
+  if (!props.editable || saving.value || visibilitySavingId.value !== null) return;
   const validated = validateForm();
   if (validated.error) {
     errorMessage.value = validated.error;
@@ -338,7 +379,7 @@ async function savePromotion() {
 }
 
 async function deletePromotion(promotion) {
-  if (!props.editable || saving.value) return;
+  if (!props.editable || saving.value || visibilitySavingId.value !== null) return;
   const confirmed = await requestConfirmation(`${translate("Hapus kode")} ${promotion.code}?`, {
     confirmLabel: translate("Hapus"),
     tone: "danger"
@@ -390,7 +431,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow">{{ translate("PENGATURAN KASIR") }}</p>
         <h1>{{ translate("Diskon/Promo") }}</h1>
         <p class="muted">
-          {{ translate("Buat kode diskon dan promo. Promo hadiah dipilih kasir dari produk yang masuk daftar hadiah.") }}
+          {{ translate("Atur kode diskon dan promo. Kode yang disembunyikan dari daftar Kasir tetap dapat digunakan dengan mengetiknya.") }}
         </p>
       </div>
       <div class="discount-promo-heading-actions">
@@ -581,6 +622,27 @@ onBeforeUnmount(() => {
                 </div>
               </template>
 
+              <div class="discount-promo-cashier-setting discount-promo-wide">
+                <div>
+                  <strong>{{ translate("Tampil di Kasir") }}</strong>
+                  <small>{{ translate("Jika disembunyikan, kode tetap bisa dipakai dengan mengetik manual.") }}</small>
+                </div>
+                <div class="discount-promo-switch-control">
+                  <span>{{ translate(form.show_in_cashier ? "Tampil" : "Disembunyikan") }}</span>
+                  <button
+                    class="discount-promo-switch"
+                    :class="{ enabled: form.show_in_cashier }"
+                    type="button"
+                    role="switch"
+                    :aria-checked="form.show_in_cashier"
+                    :aria-label="translate('Tampil di Kasir')"
+                    :disabled="saving"
+                    @click="form.show_in_cashier = !form.show_in_cashier"
+                  >
+                    <span></span>
+                  </button>
+                </div>
+              </div>
               <label class="discount-promo-active">
                 <input v-model="form.is_active" type="checkbox" :disabled="saving" />
                 {{ translate("Kode aktif di Kasir") }}
@@ -609,15 +671,16 @@ onBeforeUnmount(() => {
               <th>{{ translate("Nama") }}</th>
               <th>{{ translate("Jenis") }}</th>
               <th>{{ translate("Status") }}</th>
+              <th>{{ translate("Tampil di Kasir") }}</th>
               <th v-if="editable" class="discount-promo-actions-header">{{ translate("Aksi") }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="loading && !promotions.length">
-              <td :colspan="editable ? 5 : 4" class="discount-promo-table-empty">{{ translate("Memuat daftar Diskon/Promo...") }}</td>
+              <td :colspan="editable ? 6 : 5" class="discount-promo-table-empty">{{ translate("Memuat daftar Diskon/Promo...") }}</td>
             </tr>
             <tr v-else-if="!promotions.length">
-              <td :colspan="editable ? 5 : 4" class="discount-promo-table-empty">{{ translate("Belum ada kode Diskon/Promo.") }}</td>
+              <td :colspan="editable ? 6 : 5" class="discount-promo-table-empty">{{ translate("Belum ada kode Diskon/Promo.") }}</td>
             </tr>
             <tr v-for="promotion in promotions" v-else :key="promotion.id">
               <td>
@@ -633,11 +696,28 @@ onBeforeUnmount(() => {
                   {{ translate(promotion.is_active ? "Aktif" : "Nonaktif") }}
                 </span>
               </td>
+              <td>
+                <div class="discount-promo-switch-control">
+                  <span>{{ translate(promotion.show_in_cashier !== false ? "Tampil" : "Disembunyikan") }}</span>
+                  <button
+                    class="discount-promo-switch"
+                    :class="{ enabled: promotion.show_in_cashier !== false }"
+                    type="button"
+                    role="switch"
+                    :aria-checked="promotion.show_in_cashier !== false"
+                    :aria-label="`${translate('Tampil di Kasir')}: ${promotion.code}`"
+                    :disabled="!editable || saving || visibilitySavingId !== null"
+                    @click="togglePromotionVisibility(promotion)"
+                  >
+                    <span></span>
+                  </button>
+                </div>
+              </td>
               <td v-if="editable" class="discount-promo-row-actions">
-                <button class="secondary-button" type="button" :disabled="saving" @click="editPromotion(promotion)">
+                <button class="secondary-button" type="button" :disabled="saving || visibilitySavingId !== null" @click="editPromotion(promotion)">
                   {{ translate("Ubah") }}
                 </button>
-                <button class="discount-promo-delete" type="button" :disabled="saving" @click="deletePromotion(promotion)">
+                <button class="discount-promo-delete" type="button" :disabled="saving || visibilitySavingId !== null" @click="deletePromotion(promotion)">
                   {{ translate("Hapus") }}
                 </button>
               </td>
@@ -711,6 +791,46 @@ onBeforeUnmount(() => {
   gap: 8px !important;
 }
 .discount-promo-active input { width: 18px; height: 18px; accent-color: #16735f; }
+.discount-promo-cashier-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid #e6ece9;
+  border-radius: 10px;
+  background: #f8faf9;
+}
+.discount-promo-cashier-setting > div:first-child { display: grid; gap: 4px; }
+.discount-promo-cashier-setting strong { color: #23332d; font-size: 13px; }
+.discount-promo-cashier-setting small { color: #74828a; font-size: 11px; }
+.discount-promo-switch-control { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.discount-promo-switch-control > span { color: #53656c; font-size: 11px; font-weight: 650; }
+.discount-promo-switch {
+  position: relative;
+  width: 48px;
+  min-width: 48px;
+  height: 27px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: #b7c1bd;
+  cursor: pointer;
+  transition: background .16s ease;
+}
+.discount-promo-switch.enabled { background: #10a873; }
+.discount-promo-switch > span {
+  display: block;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 25%);
+  transition: transform .16s ease;
+}
+.discount-promo-switch.enabled > span { transform: translateX(21px); }
+.discount-promo-switch:disabled { cursor: not-allowed; opacity: .6; }
+.discount-promo-switch:focus-visible { outline: 3px solid rgb(22 115 95 / 30%); outline-offset: 2px; }
 .discount-promo-tiers { display: grid; gap: 10px; }
 .discount-promo-tiers-heading { margin-bottom: 2px; }
 .discount-promo-tiers-heading h3 { font-size: 14px; }
@@ -751,7 +871,7 @@ onBeforeUnmount(() => {
 .discount-promo-table-wrap::-webkit-scrollbar { height: 8px; }
 .discount-promo-table-wrap::-webkit-scrollbar-thumb { border-radius: 999px; background: #94a3b8; }
 .discount-promo-table-wrap::-webkit-scrollbar-track { background: #e2e8f0; }
-.discount-promo-table { width: 100%; min-width: 720px; border-collapse: collapse; text-align: left; }
+.discount-promo-table { width: 100%; min-width: 850px; border-collapse: collapse; text-align: left; }
 .discount-promo-table th {
   padding: 12px 14px;
   border-bottom: 1px solid #e8e1d8;
