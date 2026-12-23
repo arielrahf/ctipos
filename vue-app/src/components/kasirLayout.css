@@ -8,10 +8,13 @@
 }
 
 .kasir-topbar {
-  position: sticky;
+  position: fixed;
   top: 0;
+  right: 0;
+  left: 0;
   z-index: 45;
   display: flex;
+  height: 64px;
   min-width: 0;
   grid-column: 1 / -1;
   grid-row: 1;
@@ -868,7 +871,7 @@
   }
 
   .kasir-topbar {
-    position: sticky;
+    height: 60px;
     min-height: 60px;
     padding: 0 12px;
   }
