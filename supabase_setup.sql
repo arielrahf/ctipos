@@ -4631,14 +4631,8 @@
         and recipe.is_active
         and not recipe.is_prep_recipe
       where recipe.id is null
-        or exists (
-          select 1
-          from jsonb_array_elements(recipe.ingredients) as ingredient(value)
-          where jsonb_typeof(ingredient.value) = 'object'
-            and ingredient.value ->> 'type' = 'choice'
-        )
     ) then
-      raise exception 'Bundling hanya dapat memakai menu aktif dengan resep tetap tanpa pilihan bahan.';
+      raise exception 'Bundling hanya dapat memakai menu aktif yang bukan racikan.';
     end if;
 
     select jsonb_agg(jsonb_build_object(
@@ -5572,9 +5566,12 @@
   revoke all on function public.expand_kasir_recipe_ingredients(text, numeric, jsonb, text[], integer)
     from public, anon, authenticated;
 
+  drop function if exists public.expand_kasir_bundle_ingredients(jsonb, numeric);
+
   create or replace function public.expand_kasir_bundle_ingredients(
     p_components jsonb,
-    p_multiplier numeric
+    p_multiplier numeric,
+    p_choices jsonb
   )
   returns table (
     result_name text,
@@ -5592,10 +5589,12 @@
     component_recipe_id text;
     component_quantity numeric;
     component_recipe public.barista_recipes_shared%rowtype;
+    component_choices jsonb;
     expanded record;
     component_ids text[] := array[]::text[];
   begin
     if jsonb_typeof(p_components) is distinct from 'array'
+      or jsonb_typeof(p_choices) is distinct from 'array'
       or p_multiplier is null or p_multiplier <= 0 then
       raise exception 'Komposisi bundling tidak valid.';
     end if;
@@ -5628,21 +5627,17 @@
       if not found or jsonb_typeof(component_recipe.ingredients) is distinct from 'array' then
         raise exception 'Menu dalam bundling sudah tidak tersedia.';
       end if;
-      if exists (
-        select 1
-        from jsonb_array_elements(component_recipe.ingredients) as ingredient(value)
-        where jsonb_typeof(ingredient.value) = 'object'
-          and ingredient.value ->> 'type' = 'choice'
-      ) then
-        raise exception 'Menu dengan pilihan bahan tidak dapat dipakai dalam bundling.';
-      end if;
+      select coalesce(jsonb_agg(selection.value), '[]'::jsonb)
+      into component_choices
+      from jsonb_array_elements(p_choices) as selection(value)
+      where selection.value ->> 'recipe_id' = component_recipe_id;
 
       for expanded in
         select *
         from public.expand_kasir_recipe_ingredients(
           component_recipe.id,
           p_multiplier * component_quantity,
-          '[]'::jsonb
+          component_choices
         )
       loop
         result_name := expanded.result_name;
@@ -5655,8 +5650,8 @@
   end;
   $$;
 
-  alter function public.expand_kasir_bundle_ingredients(jsonb, numeric) owner to postgres;
-  revoke all on function public.expand_kasir_bundle_ingredients(jsonb, numeric)
+  alter function public.expand_kasir_bundle_ingredients(jsonb, numeric, jsonb) owner to postgres;
+  revoke all on function public.expand_kasir_bundle_ingredients(jsonb, numeric, jsonb)
     from public, anon, authenticated;
 
   create or replace function public.expand_kasir_product_ingredients(
@@ -5679,13 +5674,13 @@
   as $$
   begin
     if p_is_bundle then
-      if jsonb_typeof(p_choices) is distinct from 'array'
-        or jsonb_array_length(p_choices) <> 0 then
-        raise exception 'Bundling tidak menerima pilihan bahan Kasir.';
-      end if;
       return query
       select *
-      from public.expand_kasir_bundle_ingredients(p_bundle_components, p_multiplier);
+      from public.expand_kasir_bundle_ingredients(
+        p_bundle_components,
+        p_multiplier,
+        p_choices
+      );
     else
       if p_recipe_id is null then
         raise exception 'Resep menu tidak tersedia.';
@@ -6539,7 +6534,6 @@
         recipe_is_usable := true;
         if product_row.is_bundle then
           if jsonb_array_length(product_row.bundle_components) not between 2 and 20
-            or jsonb_array_length(requested_item.recipe_choices) <> 0
             or exists (
               select 1
               from jsonb_array_elements(product_row.bundle_components) as component(value)
@@ -6629,7 +6623,12 @@
                 'recipe_id', bundle_component.recipe_id,
                 'name', bundle_component.recipe_name,
                 'recipe_area', bundle_component.recipe_area,
-                'quantity', bundle_component.quantity
+                'quantity', bundle_component.quantity,
+                'recipe_choices', coalesce((
+                  select jsonb_agg(selection.value)
+                  from jsonb_array_elements(requested_item.recipe_choices) as selection(value)
+                  where selection.value ->> 'recipe_id' = bundle_component.recipe_id
+                ), '[]'::jsonb)
               )
             );
           end loop;
@@ -8848,7 +8847,7 @@
           'name', bundle_component.recipe_name,
           'quantity', bundle_item_quantity,
           'notes', new.notes,
-          'recipe_choices', '[]'::jsonb,
+          'recipe_choices', coalesce(component.value -> 'recipe_choices', '[]'::jsonb),
           'recipe', recipe_snapshot,
           'bundle_name', new.product_name
         );

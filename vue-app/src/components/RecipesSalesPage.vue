@@ -590,11 +590,7 @@ async function openBundleManager() {
       loadKasirProducts()
     ]);
     if (recipesResult.error) throw recipesResult.error;
-    bundleRecipes.value = (recipesResult.data || []).filter(recipe =>
-      !recipe.ingredients.some(ingredient =>
-        ingredient && typeof ingredient === "object" && ingredient.type === "choice"
-      )
-    );
+    bundleRecipes.value = recipesResult.data || [];
   } catch (error) {
     reportError(error, "Gagal memuat data bundling: ");
   }

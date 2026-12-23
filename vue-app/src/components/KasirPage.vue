@@ -80,6 +80,12 @@ import {
   normalizeRecipeModifiers
 } from "../domain/recipes.js";
 import {
+  areRecipeChoiceSelectionsValid,
+  areRecipeModifierSelectionsValid,
+  recipeModifierSelectionKey,
+  serializeRecipeSelections
+} from "../domain/kasirRecipeChoices.js";
+import {
   DEFAULT_PRINTER_COPY_DELAY_SECONDS,
   MAX_PRINTER_COPY_DELAY_SECONDS,
   PRINTER_COPY_DELAY_TYPES,
@@ -903,11 +909,7 @@ const endShiftSummary = computed(() =>
 const recipeModifierGroups = computed(() => {
   const groups = new Map();
   for (const modifier of editingCartProduct.value?.recipe_modifiers || []) {
-    const key = modifier.area === "racikan"
-      ? `racikan|${modifier.component_recipe_id}`
-      : modifier.area === "text"
-        ? `text|${modifier.id}`
-        : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
+    const key = recipeModifierSelectionKey(modifier);
     if (!groups.has(key)) {
       groups.set(key, {
         key,
@@ -919,6 +921,28 @@ const recipeModifierGroups = computed(() => {
   }
   return [...groups.values()];
 });
+function bundleRecipeChoiceGroups(components) {
+  return (Array.isArray(components) ? components : []).flatMap(component =>
+    (component.recipe_choices || []).map(choice => ({
+      ...choice,
+      id: `${component.recipe_id}|${choice.id}`,
+      source_id: choice.id,
+      recipe_id: component.recipe_id,
+      name: `${component.name} · ${choice.name}`
+    }))
+  );
+}
+function bundleRecipeModifierGroups(components) {
+  return (Array.isArray(components) ? components : []).flatMap(component =>
+    (component.recipe_modifiers || []).map(modifier => ({
+      ...modifier,
+      id: `${component.recipe_id}|${modifier.id}`,
+      source_id: modifier.id,
+      recipe_id: component.recipe_id,
+      name: `${component.name} · ${modifier.name}`
+    }))
+  );
+}
 const shiftReceiptPreview = computed(() => {
   const selectedShiftForPreview = currentShift.value || selectedShift.value;
   const reportLoadedForShift =
@@ -2466,7 +2490,10 @@ function getSavedReservationCartItems() {
     for (const selection of savedItem.recipe_choices || []) {
       if (selection.choice_id) {
         const group = (product.recipe_choices || [])
-          .find(choice => String(choice.id) === String(selection.choice_id));
+          .find(choice =>
+            String(choice.source_id || choice.id) === String(selection.choice_id) &&
+            (!selection.recipe_id || String(choice.recipe_id) === String(selection.recipe_id))
+          );
         const option = group?.options?.find(item =>
           String(item.id) === String(selection.option_id)
         );
@@ -2475,16 +2502,25 @@ function getSavedReservationCartItems() {
         }
         recipeChoices.push({
           choiceId: selection.choice_id,
+          recipeId: selection.recipe_id || "",
           optionId: selection.option_id,
           optionName: option.name || ""
         });
       } else if (selection.modifier_id) {
         const modifier = (product.recipe_modifiers || [])
-          .find(item => String(item.id) === String(selection.modifier_id));
+          .find(item =>
+            String(item.source_id || item.id) === String(selection.modifier_id) &&
+            (!selection.recipe_id || String(item.recipe_id) === String(selection.recipe_id))
+          );
         if (!modifier) {
           throw new Error(`Modifier untuk menu ${product.name} sudah berubah.`);
         }
-        recipeModifiers.push({ ...modifier });
+        recipeModifiers.push({
+          ...modifier,
+          id: modifier.source_id || modifier.id,
+          selectionId: modifier.id,
+          recipeId: selection.recipe_id || ""
+        });
       } else {
         throw new Error(`Pilihan menu ${product.name} tidak valid.`);
       }
@@ -2562,15 +2598,10 @@ async function saveReservationCart() {
       quantity: item.quantity,
       promo_free_quantity: 0,
       notes: cartItemNotes(item),
-      recipe_choices: [
-        ...(item.recipeChoices || []).map(choice => ({
-          choice_id: choice.choiceId,
-          option_id: choice.optionId
-        })),
-        ...(item.recipeModifiers || []).map(modifier => ({
-          modifier_id: modifier.id
-        }))
-      ],
+      recipe_choices: serializeRecipeSelections(
+        item.recipeChoices || [],
+        item.recipeModifiers || []
+      ),
       customization_options: [...(item.customizationOptions || [])],
       customization_note: item.customizationNote || ""
     }));
@@ -2950,6 +2981,7 @@ async function loadProducts() {
       .map(product => String(product.recipe_area || "barista").trim().toLowerCase())
       .filter(area => ["barista", "kitchen"].includes(area)))];
     let recipeByName = new Map();
+    const recipeById = new Map();
     if (recipeAreas.length) {
       const productRecipeNames = new Set(productRows.map(product =>
         `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
@@ -2974,6 +3006,7 @@ async function loadProducts() {
         kasir_modifiers: normalizeRecipeModifiers(recipe.modifiers, recipe.recipe_name)
       }));
       for (const recipe of activeRecipes) {
+        recipeById.set(recipe.recipe_id, recipe);
         const key = `${recipe.recipe_area}|${recipe.recipe_name.toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`;
         recipeByName.set(key, recipeByName.has(key) ? null : recipe);
       }
@@ -2991,12 +3024,15 @@ async function loadProducts() {
         ? product.bundle_components.map(component => {
           const recipeId = String(component.recipe_id || "");
           const componentProduct = productsByRecipeId.get(recipeId);
+          const componentRecipe = recipeById.get(recipeId);
           return {
             ...component,
             name: componentProduct?.name || recipeByName.get(
               `${String(component.recipe_area || "").toLowerCase()}|${String(component.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
             )?.recipe_name || component.name || recipeId,
-            component_product: componentProduct || null
+            component_product: componentProduct || null,
+            recipe_choices: componentRecipe?.ingredients || [],
+            recipe_modifiers: componentRecipe?.kasir_modifiers || []
           };
         })
         : [];
@@ -3022,14 +3058,16 @@ async function loadProducts() {
         variant_stock_remaining: product.is_bundle === true ? 0 : product.variant_stock_remaining,
         bundle_components: components,
         bundle_components_available: product.is_bundle !== true || componentsAvailable,
-        recipe_choices: recipeByName.get(
-          `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
-        )
-          ?.ingredients || [],
-        recipe_modifiers: recipeByName.get(
-          `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
-        )
-          ?.kasir_modifiers || [],
+        recipe_choices: product.is_bundle
+          ? bundleRecipeChoiceGroups(components)
+          : recipeByName.get(
+            `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+          )?.ingredients || [],
+        recipe_modifiers: product.is_bundle
+          ? bundleRecipeModifierGroups(components)
+          : recipeByName.get(
+            `${String(product.recipe_area || "barista").toLowerCase()}|${String(product.name || "").toLocaleLowerCase("id-ID").replace(/\s+/g, " ")}`
+          )?.kasir_modifiers || [],
         category_name: categoryById.get(String(product.category_id))?.name || null,
         menu_group: categoryById.get(String(product.category_id))?.menu_group || product.menu_group || "Minuman",
         description: product.is_bundle === true
@@ -3346,16 +3384,21 @@ function openCartItemCustomization(item) {
   draftCustomizationOptions.value = [...item.customizationOptions];
   draftCustomizationNote.value = item.customizationNote;
   draftRecipeChoiceSelections.value = Object.fromEntries(
-    (item.recipeChoices || []).map(choice => [choice.choiceId, choice.optionId])
+    (item.recipeChoices || []).map(choice => [
+      choice.recipeId ? `${choice.recipeId}|${choice.choiceId}` : choice.choiceId,
+      choice.optionId
+    ])
   );
   draftRecipeModifierSelections.value = Object.fromEntries(
     (item.recipeModifiers || []).map(modifier => [
-      modifier.area === "racikan"
-        ? `racikan|${modifier.componentRecipeId}`
-        : modifier.area === "text"
-          ? `text|${modifier.id}`
-          : `${modifier.area}|${modifier.ingredientName.toLocaleLowerCase("id-ID")}`,
-      modifier.id
+      recipeModifierSelectionKey({
+        ...modifier,
+        area: modifier.area,
+        component_recipe_id: modifier.componentRecipeId,
+        ingredient_name: modifier.ingredientName,
+        recipe_id: modifier.recipeId
+      }),
+      modifier.selectionId || modifier.id
     ])
   );
   recipeChoiceError.value = "";
@@ -3389,8 +3432,9 @@ function saveCartItemCustomization() {
       return;
     }
     selectedChoices.push({
-      choiceId: choice.id,
+      choiceId: choice.source_id || choice.id,
       choiceName: choice.name,
+      recipeId: choice.recipe_id || "",
       optionId: option.id,
       optionName: option.name
     });
@@ -3401,18 +3445,16 @@ function saveCartItemCustomization() {
   const selectedModifiers = Object.entries(draftRecipeModifierSelections.value)
     .map(([targetKey, modifierId]) =>
       (editingCartProduct.value?.recipe_modifiers || []).find(modifier =>
-        (modifier.area === "racikan"
-          ? `racikan|${modifier.component_recipe_id}`
-          : modifier.area === "text"
-            ? `text|${modifier.id}`
-            : `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`) === targetKey &&
+        recipeModifierSelectionKey(modifier) === targetKey &&
         modifier.id === modifierId
       )
     )
     .filter(Boolean)
     .map(modifier => ({
-      id: modifier.id,
+      id: modifier.source_id || modifier.id,
+      selectionId: modifier.id,
       name: modifier.name,
+      recipeId: modifier.recipe_id || "",
       area: modifier.area,
       ingredientName: modifier.ingredient_name || modifier.name,
       componentRecipeId: modifier.component_recipe_id || "",
@@ -3713,13 +3755,7 @@ async function confirmPayment() {
     const product = products.value.find(menuItem => menuItem.id === item.id);
     const groups = product?.recipe_choices || [];
     const selections = item.recipeChoices || [];
-    const expectedChoiceIds = new Set(groups.map(choice => choice.id));
-    return selections.some(selection => !expectedChoiceIds.has(selection.choiceId)) ||
-      groups.some(choice => {
-      const selected = (item.recipeChoices || [])
-        .find(selection => selection.choiceId === choice.id);
-      return !choice.options.some(option => option.id === selected?.optionId);
-      });
+    return !areRecipeChoiceSelectionsValid(groups, selections);
   });
   if (invalidChoiceItem) {
     errorMessage.value = `Pilih semua opsi bahan untuk ${invalidChoiceItem.name} sebelum checkout.`;
@@ -3731,16 +3767,7 @@ async function confirmPayment() {
     const product = products.value.find(menuItem => menuItem.id === item.id);
     const availableModifiers = product?.recipe_modifiers || [];
     const selections = item.recipeModifiers || [];
-    const modifierById = new Map(availableModifiers.map(modifier => [modifier.id, modifier]));
-    const targets = new Set();
-    return selections.some(selection => {
-      const modifier = modifierById.get(selection.id);
-      if (!modifier) return true;
-      const target = `${modifier.area}|${modifier.ingredient_name.toLocaleLowerCase("id-ID")}`;
-      if (targets.has(target)) return true;
-      targets.add(target);
-      return false;
-    });
+    return !areRecipeModifierSelectionsValid(availableModifiers, selections);
   });
   if (invalidModifierItem) {
     errorMessage.value = `Opsi takaran untuk ${invalidModifierItem.name} sudah berubah. Atur ulang sebelum checkout.`;
@@ -3776,15 +3803,10 @@ async function confirmPayment() {
         quantity: item.quantity,
         promo_free_quantity: Number(item.promoFreeQuantity) || 0,
         notes: cartItemNotes(item),
-        recipe_choices: [
-          ...(item.recipeChoices || []).map(choice => ({
-            choice_id: choice.choiceId,
-            option_id: choice.optionId
-          })),
-          ...(item.recipeModifiers || []).map(modifier => ({
-            modifier_id: modifier.id
-          }))
-        ]
+        recipe_choices: serializeRecipeSelections(
+          item.recipeChoices || [],
+          item.recipeModifiers || []
+        )
       })),
       p_payment_method_id: reservationPayment.value.amountDue > 0
         ? selectedPaymentMethod.value.id
