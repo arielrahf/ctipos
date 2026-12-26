@@ -5881,7 +5881,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                           <td>
                             <span class="kasir-transaction-time">
                               <span>{{ formatTimestamp(order.created_at) }}</span>
-                              <span v-if="getOrderShiftPeriod(order)" class="kasir-transaction-shift-badge">
+                              <span
+                                v-if="getOrderShiftPeriod(order)"
+                                class="kasir-transaction-shift-badge"
+                                :class="`kasir-transaction-shift-badge--${getOrderShiftPeriod(order).toLowerCase()}`"
+                              >
                                 <Clock3 aria-hidden="true" />
                                 {{ translate("Shift") }}: {{ translate(getOrderShiftPeriod(order)) }}
                               </span>
@@ -5982,7 +5986,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <td>
                 <span class="kasir-transaction-time">
                   <span>{{ formatTimestamp(order.created_at) }}</span>
-                  <span v-if="getOrderShiftPeriod(order)" class="kasir-transaction-shift-badge">
+                  <span
+                    v-if="getOrderShiftPeriod(order)"
+                    class="kasir-transaction-shift-badge"
+                    :class="`kasir-transaction-shift-badge--${getOrderShiftPeriod(order).toLowerCase()}`"
+                  >
                     <Clock3 aria-hidden="true" />
                     {{ translate("Shift") }}: {{ translate(getOrderShiftPeriod(order)) }}
                   </span>

@@ -2062,7 +2062,11 @@ onUnmounted(() => {
                 <td>
                   <span class="cashier-order-time">
                     <span>{{ formatTimestamp(order.created_at) }}</span>
-                    <span v-if="getCashierOrderShiftPeriod(order)" class="cashier-shift-period-badge">
+                    <span
+                      v-if="getCashierOrderShiftPeriod(order)"
+                      class="cashier-shift-period-badge"
+                      :class="`cashier-shift-period-badge--${getCashierOrderShiftPeriod(order).toLowerCase()}`"
+                    >
                       <Clock3 aria-hidden="true" />
                       {{ translate("Shift") }}: {{ translate(getCashierOrderShiftPeriod(order)) }}
                     </span>
@@ -2120,7 +2124,11 @@ onUnmounted(() => {
               <tr v-for="shift in cashierHistoryPageRows" :key="shift.id">
                 <td>{{ shift.employee_name || translate("Kasir") }}</td>
                 <td>
-                  <span v-if="getShiftPeriod(shift.started_at)" class="cashier-shift-period-badge">
+                  <span
+                    v-if="getShiftPeriod(shift.started_at)"
+                    class="cashier-shift-period-badge"
+                    :class="`cashier-shift-period-badge--${getShiftPeriod(shift.started_at).toLowerCase()}`"
+                  >
                     <Clock3 aria-hidden="true" />
                     {{ translate("Shift") }}: {{ translate(getShiftPeriod(shift.started_at)) }}
                   </span>
@@ -2567,6 +2575,8 @@ onUnmounted(() => {
 }
 
 .cashier-pagination {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2604,8 +2614,21 @@ onUnmounted(() => {
 }
 
 .cashier-pagination-controls {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   gap: 0.5rem;
+}
+
+.cashier-pagination-controls button:not(:disabled) {
+  cursor: pointer;
+}
+
+.cashier-pagination-controls button:hover:not(:disabled),
+.cashier-pagination-controls button:focus-visible:not(:disabled) {
+  border-color: #059669;
+  background: #ecfdf5;
+  color: #047857;
 }
 
 .cashier-pagination-controls span {
@@ -2797,6 +2820,30 @@ onUnmounted(() => {
   height: 0.8rem;
   flex: 0 0 0.8rem;
   stroke-width: 2;
+}
+
+.cashier-shift-period-badge--pagi {
+  border-color: #7dd3fc;
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.cashier-shift-period-badge--siang {
+  border-color: #fde047;
+  background: #fef9c3;
+  color: #854d0e;
+}
+
+.cashier-shift-period-badge--sore {
+  border-color: #fdba74;
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.cashier-shift-period-badge--malam {
+  border-color: #334155;
+  background: #0f172a;
+  color: #f8fafc;
 }
 
 .cashier-shift-status {
