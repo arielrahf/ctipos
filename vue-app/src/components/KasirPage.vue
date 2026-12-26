@@ -55,6 +55,7 @@ import {
 import {
   calculatePromotions,
   getCashierVisiblePromotions,
+  normalizeRetainedPromotionCodes,
   normalizePromotionCode
 } from "../domain/discountPromotions.js";
 import {
@@ -287,6 +288,8 @@ const deviceSettings = ref({
   crewPrinterAddress: "",
   crewPrinterName: "",
   preparationQueueEnabled: false,
+  keepPromotionsAfterCheckout: false,
+  retainedPromotionCodes: [],
   printerAliases: {},
   printerConfigs: {}
 });
@@ -1183,6 +1186,17 @@ async function loadKasirPromotions() {
       .order("id", { ascending: true });
     if (error) throw error;
     kasirPromotions.value = data || [];
+    if (deviceSettings.value.keepPromotionsAfterCheckout) {
+      const promotionsByCode = new Map(kasirPromotions.value.map(promotion => [
+        normalizePromotionCode(promotion.code),
+        promotion
+      ]));
+      appliedPromotions.value = normalizeRetainedPromotionCodes(
+        deviceSettings.value.retainedPromotionCodes
+      )
+        .map(code => promotionsByCode.get(code))
+        .filter(Boolean);
+    }
     promotionsLoaded.value = true;
     return true;
   } catch (error) {
@@ -1216,13 +1230,19 @@ function applyPromotionCode() {
 }
 
 function applyPromotion(promotion) {
+  const promotionCode = normalizePromotionCode(promotion.code);
   if (appliedPromotions.value.some(item =>
-    normalizePromotionCode(item.code) === normalizePromotionCode(promotion.code)
+    normalizePromotionCode(item.code) === promotionCode
   )) {
     promotionError.value = "Kode Diskon/Promo tersebut sudah diterapkan.";
     return;
   }
-  appliedPromotions.value = [...appliedPromotions.value, promotion];
+  const nextPromotions = [...appliedPromotions.value, promotion];
+  if (
+    deviceSettings.value.keepPromotionsAfterCheckout &&
+    !persistRetainedPromotionCodes(nextPromotions.map(item => item.code))
+  ) return;
+  appliedPromotions.value = nextPromotions;
   promotionCodeInput.value = "";
   promotionError.value = "";
   checkoutRequestId.value = "";
@@ -1259,9 +1279,14 @@ function isPromotionApplied(promotion) {
 
 function clearAppliedPromotion(promotion) {
   const code = normalizePromotionCode(promotion?.code);
-  appliedPromotions.value = appliedPromotions.value.filter(item =>
+  const nextPromotions = appliedPromotions.value.filter(item =>
     normalizePromotionCode(item.code) !== code
   );
+  if (
+    deviceSettings.value.keepPromotionsAfterCheckout &&
+    !persistRetainedPromotionCodes(nextPromotions.map(item => item.code))
+  ) return;
+  appliedPromotions.value = nextPromotions;
   cart.value = cart.value.map(item => {
     const promoGiftQuantities = { ...(item.promoGiftQuantities || {}) };
     delete promoGiftQuantities[code];
@@ -1317,6 +1342,39 @@ function availablePromoGiftQuantity(item, code) {
     .filter(([allocatedCode]) => normalizePromotionCode(allocatedCode) !== normalizedCode)
     .reduce((total, [, quantity]) => total + Math.max(0, Number(quantity) || 0), 0);
   return Math.max(0, Number(item.quantity) - otherAllocatedQuantity);
+}
+
+function persistRetainedPromotionCodes(codes) {
+  const nextSettings = {
+    ...deviceSettings.value,
+    retainedPromotionCodes: normalizeRetainedPromotionCodes(codes)
+  };
+  if (!saveDeviceData(
+    KASIR_DEVICE_SETTINGS_KEY,
+    nextSettings,
+    "Promo yang dipertahankan setelah checkout"
+  )) return false;
+  deviceSettings.value = nextSettings;
+  return true;
+}
+
+function updateKeepPromotionsAfterCheckout(enabled) {
+  const nextSettings = {
+    ...deviceSettings.value,
+    keepPromotionsAfterCheckout: enabled,
+    retainedPromotionCodes: enabled
+      ? normalizeRetainedPromotionCodes(
+        appliedPromotions.value.map(promotion => promotion.code)
+      )
+      : []
+  };
+  if (saveDeviceData(
+    KASIR_DEVICE_SETTINGS_KEY,
+    nextSettings,
+    "Pengaturan promo setelah checkout"
+  )) {
+    deviceSettings.value = nextSettings;
+  }
 }
 
 function clampPromoGiftAllocations(item) {
@@ -1525,6 +1583,10 @@ async function loadDeviceData() {
         ? savedSettings.crewPrinterName
         : "",
       preparationQueueEnabled: savedSettings.preparationQueueEnabled === true,
+      keepPromotionsAfterCheckout: savedSettings.keepPromotionsAfterCheckout === true,
+      retainedPromotionCodes: normalizeRetainedPromotionCodes(
+        savedSettings.retainedPromotionCodes
+      ),
       printerAliases: normalizePrinterAliases(savedSettings.printerAliases),
       printerConfigs: normalizePrinterConfigurations(savedSettings)
     };
@@ -2577,7 +2639,9 @@ function saveOpenOrders(nextOrders) {
 
 function clearCurrentOrder() {
   cart.value = [];
-  appliedPromotions.value = [];
+  if (!deviceSettings.value.keepPromotionsAfterCheckout) {
+    appliedPromotions.value = [];
+  }
   promotionCodeInput.value = "";
   promotionError.value = "";
   customerName.value = "";
@@ -4065,7 +4129,9 @@ async function confirmPayment() {
         order_item_refunds: []
       }))
     });
-    resetPromotionSelection();
+    if (!deviceSettings.value.keepPromotionsAfterCheckout) {
+      resetPromotionSelection();
+    }
     void loadSavedOrderDetails(result.order_id, checkoutRequestId.value, fallbackReceipt);
   } catch (error) {
     if (savedCheckoutResult) {
@@ -6836,6 +6902,26 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                   {{ translate("Terapkan") }}
                 </button>
               </form>
+              <div class="kasir-promo-retain-setting">
+                <div>
+                  <strong>{{ translate("Pertahankan Diskon/Promo") }}</strong>
+                </div>
+                <div class="kasir-promo-retain-control">
+                  <span>{{ translate(deviceSettings.keepPromotionsAfterCheckout ? "Aktif" : "Nonaktif") }}</span>
+                  <button
+                    class="kasir-promo-retain-toggle"
+                    :class="{ enabled: deviceSettings.keepPromotionsAfterCheckout }"
+                    type="button"
+                    role="switch"
+                    :aria-checked="deviceSettings.keepPromotionsAfterCheckout"
+                    :aria-label="translate('Pertahankan Diskon/Promo')"
+                    :disabled="checkingOut"
+                    @click="updateKeepPromotionsAfterCheckout(!deviceSettings.keepPromotionsAfterCheckout)"
+                  >
+                    <span></span>
+                  </button>
+                </div>
+              </div>
               <section
                 v-if="promotionsLoaded"
                 class="kasir-promo-shortcuts"

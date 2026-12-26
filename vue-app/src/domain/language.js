@@ -1068,6 +1068,7 @@ const translations = {
     "Belum ada promo yang ditampilkan di Kasir. Kode aktif tetap dapat dimasukkan secara manual.": "No promotions are shown in Cashier. Active codes can still be entered manually.",
     "Sudah diterapkan": "Applied",
     "Terapkan promo": "Apply promotion",
+    "Pertahankan Diskon/Promo": "Keep Discounts/Promotions",
     "subkategori": "subcategories",
     "tingkat": "tiers",
     "Simpan perubahan": "Save Changes",

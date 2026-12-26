@@ -7,6 +7,19 @@ export function getCashierVisiblePromotions(promotions) {
     .filter(promotion => promotion.show_in_cashier !== false);
 }
 
+export function normalizeRetainedPromotionCodes(codes) {
+  if (!Array.isArray(codes)) return [];
+  const normalizedCodes = [];
+  const seenCodes = new Set();
+  for (const code of codes) {
+    const normalizedCode = normalizePromotionCode(code);
+    if (!normalizedCode || seenCodes.has(normalizedCode)) continue;
+    seenCodes.add(normalizedCode);
+    normalizedCodes.push(normalizedCode);
+  }
+  return normalizedCodes;
+}
+
 function isValidAmount(value) {
   return Number.isFinite(Number(value)) && Number(value) >= 0;
 }

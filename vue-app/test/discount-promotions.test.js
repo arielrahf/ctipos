@@ -4,6 +4,7 @@ import {
   calculatePromotions,
   calculatePromotion,
   getCashierVisiblePromotions,
+  normalizeRetainedPromotionCodes,
   normalizePromotionCode,
   isPromotionCategoryItem
 } from "../src/domain/discountPromotions.js";
@@ -22,6 +23,13 @@ test("cashier shortcut list hides opted-out promotions but keeps legacy rows vis
   assert.deepEqual(
     getCashierVisiblePromotions(promotions).map(promotion => promotion.code),
     ["SHOW", "LEGACY"]
+  );
+});
+
+test("retained promotion codes are normalized and deduplicated in order", () => {
+  assert.deepEqual(
+    normalizeRetainedPromotionCodes([" diskon10 ", "DISKON10", "", null, "Promo2"]),
+    ["DISKON10", "PROMO2"]
   );
 });
 

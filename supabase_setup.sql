@@ -6651,8 +6651,8 @@
           and not exists (
             select 1
             from jsonb_array_elements(p_items) as entry(value)
-            join public.products as product_row
-              on product_row.id = (entry.value ->> 'product_id')::bigint
+            join public.products as product_catalog
+              on product_catalog.id = (entry.value ->> 'product_id')::bigint
             where greatest(
               0,
               (entry.value ->> 'quantity')::integer
@@ -6670,10 +6670,10 @@
                   and (
                     selected_promo.promotion_type = 'discount_percentage'
                     or (
-                      product_row.menu_group = selected_promo.qualifying_menu_group
+                      product_catalog.menu_group = selected_promo.qualifying_menu_group
                       and (
                         cardinality(selected_promo.qualifying_category_ids) = 0
-                        or product_row.category_id = any(selected_promo.qualifying_category_ids)
+                        or product_catalog.category_id = any(selected_promo.qualifying_category_ids)
                       )
                     )
                   )
@@ -7235,17 +7235,17 @@
                   0
                 ) as prior_percentage_discount
               from public.order_items as order_item
-              left join public.products as product_row
-                on product_row.id = order_item.product_id
+              left join public.products as product_catalog
+                on product_catalog.id = order_item.product_id
               where order_item.order_id = order_row_id
                 and order_item.quantity > order_item.promo_free_quantity
                 and (
                   promo_row.promotion_type = 'discount_percentage'
                   or (
-                    product_row.menu_group = promo_row.qualifying_menu_group
+                    product_catalog.menu_group = promo_row.qualifying_menu_group
                     and (
                       cardinality(promo_row.qualifying_category_ids) = 0
-                      or product_row.category_id = any(promo_row.qualifying_category_ids)
+                      or product_catalog.category_id = any(promo_row.qualifying_category_ids)
                     )
                   )
                 )
@@ -7468,7 +7468,7 @@
               else coalesce((
               select jsonb_agg(jsonb_build_object(
                 'product_id', gifts.product_id,
-                'product_name', product_row.name,
+                'product_name', product_catalog.name,
                 'quantity', gifts.quantity,
                 'discount_amount', order_item.price * gifts.quantity
               ) order by gifts.product_id)
@@ -7487,7 +7487,7 @@
                 where upper(trim(allocation.value ->> 'code')) = promo_code_entry
                 group by (entry.value ->> 'product_id')::bigint
               ) as gifts
-              join public.products as product_row on product_row.id = gifts.product_id
+              join public.products as product_catalog on product_catalog.id = gifts.product_id
               join (
                 select product_id, max(price) as price
                 from public.order_items
