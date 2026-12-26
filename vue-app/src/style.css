@@ -924,3 +924,43 @@ body::-webkit-scrollbar,
 .app-shell *::-webkit-scrollbar {
   display: none;
 }
+
+@media (min-width: 901px) {
+  body:has(.app-shell),
+  body:has(.app-shell) #app {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  body:has(.app-shell) {
+    overflow: hidden;
+  }
+
+  .app-shell {
+    display: grid;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    grid-template-rows: 64px minmax(0, 1fr) auto;
+    overflow: hidden;
+  }
+
+  .app-layout {
+    min-height: 0;
+  }
+
+  .app-shell .navigation {
+    position: sticky !important;
+    top: 88px !important;
+    align-self: start;
+    max-height: calc(100dvh - 120px) !important;
+    overflow-y: auto;
+  }
+
+  .app-shell .content {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+}
