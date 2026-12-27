@@ -326,6 +326,10 @@
   border-bottom: 1px solid #e2e8f0;
 }
 
+.kasir-page .kasir-cart .kasir-cart-order-tools-open-bill {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .kasir-page .kasir-cart .kasir-customer-trigger {
   min-height: 38px;
   padding: 7px 10px;

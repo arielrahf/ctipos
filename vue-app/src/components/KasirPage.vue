@@ -50,7 +50,8 @@ import {
 import { getOrderItemsForCrewPrint } from "../domain/orderPrint.js";
 import {
   getReservationPaymentAllocation,
-  getReservationProgress
+  getReservationProgress,
+  removePendingReservationCartItems
 } from "../domain/reservations.js";
 import {
   calculatePromotions,
@@ -757,13 +758,9 @@ const promotionCalculation = computed(() =>
   calculatePromotions(appliedPromotions.value, promotionCart.value)
 );
 const promotionDiscountAmount = computed(() =>
-  promotionCalculation.value.valid ? promotionCalculation.value.discountAmount : 0
+  promotionCalculation.value.discountAmount
 );
-const promotionLineDiscounts = computed(() => {
-  return promotionCalculation.value.valid
-    ? promotionCalculation.value.lineDiscounts
-    : new Map();
-});
+const promotionLineDiscounts = computed(() => promotionCalculation.value.lineDiscounts);
 const netSubtotal = computed(() => Math.max(0, subtotal.value - promotionDiscountAmount.value));
 const eligiblePromoGiftItems = promotion => {
   const allowedIds = new Set(
@@ -2773,10 +2770,18 @@ function loadSavedReservationBill() {
 }
 
 function clearReservation() {
+  if (!activeReservation.value || checkingOut.value || activeDraftOrderId.value) return;
+  const hadLoadedBill = hasLoadedOpenBill.value;
+  if (hadLoadedBill) {
+    cart.value = removePendingReservationCartItems(cart.value);
+    checkoutRequestId.value = "";
+  }
   activeReservation.value = null;
   customerName.value = "";
   orderType.value = "";
-  statusMessage.value = "Reservasi dilepas dari keranjang.";
+  statusMessage.value = hadLoadedBill
+    ? "Reservasi dilepas. Bill tetap tersimpan pada reservasi."
+    : "Reservasi dilepas dari keranjang.";
 }
 
 async function saveReservationCart() {
@@ -5555,7 +5560,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             v-if="activeReservation"
             class="kasir-orders-trigger"
             type="button"
-            :disabled="Boolean(cart.length || activeDraftOrderId)"
+            :disabled="checkingOut || Boolean(activeDraftOrderId)"
             @click="clearReservation"
           >
             {{ translate("Lepas") }}

@@ -3,6 +3,11 @@ function amount(value) {
   return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
 }
 
+export function removePendingReservationCartItems(cartItems = []) {
+  return (Array.isArray(cartItems) ? cartItems : [])
+    .filter(item => !item?.pendingOrderId);
+}
+
 export function getReservationOrderValue(orders = []) {
   return (Array.isArray(orders) ? orders : []).reduce((total, order) => {
     const refunds = (Array.isArray(order?.order_items) ? order.order_items : [])

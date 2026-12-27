@@ -383,9 +383,9 @@ export function calculatePromotions(promotions, cart) {
   return {
     valid,
     reason: promotionRows.find(result => !result.valid)?.reason || "",
-    discountAmount: valid ? discountAmount : 0,
+    discountAmount,
     qualifyingSubtotal,
     results: promotionRows,
-    lineDiscounts: valid ? lineDiscounts : new Map()
+    lineDiscounts
   };
 }

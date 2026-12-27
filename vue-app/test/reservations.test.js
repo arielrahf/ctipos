@@ -2,8 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   getReservationPaymentAllocation,
-  getReservationProgress
+  getReservationProgress,
+  removePendingReservationCartItems
 } from "../src/domain/reservations.js";
+
+test("releasing a reservation removes loaded saved bill items but keeps unsaved cart items", () => {
+  const cartItems = [
+    { id: 1, pendingOrderId: "saved-order-1" },
+    { id: 2 },
+    { id: 3, pendingOrderId: "saved-order-2" }
+  ];
+
+  assert.deepEqual(removePendingReservationCartItems(cartItems), [{ id: 2 }]);
+  assert.equal(cartItems.length, 3);
+});
 
 test("reservation target combines DP received with checked-out sales", () => {
   const depositOnlyProgress = getReservationProgress({

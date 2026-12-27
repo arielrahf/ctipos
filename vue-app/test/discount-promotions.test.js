@@ -184,6 +184,80 @@ test("percentage promotions stack and cap the combined discount at the item pric
   assert.equal(result.lineDiscounts.get("line-1"), 1000);
 });
 
+test("a category promotion without matching cart items does not cancel valid category discounts", () => {
+  const result = calculatePromotions([
+    {
+      code: "MINUM",
+      promotion_type: "discount_category",
+      discount_percentage: 15,
+      qualifying_menu_group: "Minuman",
+      qualifying_category_ids: []
+    },
+    {
+      code: "MAKAN",
+      promotion_type: "discount_category",
+      discount_percentage: 10,
+      qualifying_menu_group: "Makanan",
+      qualifying_category_ids: []
+    }
+  ], [
+    {
+      id: 1,
+      cartItemId: "drink",
+      price: 12000,
+      quantity: 1,
+      menu_group: "Minuman",
+      category_id: 2
+    }
+  ]);
+
+  assert.equal(result.valid, false);
+  assert.deepEqual(result.results.map(promotion => promotion.valid), [true, false]);
+  assert.equal(result.discountAmount, 1800);
+  assert.equal(result.lineDiscounts.get("drink"), 1800);
+});
+
+test("category promotions for different menu groups discount their own cart lines", () => {
+  const result = calculatePromotions([
+    {
+      code: "MINUM",
+      promotion_type: "discount_category",
+      discount_percentage: 15,
+      qualifying_menu_group: "Minuman",
+      qualifying_category_ids: []
+    },
+    {
+      code: "MAKAN",
+      promotion_type: "discount_category",
+      discount_percentage: 10,
+      qualifying_menu_group: "Makanan",
+      qualifying_category_ids: []
+    }
+  ], [
+    {
+      id: 1,
+      cartItemId: "drink",
+      price: 12000,
+      quantity: 1,
+      menu_group: "Minuman",
+      category_id: 2
+    },
+    {
+      id: 2,
+      cartItemId: "food",
+      price: 20000,
+      quantity: 1,
+      menu_group: "Makanan",
+      category_id: 3
+    }
+  ]);
+
+  assert.equal(result.valid, true);
+  assert.equal(result.discountAmount, 3800);
+  assert.equal(result.lineDiscounts.get("drink"), 1800);
+  assert.equal(result.lineDiscounts.get("food"), 2000);
+});
+
 test("gift quantities are allocated and audited independently for each promotion", () => {
   const result = calculatePromotions([
     {
