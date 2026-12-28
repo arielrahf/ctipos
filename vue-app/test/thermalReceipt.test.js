@@ -499,7 +499,7 @@ test("refund receipt prints only refunded items and omits customer payment detai
   ]));
 });
 
-test("customer, refund, and shift receipts leave four tear-off feed lines", () => {
+test("customer, refund, crew, and shift receipts leave one tear-off feed line", () => {
   const customerText = printableText(formatCustomerReceiptEscPos({
     displayOrderNumber: 1,
     total: 0,
@@ -509,10 +509,14 @@ test("customer, refund, and shift receipts leave four tear-off feed lines", () =
     displayOrderNumber: 1,
     order_items: []
   }));
+  const crewText = printableText(formatCrewTicketEscPos({
+    displayOrderNumber: 1,
+    items: []
+  }));
   const shiftText = printableText(formatShiftReceiptEscPos({}));
 
-  for (const text of [customerText, refundText, shiftText]) {
-    assert.equal(text.match(/\n+$/)?.[0].length, 5);
+  for (const text of [customerText, refundText, crewText, shiftText]) {
+    assert.equal(text.match(/\n+$/)?.[0].length, 2);
   }
 });
 
@@ -677,7 +681,7 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   assert.match(text, /Catatan: Less ice/);
   assert.match(text, /Catatan: Less ice\n\n\n\n\*\*INI BUKAN STRUK\*\*/);
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
-  assert.ok(text.endsWith("**INI BUKAN STRUK**\n\n\n\n\n"));
+  assert.ok(text.endsWith("**INI BUKAN STRUK**\n\n"));
   assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
 });

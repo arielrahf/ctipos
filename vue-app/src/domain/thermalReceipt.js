@@ -664,7 +664,7 @@ class EscPosReceiptBuilder {
 }
 
 function addReceiptTearOffFeed(builder) {
-  for (let line = 0; line < 4; line += 1) builder.line();
+  builder.line();
 }
 
 function appendThermalItem(builder, item, { withPrice, columns = builder.columns }) {

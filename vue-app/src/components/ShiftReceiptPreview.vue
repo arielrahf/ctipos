@@ -216,7 +216,7 @@ function sectionStyle(sectionId) {
 </template>
 
 <style scoped>
-.kasir-shift-receipt-preview { box-sizing: border-box; display: flex; flex-direction: column; width: min(100%, 330px); justify-self: center; gap: 7px; padding: 16px 16px 80px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font: 12px/1.35 "Courier New", monospace; }
+.kasir-shift-receipt-preview { box-sizing: border-box; display: flex; flex-direction: column; width: min(100%, 330px); justify-self: center; gap: 7px; padding: 16px 16px 16px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font: 12px/1.35 "Courier New", monospace; }
 .kasir-shift-receipt-preview > header { display: grid; justify-items: center; gap: 3px; padding-bottom: 8px; border-bottom: 1px dashed #7b8982; text-align: center; }
 .kasir-shift-receipt-preview > header img { width: min(100%, 150px); max-height: 76px; object-fit: contain; }
 .kasir-shift-receipt-preview > header strong { font-size: 14px; }

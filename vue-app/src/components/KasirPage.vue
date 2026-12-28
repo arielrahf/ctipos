@@ -8381,17 +8381,22 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   .kasir-printer-settings-preview .kasir-printer-preview-paper {
     max-height: 560px;
     overflow-y: auto;
+    padding-bottom: 8px;
     border: 1px solid #e5e9e6;
     border-radius: 8px;
     box-shadow: 0 6px 18px rgb(31 58 44 / 9%);
   }
 
   .kasir-printer-preview-paper.kasir-printer-customer-preview-paper {
-    padding-bottom: 72px;
+    padding-bottom: 16px;
   }
 
   .kasir-printer-report-previews :deep(.kasir-refund-receipt-preview) {
-    padding-bottom: 80px;
+    padding-bottom: 16px;
+  }
+
+  .kasir-crew-print .kasir-crew-print-copy {
+    padding-bottom: 1.5mm;
   }
 
   .kasir-printer-reports-panel,
