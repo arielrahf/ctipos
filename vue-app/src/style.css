@@ -964,3 +964,37 @@ body::-webkit-scrollbar,
     overscroll-behavior-y: contain;
   }
 }
+
+select:not([multiple]) {
+  appearance: none;
+  padding-right: 34px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, #53656c 50%),
+    linear-gradient(135deg, #53656c 50%, transparent 50%);
+  background-position:
+    calc(100% - 16px) 50%,
+    calc(100% - 11px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+select option {
+  background: #fff;
+  color: #172a33;
+}
+
+select option:checked {
+  background: #eaf4ef;
+  color: #176b58;
+}
+
+input[type="date"] {
+  color-scheme: light;
+  accent-color: #16735f;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: .72;
+  filter: hue-rotate(118deg) saturate(.65);
+}

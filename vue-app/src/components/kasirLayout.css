@@ -308,6 +308,17 @@
   overflow: hidden;
 }
 
+.kasir-products {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.kasir-products::-webkit-scrollbar {
+  display: none;
+  width: 0 !important;
+  height: 0 !important;
+}
+
 .kasir-page .kasir-cart {
   min-width: 0;
   min-height: 0 !important;
@@ -337,7 +348,7 @@
   border-radius: 11px;
   background: #e0f2fe;
   color: #0369a1;
-  font-size: 11px;
+  font-size: 10px;
   line-height: 1.3;
   text-align: left;
 }
@@ -348,12 +359,39 @@
 .kasir-page .kasir-cart .kasir-promo-trigger {
   min-height: 38px;
   padding: 6px 8px;
-  border: 1px solid #e2e8f0;
+  border: 2px solid #a7f3d0;
   border-radius: 11px;
   background: #fff;
   color: #0f172a;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 650;
+}
+
+.kasir-page .kasir-cart .kasir-orders-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.kasir-page .kasir-cart .kasir-orders-count {
+  font-size: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+}
+
+.kasir-page .kasir-cart .kasir-orders-trigger:hover:not(:disabled),
+.kasir-page .kasir-cart .kasir-orders-trigger:focus-visible {
+  border-color: #6ee7b7;
+  background: #d1fae5;
+  color: #047857;
+  box-shadow: 0 0 0 2px rgb(167 243 208 / 24%);
 }
 
 .kasir-page .kasir-cart .kasir-promo-trigger {
@@ -1264,4 +1302,59 @@
   background: #f1f5f9;
   color: var(--kasir-muted);
   cursor: not-allowed;
+}
+
+.kasir-page.kasir-menu-view .kasir-products > .kasir-product.kasir-product-variant-group .kasir-product-info p,
+.kasir-page.kasir-menu-view .kasir-products > .kasir-product.kasir-product-variant-group .kasir-product-info small:not(.kasir-product-variant-count) {
+  display: none;
+}
+
+.kasir-page.kasir-menu-view .kasir-products > .kasir-product.kasir-product-variant-group .kasir-product-variant-count {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: inline-flex;
+  padding: 4px 8px;
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  background: #f0fdf4;
+  color: #047857;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-shadow: none;
+}
+
+.kasir-printer-preview-order-number {
+  font-size: 22px !important;
+  font-weight: 900;
+  letter-spacing: .08em;
+}
+
+.kasir-printer-settings-fields .kasir-printer-setting-field {
+  display: grid;
+  gap: 6px;
+}
+
+.kasir-printer-preview-crew-brand + .kasir-printer-preview-meta div {
+  justify-content: center;
+}
+
+.kasir-printer-preview-crew-brand + .kasir-printer-preview-meta dd {
+  text-align: center;
+}
+
+.kasir-crew-print-meta > div {
+  justify-content: center;
+}
+
+.kasir-crew-print-meta dd {
+  text-align: center;
+  font-weight: 700;
+}
+
+.kasir-crew-print-order-number dd {
+  font-size: 18pt;
+  font-weight: 900;
+  letter-spacing: .08em;
 }

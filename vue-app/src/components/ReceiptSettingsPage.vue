@@ -169,9 +169,25 @@ function receiptSectionVisible(sectionId) {
 }
 
 function receiptSectionStyle(sectionId) {
-  return {
-    order: activeReceiptLayout.value.sectionOrder.indexOf(sectionId)
+  if (activePreviewType.value !== "crew") {
+    return { order: activeReceiptLayout.value.sectionOrder.indexOf(sectionId) };
+  }
+  const headerOrder = {
+    orderNumber: -4,
+    orderType: -3,
+    customer: -2,
+    dateTime: -1
   };
+  return {
+    order: headerOrder[sectionId] ?? activeReceiptLayout.value.sectionOrder.indexOf(sectionId)
+  };
+}
+
+function receiptDateTime(order) {
+  return [
+    receiptSectionVisible("date") ? formatReceiptDate(order.createdAt) : "",
+    receiptSectionVisible("time") ? formatReceiptTime(order.createdAt) : ""
+  ].filter(Boolean).join(" ");
 }
 
 function toggleReceiptSection(sectionId, visible) {
@@ -606,20 +622,16 @@ function saveSettings() {
               <strong>{{ draft.name || props.outletName }}</strong>
             </div>
             <div v-if="receiptSectionVisible('orderNumber')" class="receipt-preview-section" :style="receiptSectionStyle('orderNumber')">
-              <hr />
-              <strong>{{ translate("Nomor Pesanan:") }} #{{ employeePreviewOrder.displayOrderNumber }}</strong>
+              <strong class="receipt-preview-order-number">#{{ employeePreviewOrder.displayOrderNumber }}</strong>
             </div>
-            <div v-if="receiptSectionVisible('date')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('date')">
-              <span>{{ translate("Tanggal") }}</span><strong>{{ formatReceiptDate(employeePreviewOrder.createdAt) }}</strong>
+            <div v-if="receiptSectionVisible('orderType')" class="receipt-preview-section receipt-preview-receipt-meta" :style="receiptSectionStyle('orderType')">
+              <strong>{{ translate(employeePreviewOrder.orderType) }}</strong>
             </div>
-            <div v-if="receiptSectionVisible('time')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('time')">
-              <span>{{ translate("Waktu") }}</span><strong>{{ formatReceiptTime(employeePreviewOrder.createdAt) }}</strong>
+            <div v-if="receiptSectionVisible('customer')" class="receipt-preview-section receipt-preview-receipt-meta" :style="receiptSectionStyle('customer')">
+              <strong>{{ employeePreviewOrder.customerName }}</strong>
             </div>
-            <div v-if="receiptSectionVisible('customer')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('customer')">
-              <span>{{ translate("Pelanggan") }}</span><strong>{{ employeePreviewOrder.customerName }}</strong>
-            </div>
-            <div v-if="receiptSectionVisible('orderType')" class="receipt-preview-section receipt-preview-field" :style="receiptSectionStyle('orderType')">
-              <span>{{ translate("Jenis pesanan") }}</span><strong>{{ translate(employeePreviewOrder.orderType) }}</strong>
+            <div v-if="receiptSectionVisible('date') || receiptSectionVisible('time')" class="receipt-preview-section receipt-preview-receipt-meta receipt-preview-receipt-meta-row" :style="receiptSectionStyle('dateTime')">
+              <strong>{{ receiptDateTime(employeePreviewOrder) }}</strong>
             </div>
             <div v-if="receiptSectionVisible('items')" class="receipt-preview-section" :style="receiptSectionStyle('items')">
               <hr />
@@ -689,6 +701,10 @@ function saveSettings() {
 .receipt-layout-order-controls button { width: 30px; height: 30px; border: 1px solid #d7e3e1; border-radius: 6px; background: #fff; color: #075b4c; cursor: pointer; }
 .receipt-layout-order-controls button:disabled { opacity: 0.4; cursor: not-allowed; }
 .receipt-preview-section { display: grid; justify-items: center; gap: 7px; width: 100%; }
+.receipt-preview-order-number { font-size: 22px; font-weight: 900; letter-spacing: .08em; }
+.receipt-preview-receipt-meta { text-align: center; }
+.receipt-preview-receipt-meta > strong { max-width: 100%; overflow-wrap: anywhere; }
+.receipt-preview-receipt-meta-row { white-space: nowrap; }
 .receipt-preview-section.receipt-preview-field { display: flex; justify-content: space-between; gap: 8px; text-align: left; }
 .receipt-preview-totals > .receipt-preview-field { display: flex; justify-content: space-between; gap: 10px; text-align: left; }
 .receipt-preview-field > span { color: #64746d; }

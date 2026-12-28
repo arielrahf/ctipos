@@ -20,6 +20,29 @@ function forEachReceiptSection(layout, sections) {
   }
 }
 
+function forEachReceiptHeaderSection(layout, sections) {
+  const headerSections = new Set(["orderNumber", "orderType", "customer", "date", "time"]);
+  for (const sectionId of ["orderNumber", "orderType", "customer"]) {
+    if (!layout.hiddenSections.includes(sectionId)) sections[sectionId]?.();
+  }
+  sections.dateTime?.();
+  for (const sectionId of layout.sectionOrder) {
+    if (headerSections.has(sectionId) || layout.hiddenSections.includes(sectionId)) continue;
+    sections[sectionId]?.();
+  }
+}
+
+function formatReceiptDateTime(order, layout) {
+  const values = [];
+  if (!layout.hiddenSections.includes("date")) {
+    values.push(formatReceiptDate(field(order, "createdAt", "created_at")));
+  }
+  if (!layout.hiddenSections.includes("time")) {
+    values.push(formatReceiptTime(field(order, "createdAt", "created_at")));
+  }
+  return values.join(" ");
+}
+
 const PAPER_COLUMNS = 32;
 export const CUSTOMER_RECEIPT_ADDRESS = LEGACY_OUTLET_BRANDING.address;
 const PAPER_FORMATS = {
@@ -427,18 +450,21 @@ export function formatCustomerReceipt(order, paperWidthMm = 58, outletBranding =
 }
 
 export function getCrewTicketItemGroups(items) {
-  const groups = [
-    { title: "Minuman", items: [] },
-    { title: "Makanan", items: [] }
-  ];
+  const groups = new Map();
   for (const item of Array.isArray(items) ? items : []) {
-    const menuGroup = String(item.menuGroup ?? item.menu_group ?? "")
-      .trim()
-      .toLocaleLowerCase("id-ID");
-    const group = menuGroup === "makanan" ? groups[1] : groups[0];
+    const rawTitle = String(item.menuGroup ?? item.menu_group ?? "").trim() || "Minuman";
+    const normalizedTitle = rawTitle.toLocaleLowerCase("id-ID");
+    const title = normalizedTitle === "makanan"
+      ? "Makanan"
+      : normalizedTitle === "minuman" ? "Minuman" : rawTitle;
+    if (!groups.has(title)) groups.set(title, { title, items: [] });
+    const group = groups.get(title);
     group.items.push(item);
   }
-  return groups.filter(group => group.items.length);
+  const defaultOrder = new Map([["Minuman", 0], ["Makanan", 1]]);
+  return [...groups.values()].sort((left, right) =>
+    (defaultOrder.get(left.title) ?? 2) - (defaultOrder.get(right.title) ?? 2)
+  );
 }
 
 export function getCrewBundleContents(item) {
@@ -467,22 +493,24 @@ export function formatCrewTicket(order, paperWidthMm = 58, outletBranding = {}) 
     field(order, "orderId", "id") ?? "—";
   const layout = getReceiptLayout(outletBranding, "crew");
   const lines = [];
-  forEachReceiptSection(layout, {
+  forEachReceiptHeaderSection(layout, {
     branding: () => {},
     orderNumber: () => {
-      lines.push(...pairLines("Nomor Pesanan", `#${orderNumber}`, columns));
-    },
-    date: () => {
-      lines.push(...pairLines("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")), columns));
-    },
-    time: () => {
-      lines.push(...pairLines("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")), columns));
+      lines.push(centerText(`#${orderNumber}`, columns));
     },
     customer: () => {
-      lines.push(...pairLines("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan", columns));
+      lines.push(...wrapText(formatReceiptCustomerName(order) || "Pelanggan", columns)
+        .map(line => centerText(line, columns)));
     },
     orderType: () => {
-      lines.push(...pairLines("Jenis pesanan", field(order, "orderType", "order_type") || "—", columns));
+      lines.push(...wrapText(field(order, "orderType", "order_type") || "—", columns)
+        .map(line => centerText(line, columns)));
+    },
+    dateTime: () => {
+      const dateTime = formatReceiptDateTime(order, layout);
+      if (dateTime) {
+        lines.push(...wrapText(dateTime, columns).map(line => centerText(line, columns)));
+      }
       lines.push("-".repeat(columns));
     },
     items: () => {
@@ -509,6 +537,7 @@ export function formatCrewTicket(order, paperWidthMm = 58, outletBranding = {}) 
       if (layout.customText) addWrapped(lines, layout.customText, columns);
     }
   });
+  lines.push("", "", "", "");
   return lines.join("\n");
 }
 
@@ -632,6 +661,10 @@ class EscPosReceiptBuilder {
     this.command(ESC, 0x45, 0, GS, 0x21, 0, ESC, 0x61, 0);
     return Uint8Array.from(this.bytes);
   }
+}
+
+function addReceiptTearOffFeed(builder) {
+  for (let line = 0; line < 4; line += 1) builder.line();
 }
 
 function appendThermalItem(builder, item, { withPrice, columns = builder.columns }) {
@@ -823,6 +856,7 @@ export function formatCustomerReceiptEscPos(
       if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
   });
+  addReceiptTearOffFeed(builder);
   return builder.finish();
 }
 
@@ -917,6 +951,7 @@ export function formatRefundReceiptEscPos(order, logoRaster, paperWidthMm = 58, 
       if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
   });
+  addReceiptTearOffFeed(builder);
   return builder.finish();
 }
 
@@ -939,7 +974,7 @@ export function formatCrewTicketEscPos(
       outletBranding?.name || LEGACY_OUTLET_BRANDING.name
     );
   }
-  forEachReceiptSection(layout, {
+  forEachReceiptHeaderSection(layout, {
     branding: () => {
       if (!branding) return;
       if (layout.logoEnabled && logoRaster) builder.raster(logoRaster);
@@ -947,19 +982,17 @@ export function formatCrewTicketEscPos(
       builder.line();
     },
     orderNumber: () => {
-      builder.pair("Nomor Pesanan", `#${orderNumber}`);
-    },
-    date: () => {
-      builder.pair("Tanggal", formatReceiptDate(field(order, "createdAt", "created_at")));
-    },
-    time: () => {
-      builder.pair("Waktu", formatReceiptTime(field(order, "createdAt", "created_at")));
+      builder.line(`#${orderNumber}`, { align: 1, bold: true, size: 0x11 });
     },
     customer: () => {
-      builder.pair("Pelanggan", formatReceiptCustomerName(order) || "Pelanggan");
+      builder.line(formatReceiptCustomerName(order) || "Pelanggan", { align: 1, bold: true });
     },
     orderType: () => {
-      builder.pair("Jenis pesanan", field(order, "orderType", "order_type") || "—");
+      builder.line(field(order, "orderType", "order_type") || "—", { align: 1, bold: true });
+    },
+    dateTime: () => {
+      const dateTime = formatReceiptDateTime(order, layout);
+      if (dateTime) builder.line(dateTime, { align: 1, bold: true });
       builder.divider();
     },
     items: () => {
@@ -991,6 +1024,7 @@ export function formatCrewTicketEscPos(
       if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
   });
+  addReceiptTearOffFeed(builder);
   return builder.finish();
 }
 
@@ -1190,6 +1224,7 @@ export function formatShiftReceiptEscPos(
       if (layout.customText) builder.lines(wrapThermalText(layout.customText, columns), { align: 1, font: 1 });
     }
   });
+  addReceiptTearOffFeed(builder);
   return builder.finish();
 }
 

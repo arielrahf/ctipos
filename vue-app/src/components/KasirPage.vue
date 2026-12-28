@@ -1,21 +1,30 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import {
+  Activity,
   ArrowRight,
+  Bluetooth,
   Bookmark,
   CalendarDays,
   Clock3,
   Coffee,
+  Languages,
   Menu,
+  MonitorSmartphone,
   Package,
   Power,
   Printer,
   ReceiptText,
   RefreshCw,
-  Settings
+  Settings,
+  UserRound,
+  WalletCards,
+  Wifi
 } from "@lucide/vue";
 import "./kasirLayout.css";
 import "./kasirWorkspaceViews.css";
+import SingleDatePicker from "./SingleDatePicker.vue";
+import PrinterSettingsSelect from "./PrinterSettingsSelect.vue";
 import { supabase } from "../supabase";
 import { language, translate } from "../domain/language.js";
 import { requestConfirmation } from "../domain/confirmation.js";
@@ -66,7 +75,6 @@ import {
   normalizeCustomerReceiptCopyFormats
 } from "../domain/customerReceiptCopies.js";
 import {
-  CREW_RECEIPT_MENU_GROUPS,
   createDefaultCrewReceiptCopyGroups,
   isValidCrewReceiptCopyGroups,
   normalizeCrewReceiptCopyGroups
@@ -157,11 +165,22 @@ const WEB_SERIAL_PRINTER = {
   name: "Bluetooth Classic (COM)"
 };
 const MAX_KASIR_MENU_STOCK = 2147483647;
+const customerReceiptCopyFormatOptions = [
+  {
+    value: CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK,
+    label: "Lengkap + QR kritik & saran"
+  },
+  {
+    value: CUSTOMER_RECEIPT_COPY_FORMATS.SIMPLE,
+    label: "Ringkas tanpa QR"
+  }
+];
 let orderLoadRequestId = 0;
 let bestSellerRequestId = 0;
 let cashierShiftHistorySyncRequest = 0;
 let todaySalesRequestId = 0;
 let todaySalesRefreshTimer = null;
+let openOrdersClockTimer = null;
 
 const props = defineProps({
   employeeName: { type: String, default: "Kasir" },
@@ -182,7 +201,21 @@ function crewReceiptSectionVisible(sectionId) {
   return !crewReceiptLayout.value.hiddenSections.includes(sectionId);
 }
 function crewReceiptSectionStyle(sectionId) {
-  return { order: crewReceiptLayout.value.sectionOrder.indexOf(sectionId) };
+  const headerOrder = {
+    orderNumber: -4,
+    orderType: -3,
+    customer: -2,
+    dateTime: -1
+  };
+  return {
+    order: headerOrder[sectionId] ?? crewReceiptLayout.value.sectionOrder.indexOf(sectionId)
+  };
+}
+function crewReceiptDateTime(order) {
+  return [
+    crewReceiptSectionVisible("date") ? formatReceiptDate(order.createdAt) : "",
+    crewReceiptSectionVisible("time") ? formatReceiptTime(order.createdAt) : ""
+  ].filter(Boolean).join(" ");
 }
 const outletAppLogoUrl = computed(() =>
   props.websiteLogoUrl || logoUrl
@@ -259,12 +292,21 @@ const selectedOrder = ref(null);
 const refunding = ref(false);
 const openOrders = ref([]);
 const showOpenOrders = ref(false);
+const openOrdersClock = ref(Date.now());
 const activeDraftOrderId = ref("");
+const activeDraftOrderSnapshot = ref("");
+const activeDraftOrderHasChanges = computed(() =>
+  Boolean(activeDraftOrderId.value) &&
+  activeDraftOrderSnapshot.value !== getCurrentDraftOrderSignature()
+);
 const historyDate = ref(toLocalDateInput(new Date()));
 const shiftSessions = ref([]);
 const selectedShiftId = ref("");
 const shiftHistoryFilter = ref("today");
 const shiftHistoryDate = ref(toLocalDateInput(new Date()));
+const shiftHistoryFilterOpen = ref(false);
+const languageMenuOpen = ref(false);
+const languagePickerElement = ref(null);
 const openingCashInput = ref("");
 const closingCashInput = ref("");
 const cashierReady = ref(false);
@@ -295,7 +337,30 @@ const deviceSettings = ref({
   printerConfigs: {}
 });
 const printerSettingsOpen = ref(false);
+const printerSettingsActiveTab = ref("receipt");
 const selectedPrinter = ref(null);
+const printerPreviewCopyIndex = ref(0);
+const printerReportPreviewType = ref("shift");
+const printerTestError = ref("");
+const printerTestStatus = ref("");
+const printerReportTestError = ref("");
+const printerReportTestStatus = ref("");
+const printerPaperWidthOptions = [
+  { value: 58, label: "58 mm" },
+  { value: 75, label: "75 mm" },
+  { value: 80, label: "80 mm" }
+];
+const printerCopyCountOptions = computed(() =>
+  Array.from({ length: 5 }, (_, index) => ({
+    value: index + 1,
+    label: `${index + 1} ${translate("kali")}`
+  }))
+);
+const printerDestinationOptions = computed(() => [
+  { value: "", label: translate("Pilih tujuan cetak"), disabled: true },
+  { value: "crew", label: translate("Karyawan") },
+  { value: "customer", label: translate("Customer") }
+]);
 const printerConfigDraft = ref({
   alias: "",
   paperWidth: 58,
@@ -314,8 +379,24 @@ const printerConfigDraft = ref({
   refundPrintPaperWidth: 58
 });
 const printerPreviewType = computed(() => printerConfigDraft.value.printTo || "customer");
+const activePrinterPreviewCopyIndex = computed(() =>
+  Math.min(
+    printerPreviewCopyIndex.value,
+    Math.max(0, Number(printerConfigDraft.value.copies) - 1)
+  )
+);
+const printerPreviewCustomerCopyFormat = computed(() =>
+  normalizeCustomerReceiptCopyFormats(printerConfigDraft.value.customerCopyFormats)[
+    activePrinterPreviewCopyIndex.value
+  ]
+);
 const printerPreviewCrewMenuGroups = computed(() =>
-  normalizeCrewReceiptCopyGroups(printerConfigDraft.value.crewCopyMenuGroups)[0]
+  normalizeCrewReceiptCopyGroups(
+    printerConfigDraft.value.crewCopyMenuGroups,
+    configuredMenuGroups.value
+  )[
+    activePrinterPreviewCopyIndex.value
+  ]
 );
 const printerPreviewCrewItems = computed(() =>
   getCrewTicketItemsForGroups(printerPreviewOrder.items, printerPreviewCrewMenuGroups.value)
@@ -328,7 +409,7 @@ const enabledShiftPrinterConfig = computed(() =>
     .find(config => config.shiftPrintEnabled) || null
 );
 const shiftReceiptPreviewPaperWidth = computed(() =>
-  printerSettingsOpen.value && printerConfigDraft.value.shiftPrintEnabled
+  printerSettingsOpen.value
     ? printerConfigDraft.value.shiftPrintPaperWidth
     : enabledShiftPrinterConfig.value?.shiftPrintPaperWidth || 58
 );
@@ -1126,6 +1207,23 @@ function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(language.value === "en" ? "en-US" : "id-ID");
+}
+
+function openOrderNumber(order) {
+  const id = String(order?.id || "");
+  const suffix = id.replace(/\D/g, "").slice(-3) || id.replace(/[^a-z0-9]/gi, "").slice(-3);
+  return `ORD-${String(suffix || "000").toUpperCase().padStart(3, "0")}`;
+}
+
+function openOrderElapsed(createdAt) {
+  const created = new Date(createdAt);
+  if (Number.isNaN(created.getTime())) return "00:00";
+  const elapsedSeconds = Math.max(0, Math.floor((openOrdersClock.value - created.getTime()) / 1000));
+  const hours = Math.floor(elapsedSeconds / 3600);
+  const minutes = Math.floor((elapsedSeconds % 3600) / 60);
+  const seconds = elapsedSeconds % 60;
+  const parts = [minutes, seconds].map(value => String(value).padStart(2, "0"));
+  return hours > 0 ? [hours, ...parts].map((value, index) => index === 0 ? String(value).padStart(2, "0") : value).join(":") : `${parts[0]}:${parts[1]}`;
 }
 
 function refundedQuantity(item) {
@@ -1952,7 +2050,10 @@ function normalizePrinterConfigurations(settings) {
       copies: Number.isInteger(copies) && copies >= 1 && copies <= 5 ? copies : 1,
       printTo,
       customerCopyFormats: normalizeCustomerReceiptCopyFormats(saved.customerCopyFormats),
-      crewCopyMenuGroups: normalizeCrewReceiptCopyGroups(saved.crewCopyMenuGroups),
+      crewCopyMenuGroups: normalizeCrewReceiptCopyGroups(
+        saved.crewCopyMenuGroups,
+        null
+      ),
       copyDelays,
       copyDelayEnabled: selectedCopyDelay.enabled,
       copyDelaySeconds: selectedCopyDelay.seconds,
@@ -1990,7 +2091,7 @@ function getPrinterConfiguration(address) {
     copies: 1,
     printTo,
     customerCopyFormats: createDefaultCustomerReceiptCopyFormats(),
-    crewCopyMenuGroups: createDefaultCrewReceiptCopyGroups(),
+    crewCopyMenuGroups: createDefaultCrewReceiptCopyGroups(configuredMenuGroups.value),
     copyDelays: createDefaultPrinterCopyDelays(),
     copyDelayEnabled: false,
     copyDelaySeconds: DEFAULT_PRINTER_COPY_DELAY_SECONDS,
@@ -2023,11 +2124,21 @@ function anotherPrinterHasRefundPrintEnabled(address) {
 
 function openPrinterSettings(printer) {
   selectedPrinter.value = printer;
+  printerSettingsActiveTab.value = "receipt";
+  printerPreviewCopyIndex.value = 0;
+  printerReportPreviewType.value = "shift";
+  printerTestError.value = "";
+  printerTestStatus.value = "";
+  printerReportTestError.value = "";
+  printerReportTestStatus.value = "";
   const config = getPrinterConfiguration(printer.address);
   printerConfigDraft.value = {
     ...config,
     customerCopyFormats: [...config.customerCopyFormats],
-    crewCopyMenuGroups: config.crewCopyMenuGroups.map(groups => [...groups])
+    crewCopyMenuGroups: normalizeCrewReceiptCopyGroups(
+      config.crewCopyMenuGroups,
+      configuredMenuGroups.value
+    )
   };
   printerSettingsOpen.value = true;
 }
@@ -2051,7 +2162,7 @@ function savePrinterConfiguration() {
     copies < 1 ||
     copies > 5 ||
     !isValidCustomerReceiptCopyFormats(customerCopyFormats) ||
-    !isValidCrewReceiptCopyGroups(crewCopyMenuGroups) ||
+    !isValidCrewReceiptCopyGroups(crewCopyMenuGroups, configuredMenuGroups.value) ||
     !isValidPrinterCopyDelays(copyDelays) ||
     !Number.isInteger(shiftPrintCopies) ||
     shiftPrintCopies < 1 ||
@@ -2282,7 +2393,10 @@ async function printToBluetooth(type, order) {
             widthDots
           )
           : null;
-        const copyMenuGroups = normalizeCrewReceiptCopyGroups(config.crewCopyMenuGroups);
+        const copyMenuGroups = normalizeCrewReceiptCopyGroups(
+          config.crewCopyMenuGroups,
+          configuredMenuGroups.value
+        );
         for (let copyIndex = 0; copyIndex < config.copies; copyIndex += 1) {
           const copyItems = getCrewTicketItemsForGroups(
             order.items,
@@ -2354,6 +2468,192 @@ async function printToBluetooth(type, order) {
     console.error(`Cetak Bluetooth ${isCrew ? "Karyawan" : "Customer"} gagal:`, error);
     errorMessage.value = `Cetak ${isCrew ? "Karyawan" : "Customer"} gagal: ${error.message}`;
     return false;
+  } finally {
+    printerActionPending.value = "";
+  }
+}
+
+async function testPrintPrinterCopy() {
+  const printer = selectedPrinter.value;
+  if (!printer) {
+    const message = "Pilih printer sebelum menjalankan test print.";
+    printerTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+  if (printerActionPending.value) {
+    const message = "Tunggu proses cetak sebelumnya selesai.";
+    printerTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+
+  const config = printerConfigDraft.value;
+  const copyIndex = activePrinterPreviewCopyIndex.value;
+  if (config.printTo !== "customer" && config.printTo !== "crew") {
+    const message = "Pilih tujuan cetak sebelum menjalankan test print.";
+    printerTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+  if (
+    config.printTo === "crew" &&
+    !getCrewTicketItemsForGroups(
+      printerPreviewOrder.items,
+      normalizeCrewReceiptCopyGroups(
+        config.crewCopyMenuGroups,
+        configuredMenuGroups.value
+      )[copyIndex]
+    ).length
+  ) {
+    const message = "Pilih kelompok menu untuk salinan ini sebelum menjalankan test print.";
+    printerTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+
+  printerTestError.value = "";
+  printerTestStatus.value = "";
+  errorMessage.value = "";
+  printerActionPending.value = "test";
+  try {
+    const { widthDots } = getThermalPaperFormat(config.paperWidth);
+    let receipt;
+    if (config.printTo === "crew") {
+      const crewLogoRaster = crewReceiptLogoUrl.value
+        ? await rasterizeReceiptLogo(
+          crewReceiptLogoUrl.value,
+          Math.round(widthDots * 0.18),
+          widthDots
+        )
+        : null;
+      const copyItems = getCrewTicketItemsForGroups(
+        printerPreviewOrder.items,
+        normalizeCrewReceiptCopyGroups(
+          config.crewCopyMenuGroups,
+          configuredMenuGroups.value
+        )[copyIndex]
+      );
+      receipt = formatCrewTicketEscPos(
+        { ...printerPreviewOrder, items: copyItems },
+        config.paperWidth,
+        resolvedOutletBranding.value,
+        crewLogoRaster
+      );
+    } else {
+      const logoRaster = outletReceiptLogoUrl.value
+        ? await rasterizeReceiptLogo(
+          outletReceiptLogoUrl.value,
+          Math.round(widthDots * 184 / 384),
+          widthDots
+        )
+        : null;
+      const includeFeedback =
+        normalizeCustomerReceiptCopyFormats(config.customerCopyFormats)[copyIndex] ===
+        CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK;
+      const feedbackQrRaster = includeFeedback && outletReceiptQrUrl.value
+        ? await rasterizeReceiptImage(outletReceiptQrUrl.value, 220, widthDots)
+        : null;
+      receipt = formatCustomerReceiptEscPos(
+        printerPreviewOrder,
+        logoRaster,
+        config.paperWidth,
+        feedbackQrRaster,
+        includeFeedback,
+        resolvedOutletBranding.value
+      );
+    }
+
+    await printConfiguredPrinterBytes(printer.address, receipt, 1, 0);
+    printerTestStatus.value = `${translate("Test print salinan")} ${copyIndex + 1} ${translate("berhasil dikirim ke")} ${printerDisplayName(printer)}.`;
+    statusMessage.value = printerTestStatus.value;
+  } catch (error) {
+    console.error("Test print printer gagal:", error);
+    printerTestError.value = `Test print gagal: ${error.message}`;
+    errorMessage.value = printerTestError.value;
+  } finally {
+    printerActionPending.value = "";
+  }
+}
+
+function selectPrinterReportPreview(type) {
+  printerReportPreviewType.value = type;
+  printerReportTestError.value = "";
+  printerReportTestStatus.value = "";
+}
+
+async function testPrintReportReceipt(type) {
+  selectPrinterReportPreview(type);
+  const printer = selectedPrinter.value;
+  const label = type === "shift" ? "rekap shift" : "refund";
+  if (!printer) {
+    const message = "Pilih printer sebelum menjalankan test print.";
+    printerReportTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+  if (printerActionPending.value) {
+    const message = "Tunggu proses cetak sebelumnya selesai.";
+    printerReportTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+
+  const config = printerConfigDraft.value;
+  const paperWidth = Number(
+    type === "shift" ? config.shiftPrintPaperWidth : config.refundPrintPaperWidth
+  );
+  if (![58, 75, 80].includes(paperWidth)) {
+    const message = "Periksa ukuran kertas sebelum menjalankan test print.";
+    printerReportTestError.value = message;
+    errorMessage.value = message;
+    return;
+  }
+
+  printerReportTestError.value = "";
+  printerReportTestStatus.value = "";
+  errorMessage.value = "";
+  printerActionPending.value = `${type}-test`;
+  try {
+    const { widthDots } = getThermalPaperFormat(paperWidth);
+    let receipt;
+    if (type === "shift") {
+      const logoRaster = shiftReceiptLogoUrl.value
+        ? await rasterizeReceiptLogo(
+          shiftReceiptLogoUrl.value,
+          Math.round(widthDots * 184 / 384),
+          widthDots
+        )
+        : null;
+      receipt = formatShiftReceiptEscPos(
+        SHIFT_RECEIPT_PREVIEW_SAMPLE,
+        paperWidth,
+        resolvedOutletBranding.value,
+        logoRaster
+      );
+    } else {
+      const logoRaster = refundReceiptLogoUrl.value
+        ? await rasterizeReceiptLogo(
+          refundReceiptLogoUrl.value,
+          Math.round(widthDots * 184 / 384),
+          widthDots
+        )
+        : null;
+      receipt = formatRefundReceiptEscPos(
+        refundReceiptPreviewOrder,
+        logoRaster,
+        paperWidth,
+        resolvedOutletBranding.value
+      );
+    }
+
+    await printConfiguredPrinterBytes(printer.address, receipt, 1, 0);
+    printerReportTestStatus.value = `Test print ${label} berhasil dikirim ke ${printerDisplayName(printer)}.`;
+    statusMessage.value = printerReportTestStatus.value;
+  } catch (error) {
+    console.error(`Test print ${label} gagal:`, error);
+    printerReportTestError.value = `Test print ${label} gagal: ${error.message}`;
+    errorMessage.value = printerReportTestError.value;
   } finally {
     printerActionPending.value = "";
   }
@@ -2634,6 +2934,14 @@ function saveOpenOrders(nextOrders) {
   return true;
 }
 
+function getCurrentDraftOrderSignature() {
+  return JSON.stringify({
+    customerName: customerName.value,
+    orderType: orderType.value,
+    items: cart.value
+  });
+}
+
 function clearCurrentOrder() {
   cart.value = [];
   if (!deviceSettings.value.keepPromotionsAfterCheckout) {
@@ -2644,6 +2952,7 @@ function clearCurrentOrder() {
   customerName.value = "";
   orderType.value = activeReservation.value ? "Dine In" : "";
   activeDraftOrderId.value = "";
+  activeDraftOrderSnapshot.value = "";
   checkoutRequestId.value = "";
   cashReceivedInput.value = "";
 }
@@ -2904,7 +3213,7 @@ async function removeOpenOrder(orderId) {
 }
 
 function saveOrCancelCurrentOrder() {
-  if (activeDraftOrderId.value) {
+  if (activeDraftOrderId.value && !activeDraftOrderHasChanges.value) {
     cancelCurrentOrder();
     return;
   }
@@ -2935,6 +3244,7 @@ async function resumeOpenOrder(order, openBill = false) {
   customerName.value = order.customerName || "";
   orderType.value = order.orderType || "";
   activeDraftOrderId.value = order.id;
+  activeDraftOrderSnapshot.value = getCurrentDraftOrderSignature();
   checkoutRequestId.value = "";
   activeView.value = "menu";
   showOpenOrders.value = false;
@@ -4546,7 +4856,8 @@ async function printCrewOrder() {
     .find(config => config.printTo === "crew");
   const copyCount = crewPrinterConfig?.copies || 1;
   const copyMenuGroups = normalizeCrewReceiptCopyGroups(
-    crewPrinterConfig?.crewCopyMenuGroups
+    crewPrinterConfig?.crewCopyMenuGroups,
+    configuredMenuGroups.value
   );
   const crewCopies = Array.from({ length: copyCount }, (_, copyIndex) => ({
     ...crewOrder,
@@ -4724,10 +5035,14 @@ onMounted(() => {
   void loadKasirPromotions();
   void loadTodaySales();
   scheduleTodaySalesRefresh();
+  openOrdersClockTimer = window.setInterval(() => {
+    openOrdersClock.value = Date.now();
+  }, 1000);
   window.addEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   window.addEventListener("afterprint", finishCrewPrint);
   window.addEventListener("online", updateOnlineStatus);
   window.addEventListener("offline", updateOnlineStatus);
+  document.addEventListener("pointerdown", closeLanguageMenuOnOutsidePointerDown);
 });
 
 onUnmounted(() => {
@@ -4735,12 +5050,27 @@ onUnmounted(() => {
     window.clearTimeout(todaySalesRefreshTimer);
     todaySalesRefreshTimer = null;
   }
+  if (openOrdersClockTimer !== null) {
+    window.clearInterval(openOrdersClockTimer);
+    openOrdersClockTimer = null;
+  }
   window.removeEventListener("kopinisihub:data-updated", onSharedDataUpdated);
   window.removeEventListener("afterprint", finishCrewPrint);
   window.removeEventListener("online", updateOnlineStatus);
   window.removeEventListener("offline", updateOnlineStatus);
+  document.removeEventListener("pointerdown", closeLanguageMenuOnOutsidePointerDown);
   document.body.classList.remove("kasir-crew-printing");
 });
+
+function closeLanguageMenuOnOutsidePointerDown(event) {
+  if (
+    languagePickerElement.value &&
+    event.target instanceof Node &&
+    !languagePickerElement.value.contains(event.target)
+  ) {
+    languageMenuOpen.value = false;
+  }
+}
 
 function updateOnlineStatus() {
   isOnline.value = false;
@@ -5468,6 +5798,7 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             v-for="product in displayedMenuProducts"
             :key="product.id"
             class="kasir-product"
+            :class="{ 'kasir-product-variant-group': product.is_variant_group }"
             type="button"
             :disabled="product.is_variant_group
               ? !product.variant_products.some(isKasirProductAvailable)
@@ -5504,8 +5835,8 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               <strong>{{ product.is_variant_group
                 ? variantGroupPriceLabel(product)
                 : Number(product.price) > 0 ? formatRupiah(product.price) : translate("Harga belum diatur") }}</strong>
-              <small v-if="product.is_variant_group">
-                {{ product.variant_products.length }} {{ translate("varian") }} · {{ translate("ketuk untuk memilih") }}
+              <small v-if="product.is_variant_group" class="kasir-product-variant-count">
+                {{ product.variant_products.length }} {{ translate("varian") }}
               </small>
               <small v-if="product.is_variant_group && !product.variant_products.some(isKasirProductAvailable)">
                 {{ translate("Tidak ada varian tersedia") }}
@@ -5571,7 +5902,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             type="button"
             @click="showOpenOrders = true"
           >
-            Order
+            <span>{{ translate("Order") }}</span>
+            <span class="kasir-orders-count" :aria-label="`${openOrders.length} ${translate('order tersimpan')}`">
+              {{ openOrders.length }}
+            </span>
           </button>
           <button
             class="kasir-promo-trigger"
@@ -5648,12 +5982,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <button
             v-if="!activeReservation"
             type="button"
-            :class="{ cancel: activeDraftOrderId }"
+            :class="{ cancel: activeDraftOrderId && !activeDraftOrderHasChanges }"
             :disabled="!cart.length || checkingOut"
             @click="saveOrCancelCurrentOrder"
           >
-            <Bookmark v-if="!activeDraftOrderId" aria-hidden="true" />
-            {{ translate(activeDraftOrderId ? "Batalkan order" : "Simpan order") }}
+            <Bookmark v-if="!activeDraftOrderId || activeDraftOrderHasChanges" aria-hidden="true" />
+            {{ translate(activeDraftOrderId && !activeDraftOrderHasChanges ? "Batalkan order" : "Simpan order") }}
           </button>
           <button
             v-if="activeReservation?.bill_mode === 'open_bill'"
@@ -5750,10 +6084,12 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           {{ loadingOrders || endShiftReportLoading ? translate("Memuat...") : translate("Muat ulang") }}
         </button>
       </div>
-      <label v-if="activeView === 'history'" class="kasir-date-filter">
-        {{ translate("Tanggal transaksi") }}
-        <input v-model="historyDate" type="date" />
-      </label>
+      <SingleDatePicker
+        v-if="activeView === 'history'"
+        v-model="historyDate"
+        :label="translate('Tanggal transaksi')"
+        :max="toLocalDateInput(new Date())"
+      />
       <div v-if="activeView === 'shift'" class="kasir-shift-management">
         <form v-if="!currentShift" class="kasir-shift-start" @submit.prevent="startShift">
           <label>{{ translate("Kas awal") }}
@@ -5770,20 +6106,52 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         </div>
         <section class="kasir-shift-history">
           <div class="kasir-shift-history-heading">
-            <h3>{{ translate("Riwayat shift") }}</h3>
-            <label>
-              {{ translate("Periode") }}
-              <select v-model="shiftHistoryFilter">
-                <option value="today">{{ translate("Hari ini") }}</option>
-                <option value="yesterday">{{ translate("Kemarin") }}</option>
-                <option value="last7days">{{ translate("7 hari terakhir") }}</option>
-                <option value="date">{{ translate("Pilih tanggal") }}</option>
-              </select>
-            </label>
-            <label v-if="shiftHistoryFilter === 'date'">
-              {{ translate("Tanggal riwayat") }}
-              <input v-model="shiftHistoryDate" type="date" />
-            </label>
+            <div class="kasir-shift-history-title">
+              <h3>{{ translate("Riwayat shift") }}</h3>
+              <p>{{ translate("Daftar shift yang sudah selesai sesuai periode pilihan.") }}</p>
+            </div>
+            <div class="kasir-shift-period">
+              <span>{{ translate("Periode") }}</span>
+              <button
+                type="button"
+                class="kasir-shift-period-trigger"
+                aria-haspopup="listbox"
+                :aria-expanded="shiftHistoryFilterOpen"
+                @click="shiftHistoryFilterOpen = !shiftHistoryFilterOpen"
+              >
+                {{ translate({
+                  today: "Hari ini",
+                  yesterday: "Kemarin",
+                  last7days: "7 hari terakhir",
+                  date: "Pilih tanggal"
+                }[shiftHistoryFilter]) }}
+                <span aria-hidden="true">▾</span>
+              </button>
+              <div v-if="shiftHistoryFilterOpen" class="kasir-shift-period-menu" role="listbox">
+                <button
+                  v-for="option in [
+                    { value: 'today', label: 'Hari ini' },
+                    { value: 'yesterday', label: 'Kemarin' },
+                    { value: 'last7days', label: '7 hari terakhir' },
+                    { value: 'date', label: 'Pilih tanggal' }
+                  ]"
+                  :key="option.value"
+                  type="button"
+                  role="option"
+                  :aria-selected="shiftHistoryFilter === option.value"
+                  :class="{ active: shiftHistoryFilter === option.value }"
+                  @click="shiftHistoryFilter = option.value; shiftHistoryFilterOpen = false"
+                >
+                  {{ translate(option.label) }}
+                </button>
+              </div>
+            </div>
+            <SingleDatePicker
+              v-if="shiftHistoryFilter === 'date'"
+              v-model="shiftHistoryDate"
+              :label="translate('Tanggal riwayat')"
+              :max="toLocalDateInput(new Date())"
+            />
           </div>
           <div class="kasir-shift-list">
             <div
@@ -5816,11 +6184,11 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 class="kasir-shift-option-details"
               >
                 <div class="kasir-shift-cash">
-                  <span>{{ translate("Status:") }} <strong>{{ translate(selectedShift.status === "open" ? "Berjalan" : "Selesai") }}</strong></span>
-                  <span>{{ translate("Karyawan:") }} <strong>{{ selectedShift.employeeName || translate("Kasir") }}</strong></span>
-                  <span>{{ translate("Kas awal:") }} <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
-                  <span v-if="selectedShift.closingCash !== null">{{ translate("Kas akhir:") }} <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
-                  <span>{{ translate("Waktu") }}: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : translate("Sekarang") }}</strong></span>
+                  <span><Activity class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Status") }}</em><strong>{{ translate(selectedShift.status === "open" ? "Berjalan" : "Selesai") }}</strong></span>
+                  <span><UserRound class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Karyawan") }}</em><strong>{{ selectedShift.employeeName || translate("Kasir") }}</strong></span>
+                  <span><WalletCards class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Kas awal") }}</em><strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
+                  <span v-if="selectedShift.closingCash !== null"><WalletCards class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Kas akhir") }}</em><strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
+                  <span><CalendarDays class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Waktu") }}</em><strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : translate("Sekarang") }}</strong></span>
                 </div>
                 <div v-if="!loadingOrders" class="kasir-shift-stats" :aria-label="translate('Jumlah penjualan pada shift')">
                   <div>
@@ -5915,32 +6283,35 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                 </section>
               </div>
             </div>
-            <p v-if="!visibleShiftHistory.length" class="kasir-empty">{{ translate("Tidak ada shift selesai pada periode ini.") }}</p>
+            <div v-if="!visibleShiftHistory.length" class="kasir-shift-history-empty" role="status">
+              <CalendarDays aria-hidden="true" />
+              <p>{{ translate("Tidak ada shift selesai pada periode ini.") }}</p>
+            </div>
           </div>
         </section>
         <template v-if="selectedShift?.status === 'open'">
         <div class="kasir-shift-cash">
-          <span>{{ translate("Status:") }} <strong>{{ translate(selectedShift.status === "open" ? "Berjalan" : "Selesai") }}</strong></span>
-          <span>{{ translate("Karyawan:") }} <strong>{{ selectedShift.employeeName || translate("Kasir") }}</strong></span>
-          <span>{{ translate("Kas awal:") }} <strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
-          <span v-if="selectedShift.closingCash !== null">{{ translate("Kas akhir:") }} <strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
-          <span>{{ translate("Waktu") }}: <strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : translate("Sekarang") }}</strong></span>
+            <span><Activity class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Status") }}</em><strong>{{ translate(selectedShift.status === "open" ? "Berjalan" : "Selesai") }}</strong></span>
+            <span><UserRound class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Karyawan") }}</em><strong>{{ selectedShift.employeeName || translate("Kasir") }}</strong></span>
+            <span><WalletCards class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Kas awal") }}</em><strong>{{ formatRupiah(selectedShift.openingCash) }}</strong></span>
+            <span v-if="selectedShift.closingCash !== null"><WalletCards class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Kas akhir") }}</em><strong>{{ formatRupiah(selectedShift.closingCash) }}</strong></span>
+            <span><CalendarDays class="kasir-shift-card-icon" aria-hidden="true" /><em>{{ translate("Waktu") }}</em><strong>{{ formatTimestamp(selectedShift.startedAt) }} – {{ selectedShift.endedAt ? formatTimestamp(selectedShift.endedAt) : translate("Sekarang") }}</strong></span>
         </div>
         <div v-if="!loadingOrders" class="kasir-shift-stats" :aria-label="translate('Jumlah penjualan pada shift')">
           <div>
-            <span>{{ translate("Jumlah pesanan") }}</span>
+              <span>{{ translate("Jumlah pesanan") }}</span>
             <strong>{{ selectedShiftSales.orderCount }}</strong>
           </div>
           <div>
-            <span>{{ translate("Total semua item terjual") }}</span>
+              <span>{{ translate("Total semua item terjual") }}</span>
             <strong>{{ selectedShiftSales.itemCount }}</strong>
           </div>
           <div>
-            <span>{{ translate("Nominal penjualan kotor") }}</span>
+              <span>{{ translate("Nominal penjualan kotor") }}</span>
             <strong>{{ selectedShiftRevenue === null ? (endShiftReportLoading ? translate("Memuat...") : "—") : formatRupiah(selectedShiftRevenue) }}</strong>
           </div>
           <div>
-            <span>{{ translate("Nominal penjualan bersih") }}</span>
+              <span>{{ translate("Nominal penjualan bersih") }}</span>
             <strong>{{ selectedShiftNetRevenue === null ? (endShiftReportLoading ? translate("Memuat...") : "—") : formatRupiah(selectedShiftNetRevenue) }}</strong>
           </div>
         </div>
@@ -6125,26 +6496,61 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <h2>{{ translate("Pengaturan") }}</h2>
           <p>{{ translate("Pengaturan printer dan sinkronisasi data kasir.") }}</p>
         </div>
+        <span class="kasir-settings-online">
+          <i aria-hidden="true"></i>
+          {{ isOnline ? translate("Online") : translate("Offline") }}
+        </span>
       </div>
-      <section class="kasir-setting-card">
-        <h3>{{ translate("Bahasa") }}</h3>
-        <label>
-          {{ translate("Pemilih bahasa") }}
-          <select
-            class="kasir-language-select"
-            :value="language"
-            :aria-label="translate('Pemilih bahasa')"
+      <section class="kasir-setting-card kasir-setting-language">
+        <header class="kasir-setting-card-heading">
+          <Languages class="kasir-setting-icon" aria-hidden="true" />
+          <div>
+            <h3>{{ translate("Bahasa") }}</h3>
+            <p>{{ translate("Pilih bahasa tampilan aplikasi kasir di perangkat ini.") }}</p>
+          </div>
+        </header>
+        <div ref="languagePickerElement" class="kasir-language-picker">
+          <span>{{ translate("Pemilih bahasa") }}</span>
+          <button
+            type="button"
+            class="kasir-language-trigger"
             :disabled="languageSaving"
-            @change="emit('language-change', $event.target.value)"
+            aria-haspopup="listbox"
+            :aria-expanded="languageMenuOpen"
+            @click="languageMenuOpen = !languageMenuOpen"
           >
-            <option value="id">ID</option>
-            <option value="en">EN</option>
-          </select>
-        </label>
+            {{ language === "id" ? "ID — Bahasa Indonesia" : "EN — English" }}
+            <span aria-hidden="true">▾</span>
+          </button>
+          <div v-if="languageMenuOpen" class="kasir-language-menu" role="listbox" :aria-label="translate('Pemilih bahasa')">
+            <button
+              v-for="option in [
+                { value: 'id', label: 'ID — Bahasa Indonesia' },
+                { value: 'en', label: 'EN — English' }
+              ]"
+              :key="option.value"
+              type="button"
+              role="option"
+              :aria-selected="language === option.value"
+              :class="{ active: language === option.value }"
+              @click="languageMenuOpen = false; emit('language-change', option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </div>
       </section>
-      <section class="kasir-setting-card">
-        <h3>{{ translate("Printer nota") }}</h3>
-        <h4>{{ translate(nativeBluetoothPrinting ? "PRINTER YANG TER CONNECT" : "PRINTER DESKTOP TERSIMPAN") }}</h4>
+      <section class="kasir-setting-card kasir-setting-printer">
+        <header class="kasir-setting-card-heading">
+          <Printer class="kasir-setting-icon" aria-hidden="true" />
+          <div>
+            <h3>{{ translate("Printer nota") }}</h3>
+            <h4>{{ translate(nativeBluetoothPrinting ? "PRINTER YANG TER CONNECT" : "PRINTER DESKTOP TERSIMPAN") }}</h4>
+          </div>
+          <span class="kasir-setting-status" :class="{ active: displayedPrinters.length }">
+            {{ displayedPrinters.length ? translate("Sudah dipilih") : translate("Belum dipilih") }}
+          </span>
+        </header>
         <div v-if="displayedPrinters.length" class="kasir-printer-connected">
           <article v-for="printer in displayedPrinters" :key="printer.address">
             <span>
@@ -6174,15 +6580,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
             </div>
           </article>
         </div>
-        <p v-else-if="nativeBluetoothPrinting && bluetoothPrintersLoaded">{{ translate("Belum ada printer Bluetooth yang dipilih untuk aplikasi.") }}</p>
-        <p v-else-if="webSerialPrintingAvailable">{{ translate("Belum ada printer serial desktop yang dipilih.") }}</p>
-        <p v-else-if="!nativeBluetoothPrinting">{{ translate("Daftar printer Bluetooth tidak tersedia pada perangkat ini.") }}</p>
+        <p v-else-if="nativeBluetoothPrinting && bluetoothPrintersLoaded" class="kasir-setting-empty">{{ translate("Belum ada printer Bluetooth yang dipilih untuk aplikasi.") }}</p>
+        <p v-else-if="webSerialPrintingAvailable" class="kasir-setting-empty">{{ translate("Belum ada printer serial desktop yang dipilih.") }}</p>
+        <p v-else-if="!nativeBluetoothPrinting" class="kasir-setting-empty">{{ translate("Daftar printer Bluetooth tidak tersedia pada perangkat ini.") }}</p>
         <div v-if="webSerialPrintingAvailable" class="kasir-printer-refresh">
           <button
             type="button"
+            class="kasir-printer-select-button"
             :disabled="webSerialPrinterSelecting || Boolean(printerActionPending)"
             @click="chooseWebSerialPrinter"
           >
+            <Bluetooth class="kasir-printer-bluetooth-icon" aria-hidden="true" />
             {{ translate(webSerialPrinterSelecting ? "Memilih printer..." : "Pilih printer Bluetooth Classic") }}
           </button>
           <small>{{ translate("Pasangkan printer melalui Bluetooth Windows, lalu pilih port COM pada dialog browser.") }}</small>
@@ -6230,9 +6638,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           </p>
         </template>
       </section>
-      <section class="kasir-setting-card">
-        <h3>{{ translate("Antrean pesanan digital") }}</h3>
-        <p>{{ translate("Kirim pesanan ke Barista dan Kitchen saat checkout. Cetak struk karyawan tetap tersedia.") }}</p>
+      <section class="kasir-setting-card kasir-setting-preparation">
+        <header class="kasir-setting-card-heading">
+          <MonitorSmartphone class="kasir-setting-icon" aria-hidden="true" />
+          <div>
+            <h3>{{ translate("Antrean pesanan digital") }}</h3>
+            <p>{{ translate("Kirim pesanan ke Barista dan Kitchen saat checkout. Cetak struk karyawan tetap tersedia.") }}</p>
+          </div>
+          <span class="kasir-setting-status" :class="{ active: deviceSettings.preparationQueueEnabled }">
+            {{ deviceSettings.preparationQueueEnabled ? "ON" : "OFF" }}
+          </span>
+        </header>
         <label class="kasir-preparation-setting">
           <input
             type="checkbox"
@@ -6245,14 +6661,20 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
           <span>{{ deviceSettings.preparationQueueEnabled ? "On" : "Off" }}</span>
         </label>
       </section>
-      <section class="kasir-setting-card">
-        <h3>{{ translate("Sinkronisasi") }}</h3>
-        <p>{{ translate("Status jaringan:") }} <strong>{{ isOnline ? "Online" : "Offline" }}</strong></p>
-        <p v-if="lastSyncAt">{{ translate("Sinkron terakhir:") }} {{ formatTimestamp(lastSyncAt) }}</p>
-        <p v-else>{{ translate("Belum ada sinkronisasi manual pada sesi ini.") }}</p>
-        <button class="kasir-checkout" type="button" :disabled="syncing" @click="syncKasirData">
-          {{ translate(syncing ? "Menyambungkan..." : isOnline ? "Sinkronkan sekarang" : "Coba sambungkan & sinkronkan") }}
-        </button>
+      <section class="kasir-setting-card kasir-setting-sync">
+        <header class="kasir-setting-card-heading">
+          <Wifi class="kasir-setting-icon" aria-hidden="true" />
+          <div>
+            <h3>{{ translate("Sinkronisasi") }}</h3>
+            <p>
+              {{ translate("Status jaringan:") }} <strong>{{ isOnline ? "Online" : "Offline" }}</strong>
+              <template v-if="lastSyncAt"> · {{ translate("Sinkron terakhir:") }} {{ formatTimestamp(lastSyncAt) }}</template>
+            </p>
+          </div>
+          <button class="kasir-checkout" type="button" :disabled="syncing" @click="syncKasirData">
+            {{ translate(syncing ? "Menyambungkan..." : isOnline ? "Sinkronkan sekarang" : "Coba sambungkan & sinkronkan") }}
+          </button>
+        </header>
       </section>
     </section>
 
@@ -6288,92 +6710,194 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
               </div>
               <button type="button" :aria-label="translate('Tutup pengaturan printer')" @click="printerSettingsOpen = false">×</button>
             </header>
-            <section class="kasir-printer-output-section" aria-labelledby="kasir-printer-output-title">
-              <header class="kasir-printer-section-heading">
-                <h3 id="kasir-printer-output-title">{{ translate("Cetak Struk") }}</h3>
-                <p>{{ translate("Atur tujuan, format, salinan, dan jenis struk yang dicetak.") }}</p>
-              </header>
+            <nav class="kasir-printer-settings-tabs" role="tablist" :aria-label="translate('Kategori pengaturan printer')">
+              <button
+                id="kasir-printer-receipt-tab"
+                type="button"
+                role="tab"
+                :aria-selected="printerSettingsActiveTab === 'receipt'"
+                :class="{ active: printerSettingsActiveTab === 'receipt' }"
+                @click="printerSettingsActiveTab = 'receipt'"
+              >{{ translate("Cetak Struk") }}</button>
+              <button
+                id="kasir-printer-reports-tab"
+                type="button"
+                role="tab"
+                :aria-selected="printerSettingsActiveTab === 'reports'"
+                :class="{ active: printerSettingsActiveTab === 'reports' }"
+                @click="printerSettingsActiveTab = 'reports'"
+              >{{ translate("Rekap Shift & Refund") }}</button>
+              <button
+                id="kasir-printer-delay-tab"
+                type="button"
+                role="tab"
+                :aria-selected="printerSettingsActiveTab === 'delay'"
+                :class="{ active: printerSettingsActiveTab === 'delay' }"
+                @click="printerSettingsActiveTab = 'delay'"
+              >{{ translate("Delay Cetak") }}</button>
+            </nav>
+            <section
+              v-if="printerSettingsActiveTab === 'receipt'"
+              class="kasir-printer-output-section"
+              role="tabpanel"
+              aria-labelledby="kasir-printer-receipt-tab"
+            >
               <div class="kasir-printer-settings-content">
-                <div class="kasir-printer-settings-fields">
-                  <label>{{ translate("Nama printer") }}
-                    <input type="text" :value="selectedPrinter.name" disabled />
-                  </label>
-                  <label>{{ translate("Alias") }}
-                    <input
-                      v-model="printerConfigDraft.alias"
-                      type="text"
-                      maxlength="40"
-                      :placeholder="translate('Nama tampilan printer')"
-                    />
-                  </label>
-                  <label>{{ translate("Ukuran kertas") }}
-                    <select v-model.number="printerConfigDraft.paperWidth">
-                      <option :value="58">58 mm</option>
-                      <option :value="75">75 mm</option>
-                      <option :value="80">80 mm</option>
-                    </select>
-                  </label>
-                  <label>{{ translate("Salinan cetakan") }}
-                    <select v-model.number="printerConfigDraft.copies">
-                      <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} {{ translate("kali") }}</option>
-                    </select>
-                  </label>
-                  <label>{{ translate("Print ke") }}
-                    <select v-model="printerConfigDraft.printTo">
-                      <option disabled value="">{{ translate("Pilih tujuan cetak") }}</option>
-                      <option value="crew">{{ translate("Karyawan") }}</option>
-                      <option value="customer">{{ translate("Customer") }}</option>
-                    </select>
-                  </label>
-                  <section
-                    v-if="printerConfigDraft.printTo === 'customer'"
-                    class="kasir-printer-copy-formats"
-                  >
-                    <div>
-                      <h3>{{ translate("Format struk per salinan") }}</h3>
-                      <p>{{ translate("Atur apakah tiap salinan Customer menyertakan QR kritik & saran.") }}</p>
-                    </div>
-                    <label v-for="copyIndex in printerConfigDraft.copies" :key="copyIndex">
-                      {{ translate("Salinan") }} {{ copyIndex }}
-                      <select v-model="printerConfigDraft.customerCopyFormats[copyIndex - 1]">
-                        <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK">
-                          {{ translate("Lengkap + QR kritik & saran") }}
-                        </option>
-                        <option :value="CUSTOMER_RECEIPT_COPY_FORMATS.SIMPLE">
-                          {{ translate("Ringkas tanpa QR") }}
-                        </option>
-                      </select>
+                <div class="kasir-printer-config-column">
+                  <header class="kasir-printer-section-heading">
+                    <h3 id="kasir-printer-output-title">{{ translate("Konfigurasi Dasar") }}</h3>
+                    <p>{{ translate("Atur tujuan, format, salinan, dan jenis struk yang dicetak.") }}</p>
+                  </header>
+                  <div class="kasir-printer-settings-fields">
+                    <label>{{ translate("Nama printer") }}
+                      <input type="text" :value="selectedPrinter.name" disabled />
                     </label>
-                  </section>
-                  <section
-                    v-if="printerConfigDraft.printTo === 'crew'"
-                    class="kasir-printer-copy-formats"
-                  >
-                    <div>
-                      <h3>{{ translate("Kelompok menu per salinan") }}</h3>
-                      <p>{{ translate("Pilih kelompok menu yang dicetak pada setiap salinan. Satu salinan boleh mencakup keduanya.") }}</p>
+                    <label>{{ translate("Alias") }}
+                      <input
+                        v-model="printerConfigDraft.alias"
+                        type="text"
+                        maxlength="40"
+                        :placeholder="translate('Nama tampilan printer')"
+                      />
+                    </label>
+                    <div class="kasir-printer-setting-field">
+                      <label for="kasir-printer-paper-width">{{ translate("Ukuran kertas") }}</label>
+                      <PrinterSettingsSelect
+                        id="kasir-printer-paper-width"
+                        v-model="printerConfigDraft.paperWidth"
+                        :options="printerPaperWidthOptions"
+                        :aria-label="translate('Ukuran kertas')"
+                      />
                     </div>
-                    <fieldset
-                      v-for="copyIndex in printerConfigDraft.copies"
-                      :key="copyIndex"
-                      class="kasir-crew-copy-groups"
+                    <div class="kasir-printer-setting-field">
+                      <label for="kasir-printer-copy-count">{{ translate("Salinan cetakan") }}</label>
+                      <PrinterSettingsSelect
+                        id="kasir-printer-copy-count"
+                        v-model="printerConfigDraft.copies"
+                        :options="printerCopyCountOptions"
+                        :aria-label="translate('Salinan cetakan')"
+                      />
+                    </div>
+                    <div class="kasir-printer-setting-field">
+                      <label for="kasir-printer-output-target">{{ translate("Print ke") }}</label>
+                      <PrinterSettingsSelect
+                        id="kasir-printer-output-target"
+                        v-model="printerConfigDraft.printTo"
+                        :options="printerDestinationOptions"
+                        :aria-label="translate('Print ke')"
+                      />
+                    </div>
+                    <section
+                      v-if="printerConfigDraft.printTo === 'customer'"
+                      class="kasir-printer-copy-formats"
                     >
-                      <legend>{{ translate("Salinan") }} {{ copyIndex }}</legend>
-                      <label v-for="menuGroup in CREW_RECEIPT_MENU_GROUPS" :key="menuGroup">
-                        <input
-                          v-model="printerConfigDraft.crewCopyMenuGroups[copyIndex - 1]"
-                          type="checkbox"
-                          :value="menuGroup"
-                        />
-                        {{ translate(menuGroup) }}
-                      </label>
-                    </fieldset>
-                  </section>
+                      <div>
+                        <h3>{{ translate("Format struk per salinan") }}</h3>
+                        <p>{{ translate("Atur apakah tiap salinan Customer menyertakan QR kritik & saran.") }}</p>
+                      </div>
+                      <div
+                        v-for="copyIndex in printerConfigDraft.copies"
+                        :key="copyIndex"
+                        class="kasir-crew-copy-groups"
+                        role="group"
+                        :aria-label="`${translate('Salinan')} ${copyIndex}`"
+                      >
+                        <div class="kasir-crew-copy-groups-title">
+                          <span class="kasir-crew-copy-groups-number">{{ copyIndex }}</span>
+                          <span>{{ translate("Salinan") }} {{ copyIndex }}</span>
+                        </div>
+                        <div
+                          class="kasir-crew-copy-groups-options"
+                          role="radiogroup"
+                          :aria-label="translate('Format struk customer')"
+                        >
+                          <label
+                            v-for="format in customerReceiptCopyFormatOptions"
+                            :key="format.value"
+                            :class="{ active: printerConfigDraft.customerCopyFormats[copyIndex - 1] === format.value }"
+                          >
+                            <input
+                              v-model="printerConfigDraft.customerCopyFormats[copyIndex - 1]"
+                              type="radio"
+                              :name="`customer-copy-format-${copyIndex}`"
+                              :value="format.value"
+                            />
+                            <span>{{ translate(format.label) }}</span>
+                          </label>
+                        </div>
+                      </div>
+                    </section>
+                    <section
+                      v-if="printerConfigDraft.printTo === 'crew'"
+                      class="kasir-printer-copy-formats"
+                    >
+                      <div>
+                        <h3>{{ translate("Kelompok menu per salinan") }}</h3>
+                        <p>{{ translate("Pilih kategori yang dicetak pada tiap salinan (boleh keduanya).") }}</p>
+                      </div>
+                      <div
+                        v-for="copyIndex in printerConfigDraft.copies"
+                        :key="copyIndex"
+                        class="kasir-crew-copy-groups"
+                        role="group"
+                        :aria-label="`${translate('Salinan')} ${copyIndex}`"
+                      >
+                        <div class="kasir-crew-copy-groups-title">
+                          <span class="kasir-crew-copy-groups-number">{{ copyIndex }}</span>
+                          <span>{{ translate("Salinan") }} {{ copyIndex }}</span>
+                        </div>
+                        <div class="kasir-crew-copy-groups-options">
+                          <label
+                            v-for="menuGroup in configuredMenuGroups"
+                            :key="menuGroup"
+                            :class="{ active: printerConfigDraft.crewCopyMenuGroups[copyIndex - 1].includes(menuGroup) }"
+                          >
+                            <input
+                              v-model="printerConfigDraft.crewCopyMenuGroups[copyIndex - 1]"
+                              type="checkbox"
+                              :value="menuGroup"
+                            />
+                            <span>
+                              {{ translate(menuGroup) }}
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
                 </div>
                 <div class="kasir-printer-settings-preview">
                   <h3>{{ translate("Preview") }} {{ translate(printerPreviewType === "crew" ? "Karyawan" : "Customer") }}</h3>
+                  <div class="kasir-printer-preview-controls">
+                    <div class="kasir-printer-preview-copy-tabs" role="group" :aria-label="translate('Pilih salinan preview')">
+                      <button
+                        v-for="copyIndex in printerConfigDraft.copies"
+                        :key="copyIndex"
+                        type="button"
+                        :aria-label="`${translate('Salinan')} ${copyIndex}`"
+                        :aria-pressed="activePrinterPreviewCopyIndex === copyIndex - 1"
+                        :class="{ active: activePrinterPreviewCopyIndex === copyIndex - 1 }"
+                        @click="printerPreviewCopyIndex = copyIndex - 1"
+                      >#{{ copyIndex }}</button>
+                    </div>
+                    <button
+                      class="kasir-printer-test-button"
+                      type="button"
+                      :disabled="Boolean(printerActionPending) || (printerConfigDraft.printTo !== 'customer' && printerConfigDraft.printTo !== 'crew')"
+                      @click="testPrintPrinterCopy"
+                    >
+                      {{ translate(printerActionPending === "test" ? "Mencetak test print..." : "Test Print Salinan") }}
+                    </button>
+                  </div>
+                  <p v-if="printerTestError" class="kasir-printer-test-message error" role="alert">
+                    {{ printerTestError }}
+                  </p>
+                  <p v-else-if="printerTestStatus" class="kasir-printer-test-message" role="status">
+                    {{ printerTestStatus }}
+                  </p>
                   <article
                     class="kasir-printer-preview-paper"
+                    :class="{ 'kasir-printer-customer-preview-paper': printerPreviewType === 'customer' }"
                     :style="{ width: `${printerPreviewWidth}px` }"
                   >
                     <header
@@ -6381,6 +6905,10 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       class="kasir-printer-preview-header"
                       :class="{ 'kasir-printer-preview-crew-brand': printerPreviewType === 'crew' }"
                     >
+                      <b
+                        v-if="printerPreviewType === 'crew'"
+                        class="kasir-printer-preview-order-number"
+                      >#{{ printerPreviewOrder.displayOrderNumber }}</b>
                       <img
                         v-if="printerPreviewType === 'crew' ? crewReceiptLogoUrl : outletReceiptLogoUrl"
                         class="kasir-printer-preview-logo"
@@ -6388,7 +6916,9 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                         :alt="resolvedOutletBranding.name"
                       />
                       <strong>{{ resolvedOutletBranding.name }}</strong>
-                      <template v-if="printerPreviewType === 'customer'">
+                      <template
+                        v-if="printerPreviewType === 'customer'"
+                      >
                         <span v-if="resolvedOutletBranding.tagline">{{ resolvedOutletBranding.tagline }}</span>
                         <span v-if="resolvedOutletBranding.address">{{ resolvedOutletBranding.address }}</span>
                         <span v-if="resolvedOutletBranding.phone">{{ resolvedOutletBranding.phone }}</span>
@@ -6397,13 +6927,17 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                       </template>
                     </header>
                     <dl class="kasir-printer-preview-meta">
-                      <div v-if="printerPreviewType === 'crew'">
-                        <dt>{{ translate("Nomor Pesanan:") }}</dt><dd>#{{ printerPreviewOrder.displayOrderNumber }}</dd>
-                      </div>
-                      <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
-                      <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
-                      <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
-                      <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ translate(printerPreviewOrder.orderType) }}</dd></div>
+                      <template v-if="printerPreviewType === 'customer'">
+                        <div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(printerPreviewOrder.createdAt) }}</dd></div>
+                        <div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(printerPreviewOrder.createdAt) }}</dd></div>
+                        <div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ printerPreviewOrder.customerName }}</dd></div>
+                        <div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ translate(printerPreviewOrder.orderType) }}</dd></div>
+                      </template>
+                      <template v-else>
+                        <div><dd>{{ translate(printerPreviewOrder.orderType) }}</dd></div>
+                        <div><dd>{{ printerPreviewOrder.customerName }}</dd></div>
+                        <div><dd>{{ crewReceiptDateTime(printerPreviewOrder) }}</dd></div>
+                      </template>
                     </dl>
                     <div class="kasir-printer-preview-items">
                       <article
@@ -6447,170 +6981,229 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                         <span v-if="resolvedOutletBranding.footer">{{ resolvedOutletBranding.footer }}</span>
                         <span v-if="resolvedOutletBranding.wifi">{{ translate("Kata sandi Wi-Fi:") }} {{ resolvedOutletBranding.wifi }}</span>
                         <span v-if="resolvedOutletBranding.instagram">Instagram: {{ resolvedOutletBranding.instagram }}</span>
-                        <img
-                          v-if="outletReceiptQrUrl"
-                          :src="outletReceiptQrUrl"
-                          :alt="translate('QR code Saran & Kritik')"
-                        />
-                        <strong>{{ translate("Saran & Kritik") }}</strong>
-                        <p>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</p>
+                        <template v-if="printerPreviewCustomerCopyFormat === CUSTOMER_RECEIPT_COPY_FORMATS.FEEDBACK">
+                          <img
+                            v-if="outletReceiptQrUrl"
+                            :src="outletReceiptQrUrl"
+                            :alt="translate('QR code Saran & Kritik')"
+                          />
+                          <strong>{{ translate("Saran & Kritik") }}</strong>
+                          <p>{{ translate("Pendapat anda sangat berarti bagi kami ^_^") }}</p>
+                        </template>
                         <b>**{{ translate("BERHASIL") }}**</b>
+                        <span v-if="resolvedOutletBranding.receiptLayouts.customer.customText">
+                          {{ resolvedOutletBranding.receiptLayouts.customer.customText }}
+                        </span>
                       </footer>
                     </template>
                   </article>
                 </div>
               </div>
-            <section class="kasir-printer-shift-section">
-              <div class="kasir-shift-print-heading">
-                <div>
-                  <h4>{{ translate("Cetak Rekap Shift") }}</h4>
-                  <p>{{ translate("Aktifkan pada printer ini untuk mencetak rekap shift.") }}</p>
-                </div>
-                <div class="kasir-shift-print-toggles">
-                  <button
-                    type="button"
-                    :class="{ active: printerConfigDraft.shiftPrintEnabled }"
-                    :aria-pressed="printerConfigDraft.shiftPrintEnabled"
-                    :disabled="printerConfigDraft.shiftPrintEnabled || !nativeBluetoothPrinting || (!printerConfigDraft.shiftPrintEnabled && anotherPrinterHasShiftPrintEnabled(selectedPrinter.address))"
-                    @click="saveShiftPrintSettings({ shiftPrintEnabled: true })"
-                  >
-                    {{ translate("Aktifkan") }}
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: !printerConfigDraft.shiftPrintEnabled }"
-                    :aria-pressed="!printerConfigDraft.shiftPrintEnabled"
-                    :disabled="!printerConfigDraft.shiftPrintEnabled"
-                    @click="saveShiftPrintSettings({ shiftPrintEnabled: false })"
-                  >
-                    {{ translate("Nonaktifkan") }}
-                  </button>
-                </div>
-              </div>
-              <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
-                {{ translate("Cetak End Shift hanya tersedia pada perangkat ini.") }}
-              </p>
-              <p
-                v-else-if="!printerConfigDraft.shiftPrintEnabled && anotherPrinterHasShiftPrintEnabled(selectedPrinter.address)"
-                class="kasir-shift-preview-error"
-              >
-                {{ translate("Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.") }}
-              </p>
-              <div v-if="printerConfigDraft.shiftPrintEnabled" class="kasir-shift-preview-section">
-                <div class="kasir-shift-print-content">
-                  <div class="kasir-shift-print-fields">
-                    <label>{{ translate("Salinan cetakan") }}
-                      <select
-                        v-model.number="printerConfigDraft.shiftPrintCopies"
-                        @change="saveShiftPrintSettings({ shiftPrintCopies: Number($event.target.value) })"
-                      >
-                        <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} {{ translate("kali") }}</option>
-                      </select>
-                    </label>
-                    <label>{{ translate("Ukuran kertas") }}
-                      <select
-                        v-model.number="printerConfigDraft.shiftPrintPaperWidth"
-                        @change="saveShiftPrintSettings({ shiftPrintPaperWidth: Number($event.target.value) })"
-                      >
-                        <option :value="58">58 mm</option>
-                        <option :value="75">75 mm</option>
-                        <option :value="80">80 mm</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div class="kasir-shift-preview-heading">
-                    <div>
-                      <h4>{{ translate("Preview Nota Rekap Shift") }}</h4>
-                      <p>{{ translate(shiftReceiptPreview.isSample ? "Contoh lengkap dengan data simulasi, bukan transaksi sebenarnya." : "Contoh menggunakan data shift yang dipilih.") }}</p>
+            </section>
+            <section
+              v-else-if="printerSettingsActiveTab === 'reports'"
+              class="kasir-printer-reports-panel"
+              role="tabpanel"
+              aria-labelledby="kasir-printer-reports-tab"
+            >
+              <div class="kasir-printer-reports-layout">
+                <div class="kasir-printer-report-settings">
+                  <section class="kasir-printer-report-card kasir-printer-shift-section">
+                    <header class="kasir-printer-report-heading">
+                      <span class="kasir-printer-report-icon shift" aria-hidden="true">
+                        <ReceiptText />
+                      </span>
+                      <div>
+                        <h4>{{ translate("Cetak Rekap Shift") }}</h4>
+                        <p>{{ translate("Aktifkan pada printer ini untuk mencetak rekap shift.") }}</p>
+                      </div>
+                      <label class="kasir-printer-toggle" :aria-label="translate('Cetak Rekap Shift')">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          :checked="printerConfigDraft.shiftPrintEnabled"
+                          :aria-checked="printerConfigDraft.shiftPrintEnabled"
+                          :disabled="!nativeBluetoothPrinting || (!printerConfigDraft.shiftPrintEnabled && anotherPrinterHasShiftPrintEnabled(selectedPrinter.address))"
+                          @change="saveShiftPrintSettings({ shiftPrintEnabled: $event.target.checked })"
+                        />
+                        <span aria-hidden="true"></span>
+                      </label>
+                    </header>
+                    <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
+                      {{ translate("Cetak End Shift hanya tersedia pada perangkat ini.") }}
+                    </p>
+                    <p
+                      v-else-if="!printerConfigDraft.shiftPrintEnabled && anotherPrinterHasShiftPrintEnabled(selectedPrinter.address)"
+                      class="kasir-shift-preview-error"
+                    >
+                      {{ translate("Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.") }}
+                    </p>
+                    <div v-if="printerConfigDraft.shiftPrintEnabled" class="kasir-shift-preview-section">
+                      <div class="kasir-shift-print-fields">
+                        <label>{{ translate("Salinan cetakan") }}
+                          <select
+                            v-model.number="printerConfigDraft.shiftPrintCopies"
+                            @change="saveShiftPrintSettings({ shiftPrintCopies: Number($event.target.value) })"
+                          >
+                            <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} {{ translate("kali") }}</option>
+                          </select>
+                        </label>
+                        <label>{{ translate("Ukuran kertas") }}
+                          <select
+                            v-model.number="printerConfigDraft.shiftPrintPaperWidth"
+                            @change="saveShiftPrintSettings({ shiftPrintPaperWidth: Number($event.target.value) })"
+                          >
+                            <option :value="58">58 mm</option>
+                            <option :value="75">75 mm</option>
+                            <option :value="80">80 mm</option>
+                          </select>
+                        </label>
+                      </div>
                     </div>
-                  </div>
-                  <ShiftReceiptPreview
-                    :outlet-branding="resolvedOutletBranding"
-                    :receipt="shiftReceiptPreview"
-                    :max-width="shiftReceiptPreviewMaxWidth"
-                    :format-rupiah="formatRupiah"
-                    :format-timestamp="formatTimestamp"
-                    :shift-payment-sales-total="shiftPaymentSalesTotal"
-                  />
-                </div>
-              </div>
-            </section>
-            <section class="kasir-printer-shift-section">
-              <div class="kasir-shift-print-heading">
-                <div>
-                  <h4>{{ translate("Cetak Refund") }}</h4>
-                  <p>{{ translate("Pilih satu printer untuk mencetak nota refund.") }}</p>
-                </div>
-                <div class="kasir-shift-print-toggles">
-                  <button
-                    type="button"
-                    :class="{ active: printerConfigDraft.refundPrintEnabled }"
-                    :aria-pressed="printerConfigDraft.refundPrintEnabled"
-                    :disabled="printerConfigDraft.refundPrintEnabled || !nativeBluetoothPrinting || (!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address))"
-                    @click="saveRefundPrintSettings({ refundPrintEnabled: true })"
-                  >
-                    {{ translate("Aktifkan") }}
-                  </button>
-                  <button
-                    type="button"
-                    :class="{ active: !printerConfigDraft.refundPrintEnabled }"
-                    :aria-pressed="!printerConfigDraft.refundPrintEnabled"
-                    :disabled="!printerConfigDraft.refundPrintEnabled"
-                    @click="saveRefundPrintSettings({ refundPrintEnabled: false })"
-                  >
-                    {{ translate("Nonaktifkan") }}
-                  </button>
-                </div>
-              </div>
-              <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
-                {{ translate("Cetak Refund hanya tersedia pada perangkat ini.") }}
-              </p>
-              <p
-                v-else-if="!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address)"
-                class="kasir-shift-preview-error"
-              >
-                {{ translate("Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.") }}
-              </p>
-              <div v-if="printerConfigDraft.refundPrintEnabled" class="kasir-shift-preview-section">
-                <div class="kasir-shift-print-fields">
-                  <label>{{ translate("Salinan cetakan") }}
-                    <select
-                      v-model.number="printerConfigDraft.refundPrintCopies"
-                      @change="saveRefundPrintSettings({ refundPrintCopies: Number($event.target.value) })"
+                  </section>
+                  <section class="kasir-printer-report-card kasir-printer-refund-section">
+                    <header class="kasir-printer-report-heading">
+                      <span class="kasir-printer-report-icon refund" aria-hidden="true">
+                        <RefreshCw />
+                      </span>
+                      <div>
+                        <h4>{{ translate("Cetak Refund") }}</h4>
+                        <p>{{ translate("Pilih satu printer untuk mencetak nota refund.") }}</p>
+                      </div>
+                      <label class="kasir-printer-toggle" :aria-label="translate('Cetak Refund')">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          :checked="printerConfigDraft.refundPrintEnabled"
+                          :aria-checked="printerConfigDraft.refundPrintEnabled"
+                          :disabled="!nativeBluetoothPrinting || (!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address))"
+                          @change="saveRefundPrintSettings({ refundPrintEnabled: $event.target.checked })"
+                        />
+                        <span aria-hidden="true"></span>
+                      </label>
+                    </header>
+                    <p v-if="!nativeBluetoothPrinting" class="kasir-shift-preview-error">
+                      {{ translate("Cetak Refund hanya tersedia pada perangkat ini.") }}
+                    </p>
+                    <p
+                      v-else-if="!printerConfigDraft.refundPrintEnabled && anotherPrinterHasRefundPrintEnabled(selectedPrinter.address)"
+                      class="kasir-shift-preview-error"
                     >
-                      <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
-                    </select>
-                  </label>
-                  <label>{{ translate("Ukuran kertas") }}
-                    <select
-                      v-model.number="printerConfigDraft.refundPrintPaperWidth"
-                      @change="saveRefundPrintSettings({ refundPrintPaperWidth: Number($event.target.value) })"
-                    >
-                      <option :value="58">58 mm</option>
-                      <option :value="75">75 mm</option>
-                      <option :value="80">80 mm</option>
-                    </select>
-                  </label>
+                      {{ translate("Printer lain sudah aktif. Nonaktifkan printer tersebut sebelum mengaktifkan printer ini.") }}
+                    </p>
+                    <div v-if="printerConfigDraft.refundPrintEnabled" class="kasir-shift-preview-section">
+                      <div class="kasir-shift-print-fields">
+                        <label>{{ translate("Salinan cetakan") }}
+                          <select
+                            v-model.number="printerConfigDraft.refundPrintCopies"
+                            @change="saveRefundPrintSettings({ refundPrintCopies: Number($event.target.value) })"
+                          >
+                            <option v-for="copies in 5" :key="copies" :value="copies">{{ copies }} kali</option>
+                          </select>
+                        </label>
+                        <label>{{ translate("Ukuran kertas") }}
+                          <select
+                            v-model.number="printerConfigDraft.refundPrintPaperWidth"
+                            @change="saveRefundPrintSettings({ refundPrintPaperWidth: Number($event.target.value) })"
+                          >
+                            <option :value="58">58 mm</option>
+                            <option :value="75">75 mm</option>
+                            <option :value="80">80 mm</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  </section>
                 </div>
-              </div>
-              <div class="kasir-shift-preview-section">
-                <div class="kasir-shift-preview-heading">
-                  <div>
-                    <h4>{{ translate("Preview Nota Refund") }}</h4>
-                    <p>{{ translate("Contoh nota refund dengan format dan ukuran kertas printer ini.") }}</p>
+                <aside class="kasir-printer-report-previews">
+                  <div
+                    class="kasir-printer-preview-copy-tabs kasir-printer-report-preview-type-tabs"
+                    role="tablist"
+                    :aria-label="translate('Pilih jenis preview')"
+                  >
+                    <button
+                      id="kasir-printer-shift-preview-tab"
+                      type="button"
+                      role="tab"
+                      aria-controls="kasir-printer-shift-preview-panel"
+                      :aria-selected="printerReportPreviewType === 'shift'"
+                      :class="{ active: printerReportPreviewType === 'shift' }"
+                      @click="selectPrinterReportPreview('shift')"
+                    >{{ translate("Rekap Shift") }}</button>
+                    <button
+                      id="kasir-printer-refund-preview-tab"
+                      type="button"
+                      role="tab"
+                      aria-controls="kasir-printer-refund-preview-panel"
+                      :aria-selected="printerReportPreviewType === 'refund'"
+                      :class="{ active: printerReportPreviewType === 'refund' }"
+                      @click="selectPrinterReportPreview('refund')"
+                    >{{ translate("Refund") }}</button>
                   </div>
-                </div>
-                <RefundReceiptPreview
-                  :outlet-branding="resolvedOutletBranding"
-                  :order="refundReceiptPreviewOrder"
-                  :max-width="refundReceiptPreviewMaxWidth"
-                  :format-rupiah="formatRupiah"
-                  :show-item-charges="true"
-                />
+                  <header class="kasir-printer-report-preview-heading">
+                    <div>
+                      <h4>{{ translate(printerReportPreviewType === "shift" ? "Preview Nota Rekap Shift" : "Preview Nota Refund") }}</h4>
+                      <p>{{ translate(printerReportPreviewType === "shift"
+                        ? (shiftReceiptPreview.isSample ? "Contoh lengkap dengan data simulasi, bukan transaksi sebenarnya." : "Contoh menggunakan data shift yang dipilih.")
+                        : "Contoh nota refund dengan format dan ukuran kertas printer ini.") }}</p>
+                    </div>
+                    <button
+                      class="kasir-printer-test-button"
+                      type="button"
+                      :disabled="Boolean(printerActionPending)"
+                      @click="testPrintReportReceipt(printerReportPreviewType)"
+                    >
+                      {{ translate(printerActionPending
+                        ? "Mencetak..."
+                        : printerReportPreviewType === "shift" ? "Test Print Rekap Shift" : "Test Print Refund") }}
+                    </button>
+                  </header>
+                  <p v-if="printerReportTestError" class="kasir-printer-report-test-message error" role="alert">
+                    {{ printerReportTestError }}
+                  </p>
+                  <p v-else-if="printerReportTestStatus" class="kasir-printer-report-test-message" role="status">
+                    {{ printerReportTestStatus }}
+                  </p>
+                  <section
+                    v-if="printerReportPreviewType === 'shift'"
+                    id="kasir-printer-shift-preview-panel"
+                    class="kasir-printer-report-preview-panel"
+                    role="tabpanel"
+                    aria-labelledby="kasir-printer-shift-preview-tab"
+                  >
+                    <ShiftReceiptPreview
+                      :outlet-branding="resolvedOutletBranding"
+                      :receipt="shiftReceiptPreview"
+                      :max-width="shiftReceiptPreviewMaxWidth"
+                      :format-rupiah="formatRupiah"
+                      :format-timestamp="formatTimestamp"
+                      :shift-payment-sales-total="shiftPaymentSalesTotal"
+                    />
+                  </section>
+                  <section
+                    v-else
+                    id="kasir-printer-refund-preview-panel"
+                    class="kasir-printer-report-preview-panel"
+                    role="tabpanel"
+                    aria-labelledby="kasir-printer-refund-preview-tab"
+                  >
+                    <RefundReceiptPreview
+                      :outlet-branding="resolvedOutletBranding"
+                      :order="refundReceiptPreviewOrder"
+                      :max-width="refundReceiptPreviewMaxWidth"
+                      :format-rupiah="formatRupiah"
+                      :show-item-charges="true"
+                    />
+                  </section>
+                </aside>
               </div>
             </section>
-            </section>
-            <section class="kasir-printer-delay-section" aria-labelledby="kasir-printer-delay-title">
+            <section
+              v-else
+              class="kasir-printer-delay-section"
+              role="tabpanel"
+              aria-labelledby="kasir-printer-delay-tab"
+            >
               <div class="kasir-printer-section-heading">
                 <h3 id="kasir-printer-delay-title">{{ translate("Delay Cetak") }}</h3>
                 <p>{{ translate("Atur jeda secara terpisah untuk setiap jenis struk.") }}</p>
@@ -6625,26 +7218,16 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
                     <h4>{{ translate(delayType.label) }}</h4>
                     <p>{{ translate("Jeda hanya berlaku di antara salinan struk ini.") }}</p>
                   </div>
-                  <div class="kasir-shift-print-toggles">
-                    <button
-                      type="button"
-                      :class="{ active: printerConfigDraft.copyDelays[delayType.key].enabled }"
-                      :aria-pressed="printerConfigDraft.copyDelays[delayType.key].enabled"
-                      :disabled="printerConfigDraft.copyDelays[delayType.key].enabled"
-                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: true })"
-                    >
-                      {{ translate("Aktifkan") }}
-                    </button>
-                    <button
-                      type="button"
-                      :class="{ active: !printerConfigDraft.copyDelays[delayType.key].enabled }"
-                      :aria-pressed="!printerConfigDraft.copyDelays[delayType.key].enabled"
-                      :disabled="!printerConfigDraft.copyDelays[delayType.key].enabled"
-                      @click="savePrinterCopyDelaySettings(delayType.key, { enabled: false })"
-                    >
-                      {{ translate("Nonaktifkan") }}
-                    </button>
-                  </div>
+                  <label class="kasir-printer-toggle" :aria-label="translate(delayType.label)">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      :checked="printerConfigDraft.copyDelays[delayType.key].enabled"
+                      :aria-checked="printerConfigDraft.copyDelays[delayType.key].enabled"
+                      @change="savePrinterCopyDelaySettings(delayType.key, { enabled: $event.target.checked })"
+                    />
+                    <span aria-hidden="true"></span>
+                  </label>
                 </div>
                 <div
                   v-if="printerConfigDraft.copyDelays[delayType.key].enabled"
@@ -6756,42 +7339,64 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         <div v-if="showOpenOrders" class="kasir-customization-overlay" @click.self="showOpenOrders = false">
           <section class="kasir-customization-dialog kasir-open-orders-dialog" role="dialog" aria-modal="true" aria-labelledby="kasir-open-orders-title">
             <header class="kasir-open-orders-heading">
+              <span class="kasir-open-orders-heading-icon" aria-hidden="true">
+                <Bookmark :size="24" :stroke-width="2" />
+              </span>
               <div>
-                <h2 id="kasir-open-orders-title">{{ translate("Order berjalan") }}</h2>
-                <p>{{ translate("Simpan pesanan sementara atau lanjutkan bill yang sudah ada.") }}</p>
+                <h2 id="kasir-open-orders-title">{{ translate("Daftar Pesanan Tersimpan") }}</h2>
+                <p>{{ translate("Pilih pesanan untuk dilanjutkan atau hapus jika dibatalkan.") }}</p>
               </div>
               <button type="button" :aria-label="translate('Tutup daftar order')" @click="showOpenOrders = false">×</button>
             </header>
-            <div class="kasir-open-orders-primary-actions">
-              <button
-                type="button"
-                class="kasir-checkout"
-                :disabled="!cart.length || checkingOut"
-                @click="parkCurrentOrder"
-              >
-                {{ translate("Simpan keranjang sebagai order berjalan") }}
-              </button>
+            <button
+              v-if="cart.length"
+              type="button"
+              class="kasir-open-orders-save"
+              :disabled="checkingOut"
+              @click="parkCurrentOrder"
+            >
+              {{ translate("Simpan keranjang sebagai order berjalan") }}
+            </button>
+            <div class="kasir-open-orders-list">
+              <p v-if="!openOrders.length" class="kasir-empty">{{ translate("Belum ada order berjalan di perangkat ini.") }}</p>
+              <article v-for="order in openOrders" :key="order.id" class="kasir-open-order">
+                <div class="kasir-open-order-topline">
+                  <span class="kasir-open-order-number">{{ openOrderNumber(order) }}</span>
+                  <span class="kasir-open-order-type">{{ order.orderType || translate("Belum ada jenis") }}</span>
+                  <span class="kasir-open-order-clock">
+                    <Clock3 :size="15" :stroke-width="1.8" />
+                    {{ openOrderElapsed(order.createdAt) }}
+                  </span>
+                </div>
+                <strong class="kasir-open-order-customer">{{ order.customerName || "-" }}</strong>
+                <div class="kasir-open-order-items">
+                  <div v-for="(item, itemIndex) in order.items" :key="`${order.id}-${item.cartItemId || item.id || itemIndex}`">
+                    <span>{{ item.quantity }}x {{ item.name }}</span>
+                    <strong>{{ formatRupiah(item.price * item.quantity) }}</strong>
+                  </div>
+                </div>
+                <div class="kasir-open-order-total">
+                  <span>{{ translate("Total Tagihan") }}</span>
+                  <strong>{{ formatRupiah(order.items.reduce((sum, item) => sum + item.price * item.quantity, 0)) }}</strong>
+                </div>
+                <div class="kasir-open-order-actions">
+                  <button type="button" class="cancel" @click="removeOpenOrder(order.id)">{{ translate("Hapus") }}</button>
+                  <button type="button" class="kasir-open-order-open-bill" @click="resumeOpenOrder(order, true)">{{ translate("Open bill") }}</button>
+                  <button type="button" class="kasir-open-order-resume" @click="resumeOpenOrder(order)">{{ translate("Muat ke Kasir") }}</button>
+                </div>
+              </article>
+            </div>
+            <footer class="kasir-open-orders-footer">
               <button
                 type="button"
                 class="kasir-new-order"
                 :disabled="checkingOut"
                 @click="startNewOrder"
               >
-                {{ translate("Pesanan Baru") }}
+                + {{ translate("Pesanan Pelanggan Baru") }}
               </button>
-            </div>
-            <p v-if="!openOrders.length" class="kasir-empty">{{ translate("Belum ada order berjalan di perangkat ini.") }}</p>
-            <article v-for="order in openOrders" :key="order.id" class="kasir-open-order">
-              <div>
-                <strong>{{ order.customerName || "-" }}</strong>
-                <small>{{ order.items.length }} {{ translate("baris") }} · {{ formatTimestamp(order.createdAt) }} · {{ formatRupiah(order.items.reduce((sum, item) => sum + item.price * item.quantity, 0)) }}</small>
-              </div>
-              <div class="kasir-open-order-actions">
-                <button type="button" @click="resumeOpenOrder(order)">{{ translate("Lanjutkan") }}</button>
-                <button type="button" @click="resumeOpenOrder(order, true)">{{ translate("Open bill") }}</button>
-                <button type="button" class="cancel" @click="removeOpenOrder(order.id)">{{ translate("Hapus") }}</button>
-              </div>
-            </article>
+              <button type="button" class="kasir-open-orders-close" @click="showOpenOrders = false">{{ translate("Tutup") }}</button>
+            </footer>
           </section>
         </div>
       </Transition>
@@ -6817,29 +7422,24 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
         </header>
         <dl
           v-if="crewReceiptSectionVisible('orderNumber')"
-          class="kasir-crew-print-meta"
+          class="kasir-crew-print-meta kasir-crew-print-order-number"
           :style="crewReceiptSectionStyle('orderNumber')"
-        ><div><dt>{{ translate("Nomor Pesanan:") }}</dt><dd>#{{ crewCopy.displayOrderNumber ?? crewCopy.orderId ?? "—" }}</dd></div></dl>
-        <dl
-          v-if="crewReceiptSectionVisible('date')"
-          class="kasir-crew-print-meta"
-          :style="crewReceiptSectionStyle('date')"
-        ><div><dt>{{ translate("Tanggal") }}</dt><dd>{{ formatReceiptDate(crewCopy.createdAt) }}</dd></div></dl>
-        <dl
-          v-if="crewReceiptSectionVisible('time')"
-          class="kasir-crew-print-meta"
-          :style="crewReceiptSectionStyle('time')"
-        ><div><dt>{{ translate("Waktu") }}</dt><dd>{{ formatReceiptTime(crewCopy.createdAt) }}</dd></div></dl>
-        <dl
-          v-if="crewReceiptSectionVisible('customer')"
-          class="kasir-crew-print-meta"
-          :style="crewReceiptSectionStyle('customer')"
-        ><div><dt>{{ translate("Pelanggan") }}</dt><dd>{{ formatReceiptCustomerName(crewCopy) || translate("Pelanggan") }}</dd></div></dl>
+        ><div><dd>#{{ crewCopy.displayOrderNumber ?? crewCopy.orderId ?? "—" }}</dd></div></dl>
         <dl
           v-if="crewReceiptSectionVisible('orderType')"
           class="kasir-crew-print-meta"
           :style="crewReceiptSectionStyle('orderType')"
-        ><div><dt>{{ translate("Jenis pesanan") }}</dt><dd>{{ crewCopy.orderType || translate("Jenis belum dipilih") }}</dd></div></dl>
+        ><div><dd>{{ crewCopy.orderType || translate("Jenis belum dipilih") }}</dd></div></dl>
+        <dl
+          v-if="crewReceiptSectionVisible('customer')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('customer')"
+        ><div><dd>{{ formatReceiptCustomerName(crewCopy) || translate("Pelanggan") }}</dd></div></dl>
+        <dl
+          v-if="crewReceiptSectionVisible('date') || crewReceiptSectionVisible('time')"
+          class="kasir-crew-print-meta"
+          :style="crewReceiptSectionStyle('dateTime')"
+        ><div><dd>{{ crewReceiptDateTime(crewCopy) }}</dd></div></dl>
         <section
           v-if="crewReceiptSectionVisible('items')"
           class="kasir-crew-print-items"
@@ -7192,4 +7792,1173 @@ watch([shiftHistoryFilter, shiftHistoryDate], () => {
   </main>
 </template>
 
-<style scoped> .kasir-startup-page {   --kasir-primary: #16735f;   --kasir-primary-dark: #105d4d;   --kasir-soft: #e8f4f0;   --kasir-border: #dfe7e6;   --kasir-ink: #172a33;   --kasir-muted: #6b7b82;   display: flex;   min-height: 100vh;   flex-direction: column;   padding: clamp(16px, 2.4vw, 36px);   background: linear-gradient(160deg, rgba(216, 238, 230, .65), transparent 34rem), #f6f8f7;   color: var(--kasir-ink); } .kasir-startup-header { display: flex; width: min(100%, 1100px); align-items: center; justify-content: space-between; gap: 16px; margin: 0 auto; } .kasir-startup-logo { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; } .kasir-default-logo { object-fit: cover; object-position: center; } .kasir-startup-card { width: min(100%, 460px); margin: auto; padding: clamp(22px, 5vw, 36px); border: 1px solid var(--kasir-border); border-radius: 16px; background: #fff; box-shadow: 0 18px 55px rgb(23 42 51 / 9%); } .kasir-startup-card form, .kasir-startup-progress, .kasir-startup-error { display: grid; gap: 14px; } .kasir-startup-card h2 { margin: 0; font-size: 23px; } .kasir-startup-card p { margin: 0; color: var(--kasir-muted); font-size: 14px; line-height: 1.5; } .kasir-startup-card label { display: grid; gap: 7px; color: var(--kasir-ink); font-size: 13px; font-weight: 700; } .kasir-startup-card input { min-height: 46px; padding: 9px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; color: var(--kasir-ink); font: inherit; } .kasir-startup-card .kasir-currency-field:focus-within { outline: 3px solid rgb(22 115 95 / 22%); border-color: var(--kasir-primary); } .kasir-startup-card .kasir-currency-field input:focus-visible { outline: none; } .kasir-startup-card .kasir-checkout { width: 100%; } .kasir-startup-progress { justify-items: center; text-align: center; } .kasir-startup-progress p { min-height: 21px; } .kasir-progress-track { width: 100%; height: 10px; overflow: hidden; border-radius: 99px; background: #e8eeec; } .kasir-progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--kasir-primary); transition: width .25s ease; } .kasir-startup-progress > strong { color: var(--kasir-primary-dark); font-size: 13px; } .kasir-startup-spinner { width: 34px; height: 34px; border: 3px solid var(--kasir-soft); border-top-color: var(--kasir-primary); border-radius: 50%; animation: kasir-startup-spin .8s linear infinite; } .kasir-startup-error .kasir-checkout { margin-top: 4px; } @keyframes kasir-startup-spin { to { transform: rotate(360deg); } }  .kasir-page {   --kasir-primary: #16735f;   --kasir-primary-dark: #105d4d;   --kasir-soft: #e8f4f0;   --kasir-border: #dfe7e6;   --kasir-ink: #172a33;   --kasir-muted: #6b7b82;   display: grid;   grid-template-columns: 92px minmax(0, 1fr);   min-height: 100vh;   padding: 0;   background:     linear-gradient(160deg, rgba(216, 238, 230, 0.65), transparent 34rem),     #f3f6f7;   color: var(--kasir-ink); }  .kasir-subheading, .kasir-menu-title {   display: flex;   align-items: center;   justify-content: space-between;   gap: 16px; }  .kasir-sidebar {   position: sticky;   top: 8px;   align-self: start;   display: flex;   height: calc(100vh - 16px);   height: calc(100dvh - 16px);   min-height: 0;   flex-direction: column;   align-items: center;   gap: 14px;   padding: 16px 10px;   margin: 8px 0 8px 8px;   border: 1px solid var(--kasir-border);   border-radius: 16px;   background: #fff;   overflow: hidden; }  .kasir-sidebar-logo {   width: 68px;   height: 60px;   flex: 0 0 auto;   object-fit: contain; } .kasir-sidebar-nav {   display: grid;   width: 100%;   min-width: 0;   min-height: 0;   flex: 1 1 auto;   grid-template-columns: minmax(0, 1fr);   align-content: start;   gap: 10px;   overflow-y: auto;   overscroll-behavior: contain;   scrollbar-width: none; } .kasir-sidebar-nav::-webkit-scrollbar { display: none; } .kasir-sidebar-link {   position: relative;   display: flex;   width: 100%;   min-width: 0;   min-height: 62px;   flex-direction: column;   align-items: center;   justify-content: center;   gap: 4px;   padding: 5px 3px;   border: 1px solid transparent;   border-radius: 14px;   background: transparent;   color: var(--kasir-ink);   cursor: pointer;   font: inherit;   font-size: 10px;   font-weight: 700;   line-height: 1.15;   text-align: center; } .kasir-sidebar-link::before {   position: absolute;   top: 50%;   left: -7px;   width: 3px;   height: 24px;   border-radius: 99px;   background: transparent;   content: "";   transform: translateY(-50%); } .kasir-sidebar-link > span:last-child { max-width: 100%; overflow-wrap: anywhere; } .kasir-sidebar-icon { font-size: 19px; line-height: 1; } .kasir-sidebar-link:hover, .kasir-sidebar-link.active { color: var(--kasir-primary-dark); } .kasir-sidebar-link.active::before { background: var(--kasir-primary); } .kasir-sidebar-link:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 2px; } .kasir-sidebar-end-shift {   width: 100%;   min-height: 56px;   margin-top: auto;   padding: 6px 3px;   border: 1px solid #f0c9c6;   border-radius: 9px;   background: #fff0ef;   color: #9f3430;   cursor: pointer;   font: inherit;   font-size: 10px;   font-weight: 800;   line-height: 1.2;   overflow-wrap: anywhere; } .kasir-sidebar-end-shift:disabled { cursor: not-allowed; opacity: .55; } .kasir-sidebar .kasir-language-control { margin-top: 2px; } .kasir-main-content {   display: flex;   min-width: 0;   min-height: 100vh;   flex-direction: column;   padding: clamp(10px, 1.5vw, 20px); } .kasir-payment-toolbar { flex: 0 0 auto; margin-bottom: 12px; } .kasir-language-control { position: relative; display: inline-flex; align-items: center; color: #33464d; } .kasir-language-control::after { position: absolute; right: 3px; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; pointer-events: none; transform: translateY(-2px) rotate(45deg); } .kasir-language-control select { min-height: 34px; padding: 4px 17px 4px 2px; appearance: none; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 700; transition: color 150ms ease; } .kasir-language-control:hover { color: var(--kasir-primary); } .kasir-language-control select:focus-visible { outline: 0; text-decoration: underline; text-underline-offset: 4px; } .kasir-language-control select:disabled { cursor: wait; opacity: .6; } .kasir-payment-header-back { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; } .kasir-payment-header-back:disabled { cursor: not-allowed; opacity: .55; } .kasir-categories { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-categories {   width: 100%;   flex-wrap: nowrap;   overflow-x: auto;   overflow-y: hidden;   overscroll-behavior-x: contain;   scrollbar-width: thin; } .kasir-categories button { flex: 0 0 auto; white-space: nowrap; } .kasir-categories button, .kasir-refresh, .kasir-logout {   min-height: 38px;   padding: 8px 13px;   border: 1px solid var(--kasir-border);   border-radius: 20px;   background: #fff;   color: var(--kasir-ink); } .kasir-categories button.active, .kasir-order-type button.active {   border-color: var(--kasir-primary);   background: var(--kasir-primary);   color: white; } .kasir-logout { border-color: transparent; background: var(--kasir-soft); color: var(--kasir-primary-dark); font-weight: 700; } .kasir-logout:hover { background: #d7eee6; } .kasir-notice { margin: 12px 0; padding: 11px 13px; border-radius: 9px; font-size: 13px; } .kasir-notice.error { background: #fff0ef; color: #9f3430; } .kasir-notice.success { background: #eff6f4; color: #31574e; } .kasir-offline-notice { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: -6px 0 16px; padding: 12px 14px; border: 1px solid #efcf9b; border-radius: 10px; background: #fff8e9; color: #73531b; } .kasir-offline-notice > div { display: grid; gap: 3px; } .kasir-offline-notice span { font-size: 13px; line-height: 1.4; } .kasir-offline-notice button { flex: 0 0 auto; min-height: 38px; padding: 8px 12px; border: 1px solid #d5b875; border-radius: 8px; background: #fff; color: #634714; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; } .kasir-offline-notice button:disabled { cursor: wait; opacity: .6; } .kasir-layout { display: grid; min-height: calc(100vh - 145px); grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: stretch; } .kasir-menu, .kasir-cart, .kasir-orders {   min-width: 0;   padding: 18px;   border: 1px solid var(--kasir-border);   border-radius: 14px;   background: #fff; } .kasir-stock-page { display: grid; align-content: start; gap: 16px; } .kasir-stock-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; align-content: start; align-items: start; column-gap: 16px; row-gap: 24px; } .kasir-stock-product { width: 100%; } .kasir-stock-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; } .kasir-stock-controls label { display: grid; min-width: min(190px, 100%); gap: 5px; color: var(--kasir-ink); font-size: 12px; font-weight: 700; } .kasir-stock-controls input { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; } .kasir-stock-action { min-height: 38px; padding: 8px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; } .kasir-stock-action:hover:not(:disabled) { border-color: var(--kasir-primary); background: var(--kasir-soft); } .kasir-stock-action.danger { border-color: #efc7c4; color: #a12621; } .kasir-stock-action:disabled { cursor: wait; opacity: .6; } .kasir-stock-dialog { width: min(100%, 560px); max-height: min(90vh, 760px); overflow-y: auto; } .kasir-stock-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .kasir-stock-dialog-heading > div { display: grid; gap: 6px; } .kasir-stock-dialog-heading > button { width: 34px; height: 34px; flex: 0 0 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 20px; line-height: 1; } .kasir-stock-dialog-heading > button:disabled { cursor: wait; opacity: .6; } .kasir-stock-dialog-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; } .kasir-stock-dialog-actions .kasir-customization-note { min-width: min(190px, 100%); flex: 1 1 190px; } .kasir-stock-dialog-actions .kasir-customization-note input { min-width: 0; } .kasir-stock-variants { display: grid; max-height: min(36vh, 300px); gap: 10px; overflow-y: auto; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-stock-variant { display: flex; min-width: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; } .kasir-stock-variant > div:first-child { display: grid; min-width: 0; flex: 1 1 140px; gap: 4px; } .kasir-search { margin-bottom: 15px; } .kasir-search input { border-radius: 22px; } .kasir-categories { margin-bottom: 20px; } .kasir-subcategories { margin-top: -12px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; } .kasir-subcategories button { min-height: 32px; padding: 5px 9px; font-size: 12px; } .kasir-best-seller-period { margin-top: -12px; } .kasir-menu-title { margin-bottom: 12px; } .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; } .kasir-refresh { min-height: 34px; padding: 6px 11px; } .kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; align-items: start; column-gap: 16px; row-gap: 24px; } .kasir-product { position: relative; isolation: isolate; display: flex; min-width: 0; min-height: 210px; aspect-ratio: 1; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; } .kasir-product::after { position: absolute; z-index: 1; inset: 32% 0 0; background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .8)); content: ""; pointer-events: none; } .kasir-product:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kasir-primary); background: #f7fbf9; } .kasir-product:focus-visible { outline: 3px solid var(--kasir-primary); outline-offset: 2px; } .kasir-product:disabled { cursor: not-allowed; opacity: .65; } .kasir-product-image { position: absolute; z-index: 0; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; object-fit: cover; background: var(--kasir-soft); } .kasir-product-placeholder { display: grid; place-items: center; background: linear-gradient(145deg, #dcefe9, #f1e7db); font-size: 72px; } .kasir-product-stock-status { position: absolute; z-index: 3; top: 8px; left: 50%; width: max-content; transform: translateX(-50%); border-radius: 6px; background: #dc2626; color: #fff; font-size: 12px; font-weight: 700; line-height: 1.2; padding: 5px 8px; text-shadow: none; white-space: nowrap; } .kasir-product-info { position: relative; z-index: 2; display: grid; width: 100%; flex: 1; align-content: end; gap: 6px; padding: 14px; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); } .kasir-product-info h3 { margin: 0; color: #fff; font-size: 14px; } .kasir-product-info p, .kasir-product-info small { margin: 0; color: rgba(255, 255, 255, .9); font-size: 12px; } .kasir-subheading p { margin: 0; color: var(--kasir-muted); font-size: 12px; } .kasir-product-info strong { color: #fff; font-size: 13px; } .kasir-checkout { min-height: 40px; padding: 9px 13px; border: 0; border-radius: 22px; background: var(--kasir-primary); color: #fff; font-weight: 700; } .kasir-checkout:hover:not(:disabled) { background: var(--kasir-primary-dark); } .kasir-checkout:disabled { cursor: not-allowed; opacity: .55; } .kasir-order-detail { min-height: 32px; padding: 6px 11px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #f3f8f6; color: var(--kasir-primary-dark); font-weight: 700; white-space: nowrap; } .kasir-order-detail:hover { background: #d7eee6; } .kasir-cart { display: flex; flex-direction: column; } .kasir-cart h2 { margin-bottom: 16px; } .kasir-cart-items { flex: 1; min-height: 100px; } .kasir-empty { padding: 22px 8px; color: #9a9088; text-align: center; font-size: 13px; } .kasir-cart-item { display: grid; gap: 9px; margin-bottom: 10px; padding: 11px; border-radius: 9px; background: #f3f8f6; } .kasir-cart-item-customize { display: grid; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; } .kasir-cart-item-customize strong { font-size: 13px; } .kasir-cart-item-customize small { color: var(--kasir-primary-dark); } .kasir-cart-item-customize span { color: var(--kasir-muted); font-size: 11px; } .kasir-cart-item-customize .kasir-promo-gift-label { color: #17684f; font-weight: 800; } .kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 64px 104px; gap: 8px; margin-bottom: 10px; } .kasir-reservation-context { display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #c5e1d6; border-radius: 10px; background: #eff8f3; color: #275b48; font-size: 12px; } .kasir-reservation-context span { color: #4a6b60; line-height: 1.4; } .kasir-open-bill { display: grid; gap: 5px; margin-top: 6px; padding-top: 8px; border-top: 1px solid #c5e1d6; } .kasir-open-bill button { justify-self: start; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 7px; background: #087e72; color: #fff; cursor: pointer; font-size: 11px; font-weight: 750; } .kasir-open-bill button:disabled { cursor: not-allowed; opacity: .55; } .kasir-pending-item-label { color: #087e72 !important; font-size: 10px; font-weight: 800; } .kasir-customer-trigger { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; } .kasir-customer-trigger:hover { background: #d7eee6; } .kasir-orders-trigger { min-height: 40px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-weight: 750; } .kasir-promo-trigger { min-height: 40px; padding: 6px 8px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 750; } .kasir-promo-trigger.active { background: var(--kasir-soft); } .kasir-promo-trigger:disabled { cursor: not-allowed; opacity: .55; } .kasir-cart-order-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; } .kasir-cart-order-tools-open-bill { grid-template-columns: repeat(3, minmax(0, 1fr)); } .kasir-cart-order-tools button { min-height: 34px; padding: 6px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 11px; font-weight: 700; } .kasir-cart-order-tools button.cancel, .kasir-open-order-actions button.cancel { color: #a33; background: #fff5f4; } .kasir-cart-order-tools button:disabled { cursor: not-allowed; opacity: .55; } .kasir-promo-entry { display: grid; gap: 7px; margin: 0 0 12px; padding: 11px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; } .kasir-promo-entry > label { color: var(--kasir-ink); font-size: 12px; font-weight: 800; } .kasir-promo-code-form { display: flex; gap: 6px; } .kasir-promo-code-form input { min-width: 0; flex: 1; padding: 8px; border: 1px solid var(--kasir-border); border-radius: 7px; font: inherit; text-transform: uppercase; } .kasir-promo-code-form button, .kasir-promo-applied-heading button { padding: 7px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #f3f8f6; color: var(--kasir-primary-dark); cursor: pointer; font-size: 11px; font-weight: 800; } .kasir-promo-code-form button:disabled { cursor: not-allowed; opacity: .55; } .kasir-promo-message, .kasir-promo-gifts p { margin: 0; color: var(--kasir-primary-dark); font-size: 11px; line-height: 1.4; } .kasir-promo-message.error { color: #9f3430; } .kasir-promo-message button { margin-left: 4px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 800; text-decoration: underline; } .kasir-promo-applied { display: grid; gap: 6px; padding-top: 7px; border-top: 1px solid var(--kasir-border); } .kasir-promo-applied-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; color: var(--kasir-ink); font-size: 11px; } .kasir-promo-applied-heading button { flex: 0 0 auto; padding: 4px 7px; color: #9f3430; } .kasir-promo-gifts { display: grid; gap: 6px; } .kasir-promo-gifts label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--kasir-ink); font-size: 11px; } .kasir-promo-gifts input { width: 70px; padding: 5px; border: 1px solid var(--kasir-border); border-radius: 6px; background: #fff; font: inherit; } .kasir-promo-dialog { width: min(100%, 420px); max-height: min(90vh, 680px); overflow-y: auto; } .kasir-promo-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .kasir-promo-dialog-heading h2 { margin: 0; } .kasir-promo-dialog-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 20px; } .kasir-quantity { display: flex; align-items: center; gap: 8px; } .kasir-quantity button { width: 27px; height: 27px; border: 0; border-radius: 6px; background: var(--kasir-soft); color: var(--kasir-primary-dark); } .kasir-quantity button.remove { margin-left: auto; background: #f1dede; color: #a33; } .kasir-summary { max-height: 55%; margin-top: 15px; overflow-y: auto; padding: 14px; border-radius: 11px; background: #f3f8f6; } .kasir-summary-row { display: flex; justify-content: space-between; margin-bottom: 12px; color: #75675e; font-size: 13px; } .kasir-summary-row > span:first-child { min-width: 0; overflow-wrap: anywhere; } .kasir-summary-row > span:last-child { flex: 0 0 auto; white-space: nowrap; } .kasir-summary-row.kasir-promo-summary { color: #17684f; font-weight: 800; } .kasir-summary-row.total { margin: 0 0 15px; padding-top: 13px; border-top: 1px solid var(--kasir-border); color: var(--kasir-ink); font-size: 15px; } .kasir-summary-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 800; } .kasir-summary-toggle:hover { color: var(--kasir-primary-dark); } .kasir-summary-toggle:focus-visible { border-radius: 3px; outline: 2px solid var(--kasir-primary); outline-offset: 3px; } .kasir-summary-toggle-caret { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s ease; } .kasir-summary-toggle-caret.expanded { transform: rotate(180deg); } .kasir-summary-breakdown { display: grid; grid-template-rows: 1fr; opacity: 1; transform: translateY(0); transition: grid-template-rows .24s ease, opacity .2s ease, transform .24s ease; } .kasir-summary-breakdown-enter-from, .kasir-summary-breakdown-leave-to { grid-template-rows: 0fr; opacity: 0; transform: translateY(8px); } .kasir-summary-breakdown-inner { min-height: 0; overflow: hidden; } .kasir-summary .kasir-checkout { width: 100%; } .kasir-charge-error, .kasir-charge-loading { margin: 0 0 10px; font-size: 11px; } .kasir-charge-error { color: #9f3430; } .kasir-charge-retry { margin-left: 4px; padding: 2px 6px; border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit; font: inherit; font-weight: 700; } .kasir-charge-loading { color: var(--kasir-muted); } .kasir-subheading { margin-bottom: 18px; } .kasir-subheading p { margin-top: 5px; } .kasir-table-wrap { overflow-x: auto; border: 1px solid var(--kasir-border); border-radius: 10px; } .kasir-table { width: 100%; border-collapse: collapse; background: white; } .kasir-table th, .kasir-table td { padding: 12px; border-bottom: 1px solid var(--kasir-border); text-align: left; } .kasir-table th { background: #f3f8f6; font-size: 12px; } .kasir-date-filter, .kasir-setting-card label, .kasir-shift-start label, .kasir-shift-started label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-date-filter { width: min(100%, 260px); margin: 0 0 14px; } .kasir-date-filter input, .kasir-setting-card select, .kasir-shift-start input, .kasir-shift-started input { min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-shift-management { display: grid; gap: 14px; margin-bottom: 16px; } .kasir-shift-start, .kasir-shift-started { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 13px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; } .kasir-shift-start label, .kasir-shift-started label { min-width: 180px; } .kasir-shift-started { align-items: center; justify-content: space-between; } .kasir-shift-started strong { flex: 1 1 100%; } .kasir-shift-started p { flex: 1 1 100%; margin: 0; color: var(--kasir-muted); font-size: 13px; } .kasir-shift-started button, .kasir-shift-start button:not(.kasir-checkout) { min-height: 38px; padding: 8px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-shift-history { display: grid; gap: 10px; } .kasir-shift-history-heading { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; } .kasir-shift-history-heading h3 { flex: 1 1 100%; margin: 0; font-size: 15px; } .kasir-shift-history-heading label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-shift-history-heading select, .kasir-shift-history-heading input { min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-shift-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; } .kasir-shift-option { display: grid; width: 100%; min-width: 0; gap: 10px; padding: 10px; border: 1px solid var(--kasir-border); border-radius: 8px; } .kasir-shift-option.selected { border-color: var(--kasir-primary); background: #fbfdfc; } .kasir-shift-option-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; } .kasir-shift-option-select { display: flex; min-width: 0; flex: 1 1 320px; align-items: center; gap: 8px; cursor: pointer; } .kasir-shift-option-select input[type="radio"] { width: 18px; height: 18px; min-height: 0; flex: 0 0 18px; margin: 0; padding: 0; accent-color: var(--kasir-primary); } .kasir-shift-option-select span { display: grid; min-width: 0; gap: 4px; } .kasir-shift-option-select small { color: var(--kasir-muted); } .kasir-shift-reprint { max-width: 100%; min-height: 34px; margin-left: auto; padding: 6px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; } .kasir-shift-reprint:disabled { cursor: not-allowed; opacity: .6; } .kasir-shift-option-details { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-shift-cash { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px; border-radius: 8px; background: var(--kasir-soft); font-size: 12px; } .kasir-shift-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; } .kasir-shift-stats > div { display: grid; gap: 6px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #f7faf8; } .kasir-shift-stats span { color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-shift-stats strong { color: var(--kasir-primary-dark); font-size: 23px; } .kasir-shift-stats-note { margin: -7px 0 0; color: var(--kasir-muted); font-size: 11px; } .kasir-shift-orders { display: grid; min-width: 0; gap: 8px; } .kasir-shift-orders h3 { margin: 0; font-size: 15px; } .kasir-saved-shift-report { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 10px; } .kasir-saved-shift-report h3, .kasir-end-shift-card h3 { margin: 0 0 12px; font-size: 15px; } .kasir-saved-shift-report .kasir-summary-row { margin-bottom: 8px; } .kasir-saved-shift-report small, .kasir-item-sales small { display: block; margin-top: 3px; color: var(--kasir-muted); font-size: 11px; font-weight: 400; } .kasir-saved-shift-report .kasir-summary-row.total { margin-top: 10px; } .kasir-saved-shift-report p { margin: 8px 0 0; font-size: 12px; font-weight: 700; } .kasir-saved-shift-report ul { margin: 0; padding-left: 18px; color: var(--kasir-ink); font-size: 13px; } .kasir-end-shift { display: grid; align-content: start; gap: 14px; } .kasir-end-shift .kasir-subheading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; } .kasir-end-shift-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 14px; } .kasir-end-shift-card { min-width: 0; padding: 16px; border: 1px solid var(--kasir-border); border-radius: 11px; background: #f7faf8; } .kasir-end-shift-card .kasir-summary-row { gap: 12px; margin-bottom: 10px; } .kasir-end-shift-card .kasir-summary-row.total { align-items: flex-start; } .kasir-end-shift-card .kasir-summary-row.total strong:first-child { max-width: 65%; } .kasir-end-shift-card label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-end-shift-card input { min-height: 42px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-currency-field { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; } .kasir-currency-field > span { flex: 0 0 auto; padding-left: 11px; color: var(--kasir-muted); font-weight: 800; } .kasir-currency-field input { width: 100%; min-width: 0; flex: 1 1 auto; border: 0 !important; border-radius: 8px; background: transparent !important; text-align: right; font-variant-numeric: tabular-nums; } .kasir-currency-field input:focus-visible { outline: none; } .kasir-currency-field:focus-within { border-color: var(--kasir-primary); box-shadow: 0 0 0 2px rgb(22 115 95 / 16%); } .kasir-cash-variance { margin: 10px 0 0; color: var(--kasir-primary-dark); font-size: 14px; font-weight: 800; } .kasir-cash-variance.positive { color: #28634e; } .kasir-cash-variance.negative { color: #a33; } .kasir-item-sales { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; } .kasir-item-sales li { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--kasir-border); font-size: 13px; } .kasir-end-shift-refund-note { grid-column: 1 / -1; margin: 0; color: var(--kasir-muted); font-size: 12px; } .kasir-end-shift-submit { grid-column: 1 / -1; justify-self: end; min-width: min(100%, 190px); } .kasir-settings { display: grid; align-content: start; gap: 14px; } .kasir-setting-card { display: grid; justify-items: start; gap: 10px; padding: 15px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; } .kasir-setting-card h3, .kasir-setting-card p { margin: 0; } .kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; } .kasir-setting-card label { display: grid; width: min(100%, 360px); gap: 6px; font-size: 13px; font-weight: 700; } .kasir-setting-card .kasir-preparation-setting { display: flex; width: auto; align-items: center; gap: 9px; color: var(--kasir-ink); cursor: pointer; } .kasir-preparation-setting input { display: block; box-sizing: border-box; position: relative; width: 44px; min-width: 44px; height: 26px; min-height: 26px; flex: 0 0 44px; margin: 0; padding: 0; appearance: none; border: 1px solid var(--kasir-border); border-radius: 999px; background: #d7dfdb; cursor: pointer; transition: background .18s ease, border-color .18s ease; } .kasir-preparation-setting input::before { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; content: ""; transition: transform .18s ease; } .kasir-preparation-setting input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); } .kasir-preparation-setting input:checked::before { transform: translateX(18px); } .kasir-preparation-setting input:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 3px; } .kasir-preparation-setting input + span { min-width: 24px; color: var(--kasir-muted); font-weight: 700; } .kasir-preparation-setting input:checked + span { color: var(--kasir-primary); } .kasir-setting-card select { min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; } .kasir-setting-card button:disabled { cursor: not-allowed; opacity: .55; } .kasir-setting-card h4 { width: 100%; margin: 8px 0 0; font-size: 13px; } .kasir-printer-connected { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; } .kasir-printer-connected article { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #fff; } .kasir-printer-connected article > span { display: grid; min-width: 0; gap: 3px; } .kasir-printer-connected article strong { overflow-wrap: anywhere; } .kasir-printer-connected article small { color: var(--kasir-muted); } .kasir-setting-card .kasir-printer-connected article button { width: 42px; min-width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 22px; } .kasir-customer-qr-preview-footer img { display: block; width: min(100%, 148px); aspect-ratio: 1; margin-bottom: -4px; object-fit: contain; } .kasir-printer-preview-footer.kasir-customer-qr-preview-footer > strong { margin-top: 0; color: #23332d; font-size: 13px; letter-spacing: normal; } .kasir-customer-qr-preview-footer > p { margin: 0; color: #64746d; line-height: 1.4; } .kasir-customer-qr-preview-footer > b { margin-top: 10px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; } .kasir-printer-tests { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-printer-refresh { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; } .kasir-printer-refresh small { color: var(--kasir-muted); font-size: 11px; } .kasir-printer-aliases { display: grid; width: min(100%, 520px); gap: 8px; } .kasir-printer-aliases > div { display: grid; gap: 3px; } .kasir-printer-aliases > div small { color: var(--kasir-muted); font-size: 11px; } .kasir-printer-aliases input { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; font-weight: 400; } .kasir-printer-preview-tabs { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-printer-preview-tabs button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; } .kasir-printer-preview-paper { box-sizing: border-box; display: grid; width: min(100%, 310px); padding: 20px 17px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font-size: 12px; } .kasir-printer-settings-dialog { display: grid; width: min(100%, 1040px); max-height: 92vh; gap: 16px; overflow-y: auto; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); } .kasir-printer-settings-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .kasir-printer-settings-heading h2, .kasir-printer-settings-heading p { margin: 0; } .kasir-printer-settings-heading p { margin-top: 5px; color: var(--kasir-muted); font-size: 13px; } .kasir-printer-settings-heading button { width: 34px; min-width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; } .kasir-printer-settings-content { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr); align-items: start; gap: 20px; } .kasir-printer-settings-fields { display: grid; gap: 12px; } .kasir-printer-settings-fields label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-printer-settings-fields input, .kasir-printer-settings-fields select { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-printer-settings-fields input:disabled { background: #f3f6f4; color: var(--kasir-muted); } .kasir-printer-copy-formats { display: grid; gap: 9px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-printer-copy-formats h3, .kasir-printer-copy-formats p { margin: 0; } .kasir-printer-copy-formats h3 { font-size: 13px; } .kasir-printer-copy-formats p { color: var(--kasir-muted); font-size: 12px; } .kasir-printer-settings-preview { min-width: 0; } .kasir-printer-settings-preview h3 { margin: 0 0 10px; font-size: 14px; } .kasir-printer-settings-preview .kasir-printer-preview-paper { max-width: 100%; margin: 0 auto; } .kasir-printer-output-section, .kasir-printer-delay-section { display: grid; width: 100%; gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 12px; background: #f7faf8; } .kasir-printer-section-heading { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--kasir-border); } .kasir-printer-section-heading h3, .kasir-printer-section-heading p { margin: 0; } .kasir-printer-section-heading h3 { font-size: 15px; } .kasir-printer-section-heading p { color: var(--kasir-muted); font-size: 12px; } .kasir-printer-delay-note { margin: 0; color: var(--kasir-muted); font-size: 12px; } .kasir-printer-shift-section { display: grid; width: 100%; gap: 10px; grid-column: 1 / -1; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--kasir-border); } .kasir-printer-settings-actions { display: flex; justify-content: flex-end; gap: 8px; } .kasir-printer-settings-actions button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-printer-settings-actions button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; } .kasir-printer-preview-header { display: grid; justify-items: center; gap: 4px; padding-bottom: 12px; border-bottom: 1px dashed #b8c5bd; text-align: center; } .kasir-printer-preview-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; } .kasir-printer-preview-header strong { font-size: 15px; letter-spacing: 0.08em; } .kasir-printer-preview-crew-brand { gap: 2px; padding-bottom: 6px; } .kasir-printer-preview-crew-brand .kasir-printer-preview-logo { width: 42px; max-height: 28px; } .kasir-printer-preview-crew-brand strong { font-size: 11px; letter-spacing: normal; } .kasir-printer-preview-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; } .kasir-printer-preview-header .kasir-printer-preview-address { max-width: 100%; font-size: 9px; letter-spacing: normal; line-height: 1.35; } .kasir-printer-preview-header b { font-size: 11px; } .kasir-printer-preview-meta { display: grid; gap: 7px; margin: 0; padding: 11px 0; border-bottom: 1px dashed #b8c5bd; } .kasir-printer-preview-meta div, .kasir-printer-preview-totals > div { display: flex; justify-content: space-between; gap: 10px; } .kasir-printer-preview-meta dt { color: #64746d; } .kasir-printer-preview-meta dd { margin: 0; font-weight: 650; text-align: right; } .kasir-printer-preview-items { display: grid; gap: 10px; padding: 12px 0; } .kasir-printer-preview-items article { display: grid; gap: 3px; } .kasir-printer-preview-items small { color: #64746d; white-space: pre-wrap; } .kasir-setting-card .kasir-printer-preview-crew-footer { margin: 32px 0 0; font-weight: 700; text-align: center; } .kasir-printer-preview-line { display: flex; justify-content: space-between; gap: 10px; } .kasir-printer-preview-line span { overflow-wrap: anywhere; } .kasir-printer-preview-crew-item { font-weight: 700; } .kasir-printer-preview-totals { display: grid; gap: 8px; padding-top: 11px; border-top: 1px dashed #b8c5bd; } .kasir-printer-preview-totals > div > span { min-width: 0; overflow-wrap: anywhere; } .kasir-printer-preview-totals > div > strong { flex: 0 0 auto; text-align: right; } .kasir-printer-preview-total { padding-top: 9px; border-top: 1px solid #dfe7e2; font-size: 14px; } .kasir-printer-preview-footer { display: grid; justify-items: center; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #b8c5bd; color: #64746d; font-size: 10px; font-weight: 700; text-align: center; } .kasir-printer-preview-footer strong { margin-top: 16px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; } .kasir-printer-discovery-list { display: grid; width: min(100%, 520px); gap: 7px; } .kasir-printer-discovery-list article { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; } .kasir-printer-discovery-list article > span { display: grid; min-width: 0; gap: 3px; } .kasir-printer-discovery-list small { color: var(--kasir-muted); font-size: 11px; } .kasir-shift-print-heading { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-shift-print-heading h4, .kasir-shift-print-heading p { width: auto; margin: 0; } .kasir-shift-print-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; } .kasir-shift-print-toggles, .kasir-shift-print-fields { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-shift-print-toggles button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; } .kasir-shift-print-content { display: grid; max-height: min(72vh, 760px); gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 8px 0; } .kasir-shift-print-fields label { width: min(100%, 220px); } .kasir-shift-print-fields select, .kasir-shift-print-fields input { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-printer-delay-type { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; } .kasir-shift-preview-section { display: grid; width: 100%; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--kasir-border); } .kasir-shift-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; } .kasir-shift-preview-heading h4, .kasir-shift-preview-heading p { margin: 0; } .kasir-shift-preview-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; } .kasir-shift-preview-heading button { flex: 0 0 auto; } .kasir-shift-preview-error { margin: 0; color: #a33 !important; } .kasir-open-orders-dialog { width: min(100%, 560px); max-height: 90vh; overflow-y: auto; } .kasir-open-orders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; } .kasir-open-orders-heading p { margin-top: 5px; } .kasir-open-orders-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; } .kasir-open-orders-primary-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; } .kasir-new-order { min-height: 40px; padding: 9px 13px; border: 1px solid var(--kasir-border); border-radius: 22px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font-weight: 700; } .kasir-new-order:hover:not(:disabled) { background: var(--kasir-soft); } .kasir-new-order:disabled { cursor: not-allowed; opacity: .55; } .kasir-open-order { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; } .kasir-open-order > div:first-child { display: grid; gap: 4px; } .kasir-open-order small { color: var(--kasir-muted); } .kasir-open-order-actions { display: flex; flex-wrap: wrap; gap: 6px; } .kasir-open-order-actions button { min-height: 32px; padding: 6px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-crew-print { display: none; } .kasir-crew-print-copy { width: 72mm; padding: 3mm; color: #111; background: #fff; font: 10pt/1.35 Arial, sans-serif; } .kasir-crew-print-brand { display: grid; justify-items: center; gap: 2px; margin-bottom: 5px; text-align: center; } .kasir-crew-print-brand img { width: 18mm; height: 12mm; object-fit: contain; } .kasir-crew-print-brand strong { font-size: 9pt; } .kasir-crew-print-copy h1 { margin: 0 0 6px; font-size: 14pt; text-align: center; } .kasir-crew-print-group h2 { margin: 8px 0 4px; font-size: 10pt; } .kasir-crew-print-group + .kasir-crew-print-group { margin-top: 12px; } .kasir-crew-print-meta { display: grid; gap: 3px; margin: 3px 0; font-size: 9pt; } .kasir-crew-print-meta > div { display: flex; justify-content: space-between; gap: 10px; } .kasir-crew-print-meta dd { margin: 0; text-align: right; } .kasir-crew-print-copy p { display: block; margin: 3px 0; font-size: 9pt; } .kasir-crew-print-item { display: grid; gap: 3px; margin: 8px 0; } .kasir-crew-print-item small { white-space: pre-wrap; } .kasir-crew-print-item-line { display: flex; justify-content: space-between; gap: 10px; } .kasir-crew-print-item-line strong:first-child { overflow-wrap: anywhere; } .kasir-crew-print-footer { margin-top: 32px !important; font-weight: 700; text-align: center; } .kasir-crew-print-items { display: block; } .kasir-crew-print-custom-text { margin-top: 8px !important; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; } .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); } .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); } .kasir-variant-list { display: grid; width: 100%; min-width: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); max-height: min(62vh, 520px); gap: 12px; overflow-x: hidden; overflow-y: auto; padding: 3px; } .kasir-variant-group-dialog { width: min(100%, 760px); max-height: 90vh; overflow-y: auto; } .kasir-variant-product { width: 100%; min-width: 0; min-height: 180px; aspect-ratio: auto; } .kasir-variant-product .kasir-product-info { min-width: 0; gap: 5px; padding: 10px; overflow-wrap: anywhere; } .kasir-variant-product .kasir-product-info h3 { font-size: 13px; } .kasir-variant-product .kasir-product-info p, .kasir-variant-product .kasir-product-info small { font-size: 11px; } .kasir-variant-product .kasir-variant-stock { font-size: 11px; line-height: 1.2; } .kasir-variant-product .kasir-product-stock-status { max-width: calc(100% - 16px); white-space: normal; text-align: center; } .kasir-variant-product:disabled { cursor: not-allowed; opacity: .65; } .kasir-variant-group-cancel { width: 100%; min-height: 42px; padding: 10px 14px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f8faf9; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; transition: background .15s ease, border-color .15s ease; } .kasir-variant-group-cancel:hover { border-color: var(--kasir-primary); background: #edf6f3; } .kasir-variant-group-cancel:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; } .kasir-popup-enter-active, .kasir-popup-leave-active { transition: opacity .18s ease; } .kasir-popup-enter-active .kasir-customization-dialog, .kasir-popup-leave-active .kasir-customization-dialog { transition: opacity .18s ease, transform .18s cubic-bezier(.2, .8, .2, 1); } .kasir-popup-enter-from, .kasir-popup-leave-to { opacity: 0; } .kasir-popup-enter-from .kasir-customization-dialog, .kasir-popup-leave-to .kasir-customization-dialog { opacity: 0; transform: translateY(12px) scale(.96); } .kasir-customization-dialog h2, .kasir-customization-dialog p { margin: 0; } .kasir-customization-dialog h2 { font-size: 18px; } .kasir-customization-dialog p { color: var(--kasir-muted); font-size: 13px; } .kasir-customization-choice-group { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 0; border: 0; } .kasir-customization-choice-group legend { margin-bottom: 2px; padding: 0; font-size: 13px; font-weight: 700; } .kasir-customization-modifier-section { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--kasir-border); } .kasir-customization-modifier-section legend { padding: 0; font-size: 13px; font-weight: 700; } .kasir-customization-modifier-group { display: grid; gap: 8px; } .kasir-customization-option { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 14px; font-weight: 700; transition: background .15s ease, border-color .15s ease; } .kasir-customization-option.selected { border-color: var(--kasir-primary); background: #e8f4f0; color: var(--kasir-primary-dark); } .kasir-customization-option input { box-sizing: border-box; display: grid; width: 20px; min-width: 20px; height: 20px; min-height: 20px; flex: 0 0 20px; padding: 0; place-content: center; appearance: none; margin: 0; border: 2px solid #aebbb8; border-radius: 4px; background: #fff; cursor: pointer; } .kasir-customization-option input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); } .kasir-customization-option input:checked::after { content: "✓"; color: #fff; font-size: 14px; font-weight: 900; line-height: 1; } .kasir-customization-option input:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; } .kasir-customization-option span { flex: 1; } .kasir-customization-note { display: grid; gap: 6px; font-size: 13px; font-weight: 700; } .kasir-customization-note input, .kasir-customization-note select { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; font: inherit; font-weight: 400; } .kasir-customization-note textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; } .kasir-choice-error { color: #b42318 !important; } .kasir-customer-order-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .kasir-customer-order-types button { min-height: 42px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; } .kasir-customer-order-types button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; } .kasir-customization-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; } .kasir-customization-actions button { min-height: 38px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; } .kasir-customization-actions button:disabled { cursor: not-allowed; opacity: .55; } .kasir-customization-actions .kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; } .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }  @media (prefers-reduced-motion: reduce) {   .kasir-popup-enter-active,   .kasir-popup-leave-active,   .kasir-popup-enter-active .kasir-customization-dialog,   .kasir-popup-leave-active .kasir-customization-dialog {     transition-duration: .01ms;   } }  @media (max-width: 900px) {   .kasir-layout { grid-template-columns: minmax(0, 1fr); }   .kasir-cart { min-height: 320px; } }  @media (min-width: 761px) {   .kasir-page.kasir-menu-view {     display: grid;     grid-template-columns: 92px minmax(0, 1fr);     height: 100vh;     height: 100dvh;     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-payment-view {     display: grid;     grid-template-columns: 92px minmax(0, 1fr);     height: 100vh;     height: 100dvh;     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-menu-view .kasir-sidebar,   .kasir-page.kasir-payment-view .kasir-sidebar {     min-height: 0;   }    .kasir-page.kasir-menu-view .kasir-main-content,   .kasir-page.kasir-payment-view .kasir-main-content {     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-menu-view .kasir-main-content {     padding-left: 8px;     padding-right: 8px;   }    .kasir-page.kasir-payment-view .kasir-payment-layout {     flex: 1 1 auto;   }    .kasir-page.kasir-menu-view .kasir-layout {     flex: 1 1 auto;     min-height: 0;     grid-template-columns: minmax(0, 1fr) clamp(330px, 35vw, 390px);   }    .kasir-page.kasir-menu-view .kasir-menu {     display: flex;     min-height: 0;     flex-direction: column;   }    .kasir-page.kasir-menu-view .kasir-search,   .kasir-page.kasir-menu-view .kasir-categories,   .kasir-page.kasir-menu-view .kasir-menu-title {     flex: 0 0 auto;   }    .kasir-page.kasir-menu-view .kasir-products {     min-height: 0;     flex: 1 1 auto;     align-content: start;     overflow-y: auto;     overscroll-behavior: contain;   }    .kasir-page.kasir-menu-view .kasir-cart {     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-menu-view .kasir-cart-items {     min-height: 110px;     flex: 1 1 0;     overflow-y: auto;     overscroll-behavior: contain;   } }  @media (min-width: 761px) and (max-width: 1300px) {   .kasir-page.kasir-menu-view .kasir-layout {     grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 340px);     gap: 8px;   }    .kasir-page.kasir-menu-view .kasir-menu,   .kasir-page.kasir-menu-view .kasir-cart {     padding: 10px;   }    .kasir-page.kasir-menu-view .kasir-reservation-context {     gap: 3px;     margin-bottom: 8px;     padding: 8px 10px;     font-size: 11px;   }    .kasir-page.kasir-menu-view .kasir-summary {     max-height: 45%;     margin-top: 8px;     padding: 10px;   }    .kasir-page.kasir-menu-view .kasir-summary-row {     margin-bottom: 8px;     font-size: 12px;   }    .kasir-page.kasir-menu-view .kasir-summary-row.total {     margin-bottom: 10px;     padding-top: 9px;   }    .kasir-page.kasir-menu-view .kasir-cart-items {     min-height: 110px;   }    .kasir-page.kasir-menu-view .kasir-products {     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));     column-gap: 14px;     row-gap: 24px;   }    .kasir-page.kasir-menu-view .kasir-product {     min-height: 160px;   }    .kasir-page.kasir-menu-view .kasir-product-info {     gap: 4px;     padding: 8px;   }    .kasir-page.kasir-menu-view .kasir-product-info h3 {     font-size: 12px;   }    .kasir-page.kasir-menu-view .kasir-product-info p,   .kasir-page.kasir-menu-view .kasir-product-info small {     font-size: 10px;     line-height: 1.2;   }    .kasir-page.kasir-menu-view .kasir-product-info strong {     font-size: 11px;   } }  @media (min-width: 1050px) {   .kasir-page.kasir-menu-view .kasir-products {     grid-template-columns: repeat(4, minmax(0, 1fr));   } }  @media (min-width: 1050px) and (max-width: 1400px) {   .kasir-page.kasir-menu-view .kasir-products {     grid-template-columns: repeat(4, minmax(0, 1fr));     column-gap: 18px;     row-gap: 24px;     justify-content: stretch;   }    .kasir-page.kasir-menu-view .kasir-product {     min-height: 0;     aspect-ratio: 1.2;   } }  @media (prefers-reduced-motion: reduce) {   .kasir-summary-toggle-caret, .kasir-summary-breakdown { transition: none; } }  @media (min-width: 761px) and (max-width: 900px) {   .kasir-page.kasir-menu-view {     height: auto;     min-height: 100vh;     min-height: 100dvh;     overflow: visible;   }    .kasir-page.kasir-menu-view .kasir-main-content {     min-height: 0;     overflow: visible;   }    .kasir-page.kasir-menu-view .kasir-layout {     flex: 0 0 auto;     grid-template-columns: minmax(0, 1fr);   }    .kasir-page.kasir-menu-view .kasir-products {     min-width: 0;     width: 100%;     grid-template-columns: repeat(4, minmax(0, 1fr));     column-gap: 18px;     row-gap: 24px;   }    .kasir-page.kasir-menu-view .kasir-product {     min-height: 0;     aspect-ratio: 1;   } }  @media (max-width: 760px) {   .kasir-page { grid-template-columns: 76px minmax(0, 1fr); }   .kasir-sidebar { gap: 10px; padding: 12px 7px; }   .kasir-sidebar-logo { width: 58px; height: 52px; }   .kasir-sidebar-nav { gap: 7px; }   .kasir-sidebar-link { min-height: 56px; font-size: 9px; }   .kasir-sidebar-icon { font-size: 17px; }   .kasir-sidebar-end-shift { min-height: 50px; font-size: 9px; }   .kasir-main-content { padding: 10px; } }  @media (max-width: 600px) {   .kasir-printer-settings-overlay { padding: 8px; }   .kasir-printer-settings-dialog { gap: 12px; padding: 14px; }   .kasir-printer-settings-content { grid-template-columns: minmax(0, 1fr); gap: 14px; }   .kasir-offline-notice { align-items: stretch; flex-direction: column; }   .kasir-offline-notice button { width: 100%; }   .kasir-subheading { align-items: flex-start; flex-direction: column; }   .kasir-logout { min-height: 32px; padding: 5px 9px; }   .kasir-menu, .kasir-cart, .kasir-orders { padding: 13px; }   .kasir-products { grid-template-columns: repeat(2, minmax(0, 1fr)); } }  @media (max-width: 420px) {   .kasir-page { grid-template-columns: 58px minmax(0, 1fr); }   .kasir-sidebar { gap: 8px; padding: 10px 4px; }   .kasir-sidebar-logo { width: 48px; height: 44px; }   .kasir-sidebar-link { min-height: 48px; padding: 4px 1px; }   .kasir-sidebar-link > span:last-child { display: none; }   .kasir-sidebar-end-shift { min-height: 44px; padding: 4px 1px; font-size: 8px; }   .kasir-main-content { padding: 8px; } }  @media print {   @page { margin: 4mm; }    :global(body.kasir-crew-printing *) {     visibility: hidden !important;   }    :global(body.kasir-crew-printing .kasir-crew-print),   :global(body.kasir-crew-printing .kasir-crew-print *) {     visibility: visible !important;   }    :global(body.kasir-crew-printing .kasir-crew-print) {     position: absolute;     top: 0;     left: 0;     display: block;     width: 72mm;     background: #fff;   }    .kasir-crew-print-copy { display: flex; flex-direction: column; page-break-after: always; }   .kasir-crew-print-copy:last-child { page-break-after: auto; } } .kasir-printer-actions { display: flex; align-items: center; gap: 7px; } .kasir-setting-card .kasir-printer-connected article button.kasir-printer-remove { border-color: #fecaca; background: #fff1f2; color: #b91c1c; font-size: 20px; } </style>
+<style scoped> .kasir-startup-page {   --kasir-primary: #16735f;   --kasir-primary-dark: #105d4d;   --kasir-soft: #e8f4f0;   --kasir-border: #dfe7e6;   --kasir-ink: #172a33;   --kasir-muted: #6b7b82;   display: flex;   min-height: 100vh;   flex-direction: column;   padding: clamp(16px, 2.4vw, 36px);   background: linear-gradient(160deg, rgba(216, 238, 230, .65), transparent 34rem), #f6f8f7;   color: var(--kasir-ink); } .kasir-startup-header { display: flex; width: min(100%, 1100px); align-items: center; justify-content: space-between; gap: 16px; margin: 0 auto; } .kasir-startup-logo { width: 72px; height: 52px; flex: 0 0 auto; object-fit: contain; } .kasir-default-logo { object-fit: cover; object-position: center; } .kasir-startup-card { width: min(100%, 460px); margin: auto; padding: clamp(22px, 5vw, 36px); border: 1px solid var(--kasir-border); border-radius: 16px; background: #fff; box-shadow: 0 18px 55px rgb(23 42 51 / 9%); } .kasir-startup-card form, .kasir-startup-progress, .kasir-startup-error { display: grid; gap: 14px; } .kasir-startup-card h2 { margin: 0; font-size: 23px; } .kasir-startup-card p { margin: 0; color: var(--kasir-muted); font-size: 14px; line-height: 1.5; } .kasir-startup-card label { display: grid; gap: 7px; color: var(--kasir-ink); font-size: 13px; font-weight: 700; } .kasir-startup-card input { min-height: 46px; padding: 9px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; color: var(--kasir-ink); font: inherit; } .kasir-startup-card .kasir-currency-field:focus-within { outline: 3px solid rgb(22 115 95 / 22%); border-color: var(--kasir-primary); } .kasir-startup-card .kasir-currency-field input:focus-visible { outline: none; } .kasir-startup-card .kasir-checkout { width: 100%; } .kasir-startup-progress { justify-items: center; text-align: center; } .kasir-startup-progress p { min-height: 21px; } .kasir-progress-track { width: 100%; height: 10px; overflow: hidden; border-radius: 99px; background: #e8eeec; } .kasir-progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--kasir-primary); transition: width .25s ease; } .kasir-startup-progress > strong { color: var(--kasir-primary-dark); font-size: 13px; } .kasir-startup-spinner { width: 34px; height: 34px; border: 3px solid var(--kasir-soft); border-top-color: var(--kasir-primary); border-radius: 50%; animation: kasir-startup-spin .8s linear infinite; } .kasir-startup-error .kasir-checkout { margin-top: 4px; } @keyframes kasir-startup-spin { to { transform: rotate(360deg); } }  .kasir-page {   --kasir-primary: #16735f;   --kasir-primary-dark: #105d4d;   --kasir-soft: #e8f4f0;   --kasir-border: #dfe7e6;   --kasir-ink: #172a33;   --kasir-muted: #6b7b82;   display: grid;   grid-template-columns: 92px minmax(0, 1fr);   min-height: 100vh;   padding: 0;   background:     linear-gradient(160deg, rgba(216, 238, 230, 0.65), transparent 34rem),     #f3f6f7;   color: var(--kasir-ink); }  .kasir-subheading, .kasir-menu-title {   display: flex;   align-items: center;   justify-content: space-between;   gap: 16px; }  .kasir-sidebar {   position: sticky;   top: 8px;   align-self: start;   display: flex;   height: calc(100vh - 16px);   height: calc(100dvh - 16px);   min-height: 0;   flex-direction: column;   align-items: center;   gap: 14px;   padding: 16px 10px;   margin: 8px 0 8px 8px;   border: 1px solid var(--kasir-border);   border-radius: 16px;   background: #fff;   overflow: hidden; }  .kasir-sidebar-logo {   width: 68px;   height: 60px;   flex: 0 0 auto;   object-fit: contain; } .kasir-sidebar-nav {   display: grid;   width: 100%;   min-width: 0;   min-height: 0;   flex: 1 1 auto;   grid-template-columns: minmax(0, 1fr);   align-content: start;   gap: 10px;   overflow-y: auto;   overscroll-behavior: contain;   scrollbar-width: none; } .kasir-sidebar-nav::-webkit-scrollbar { display: none; } .kasir-sidebar-link {   position: relative;   display: flex;   width: 100%;   min-width: 0;   min-height: 62px;   flex-direction: column;   align-items: center;   justify-content: center;   gap: 4px;   padding: 5px 3px;   border: 1px solid transparent;   border-radius: 14px;   background: transparent;   color: var(--kasir-ink);   cursor: pointer;   font: inherit;   font-size: 10px;   font-weight: 700;   line-height: 1.15;   text-align: center; } .kasir-sidebar-link::before {   position: absolute;   top: 50%;   left: -7px;   width: 3px;   height: 24px;   border-radius: 99px;   background: transparent;   content: "";   transform: translateY(-50%); } .kasir-sidebar-link > span:last-child { max-width: 100%; overflow-wrap: anywhere; } .kasir-sidebar-icon { font-size: 19px; line-height: 1; } .kasir-sidebar-link:hover, .kasir-sidebar-link.active { color: var(--kasir-primary-dark); } .kasir-sidebar-link.active::before { background: var(--kasir-primary); } .kasir-sidebar-link:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 2px; } .kasir-sidebar-end-shift {   width: 100%;   min-height: 56px;   margin-top: auto;   padding: 6px 3px;   border: 1px solid #f0c9c6;   border-radius: 9px;   background: #fff0ef;   color: #9f3430;   cursor: pointer;   font: inherit;   font-size: 10px;   font-weight: 800;   line-height: 1.2;   overflow-wrap: anywhere; } .kasir-sidebar-end-shift:disabled { cursor: not-allowed; opacity: .55; } .kasir-sidebar .kasir-language-control { margin-top: 2px; } .kasir-main-content {   display: flex;   min-width: 0;   min-height: 100vh;   flex-direction: column;   padding: clamp(10px, 1.5vw, 20px); } .kasir-payment-toolbar { flex: 0 0 auto; margin-bottom: 12px; } .kasir-language-control { position: relative; display: inline-flex; align-items: center; color: #33464d; } .kasir-language-control::after { position: absolute; right: 3px; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; pointer-events: none; transform: translateY(-2px) rotate(45deg); } .kasir-language-control select { min-height: 34px; padding: 4px 17px 4px 2px; appearance: none; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 700; transition: color 150ms ease; } .kasir-language-control:hover { color: var(--kasir-primary); } .kasir-language-control select:focus-visible { outline: 0; text-decoration: underline; text-underline-offset: 4px; } .kasir-language-control select:disabled { cursor: wait; opacity: .6; } .kasir-payment-header-back { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; } .kasir-payment-header-back:disabled { cursor: not-allowed; opacity: .55; } .kasir-categories { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-categories {   width: 100%;   flex-wrap: nowrap;   overflow-x: auto;   overflow-y: hidden;   overscroll-behavior-x: contain;   scrollbar-width: thin; } .kasir-categories button { flex: 0 0 auto; white-space: nowrap; } .kasir-categories button, .kasir-refresh, .kasir-logout {   min-height: 38px;   padding: 8px 13px;   border: 1px solid var(--kasir-border);   border-radius: 20px;   background: #fff;   color: var(--kasir-ink); } .kasir-categories button.active, .kasir-order-type button.active {   border-color: var(--kasir-primary);   background: var(--kasir-primary);   color: white; } .kasir-logout { border-color: transparent; background: var(--kasir-soft); color: var(--kasir-primary-dark); font-weight: 700; } .kasir-logout:hover { background: #d7eee6; } .kasir-notice { margin: 12px 0; padding: 11px 13px; border-radius: 9px; font-size: 13px; } .kasir-notice.error { background: #fff0ef; color: #9f3430; } .kasir-notice.success { background: #eff6f4; color: #31574e; } .kasir-offline-notice { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: -6px 0 16px; padding: 12px 14px; border: 1px solid #efcf9b; border-radius: 10px; background: #fff8e9; color: #73531b; } .kasir-offline-notice > div { display: grid; gap: 3px; } .kasir-offline-notice span { font-size: 13px; line-height: 1.4; } .kasir-offline-notice button { flex: 0 0 auto; min-height: 38px; padding: 8px 12px; border: 1px solid #d5b875; border-radius: 8px; background: #fff; color: #634714; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; } .kasir-offline-notice button:disabled { cursor: wait; opacity: .6; } .kasir-layout { display: grid; min-height: calc(100vh - 145px); grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: stretch; } .kasir-menu, .kasir-cart, .kasir-orders {   min-width: 0;   padding: 18px;   border: 1px solid var(--kasir-border);   border-radius: 14px;   background: #fff; } .kasir-stock-page { display: grid; align-content: start; gap: 16px; } .kasir-stock-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; align-content: start; align-items: start; column-gap: 16px; row-gap: 24px; } .kasir-stock-product { width: 100%; } .kasir-stock-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; } .kasir-stock-controls label { display: grid; min-width: min(190px, 100%); gap: 5px; color: var(--kasir-ink); font-size: 12px; font-weight: 700; } .kasir-stock-controls input { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; } .kasir-stock-action { min-height: 38px; padding: 8px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; } .kasir-stock-action:hover:not(:disabled) { border-color: var(--kasir-primary); background: var(--kasir-soft); } .kasir-stock-action.danger { border-color: #efc7c4; color: #a12621; } .kasir-stock-action:disabled { cursor: wait; opacity: .6; } .kasir-stock-dialog { width: min(100%, 560px); max-height: min(90vh, 760px); overflow-y: auto; } .kasir-stock-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .kasir-stock-dialog-heading > div { display: grid; gap: 6px; } .kasir-stock-dialog-heading > button { width: 34px; height: 34px; flex: 0 0 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 20px; line-height: 1; } .kasir-stock-dialog-heading > button:disabled { cursor: wait; opacity: .6; } .kasir-stock-dialog-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; } .kasir-stock-dialog-actions .kasir-customization-note { min-width: min(190px, 100%); flex: 1 1 190px; } .kasir-stock-dialog-actions .kasir-customization-note input { min-width: 0; } .kasir-stock-variants { display: grid; max-height: min(36vh, 300px); gap: 10px; overflow-y: auto; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-stock-variant { display: flex; min-width: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; } .kasir-stock-variant > div:first-child { display: grid; min-width: 0; flex: 1 1 140px; gap: 4px; } .kasir-search { margin-bottom: 15px; } .kasir-search input { border-radius: 22px; } .kasir-categories { margin-bottom: 20px; } .kasir-subcategories { margin-top: -12px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; } .kasir-subcategories button { min-height: 32px; padding: 5px 9px; font-size: 12px; } .kasir-best-seller-period { margin-top: -12px; } .kasir-menu-title { margin-bottom: 12px; } .kasir-menu-title h2, .kasir-cart h2, .kasir-subheading h2 { margin: 0; font-size: 19px; } .kasir-refresh { min-height: 34px; padding: 6px 11px; } .kasir-products { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; align-items: start; column-gap: 16px; row-gap: 24px; } .kasir-product { position: relative; isolation: isolate; display: flex; min-width: 0; min-height: 210px; aspect-ratio: 1; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid var(--kasir-border); border-radius: 12px; background: #fff; color: inherit; cursor: pointer; font: inherit; text-align: left; transition: border-color .15s, background .15s, transform .15s; } .kasir-product::after { position: absolute; z-index: 1; inset: 32% 0 0; background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .8)); content: ""; pointer-events: none; } .kasir-product:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--kasir-primary); background: #f7fbf9; } .kasir-product:focus-visible { outline: 3px solid var(--kasir-primary); outline-offset: 2px; } .kasir-product:disabled { cursor: not-allowed; opacity: .65; } .kasir-product-image { position: absolute; z-index: 0; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; object-fit: cover; background: var(--kasir-soft); } .kasir-product-placeholder { display: grid; place-items: center; background: linear-gradient(145deg, #dcefe9, #f1e7db); font-size: 72px; } .kasir-product-stock-status { position: absolute; z-index: 3; top: 8px; left: 50%; width: max-content; transform: translateX(-50%); border-radius: 6px; background: #dc2626; color: #fff; font-size: 12px; font-weight: 700; line-height: 1.2; padding: 5px 8px; text-shadow: none; white-space: nowrap; } .kasir-product-info { position: relative; z-index: 2; display: grid; width: 100%; flex: 1; align-content: end; gap: 6px; padding: 14px; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); } .kasir-product-info h3 { margin: 0; color: #fff; font-size: 14px; } .kasir-product-info p, .kasir-product-info small { margin: 0; color: rgba(255, 255, 255, .9); font-size: 12px; } .kasir-subheading p { margin: 0; color: var(--kasir-muted); font-size: 12px; } .kasir-product-info strong { color: #fff; font-size: 13px; } .kasir-checkout { min-height: 40px; padding: 9px 13px; border: 0; border-radius: 22px; background: var(--kasir-primary); color: #fff; font-weight: 700; } .kasir-checkout:hover:not(:disabled) { background: var(--kasir-primary-dark); } .kasir-checkout:disabled { cursor: not-allowed; opacity: .55; } .kasir-order-detail { min-height: 32px; padding: 6px 11px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #f3f8f6; color: var(--kasir-primary-dark); font-weight: 700; white-space: nowrap; } .kasir-order-detail:hover { background: #d7eee6; } .kasir-cart { display: flex; flex-direction: column; } .kasir-cart h2 { margin-bottom: 16px; } .kasir-cart-items { flex: 1; min-height: 100px; } .kasir-empty { padding: 22px 8px; color: #9a9088; text-align: center; font-size: 13px; } .kasir-cart-item { display: grid; gap: 9px; margin-bottom: 10px; padding: 11px; border-radius: 9px; background: #f3f8f6; } .kasir-cart-item-customize { display: grid; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; } .kasir-cart-item-customize strong { font-size: 13px; } .kasir-cart-item-customize small { color: var(--kasir-primary-dark); } .kasir-cart-item-customize span { color: var(--kasir-muted); font-size: 11px; } .kasir-cart-item-customize .kasir-promo-gift-label { color: #17684f; font-weight: 800; } .kasir-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr) 64px 104px; gap: 8px; margin-bottom: 10px; } .kasir-reservation-context { display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #c5e1d6; border-radius: 10px; background: #eff8f3; color: #275b48; font-size: 12px; } .kasir-reservation-context span { color: #4a6b60; line-height: 1.4; } .kasir-open-bill { display: grid; gap: 5px; margin-top: 6px; padding-top: 8px; border-top: 1px solid #c5e1d6; } .kasir-open-bill button { justify-self: start; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 7px; background: #087e72; color: #fff; cursor: pointer; font-size: 11px; font-weight: 750; } .kasir-open-bill button:disabled { cursor: not-allowed; opacity: .55; } .kasir-pending-item-label { color: #087e72 !important; font-size: 10px; font-weight: 800; } .kasir-customer-trigger { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px dashed var(--kasir-primary); border-radius: 9px; background: var(--kasir-soft); color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; } .kasir-customer-trigger:hover { background: #d7eee6; } .kasir-orders-trigger { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-weight: 750; } .kasir-orders-count { display: inline-grid; min-width: 22px; height: 22px; place-items: center; padding: 0 6px; border-radius: 999px; background: var(--kasir-primary); color: #fff; font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums; } .kasir-promo-trigger { min-height: 40px; padding: 6px 8px; border: 1px solid var(--kasir-primary); border-radius: 9px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 750; } .kasir-promo-trigger.active { background: var(--kasir-soft); } .kasir-promo-trigger:disabled { cursor: not-allowed; opacity: .55; } .kasir-cart-order-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; } .kasir-cart-order-tools-open-bill { grid-template-columns: repeat(3, minmax(0, 1fr)); } .kasir-cart-order-tools button { min-height: 34px; padding: 6px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 11px; font-weight: 700; } .kasir-cart-order-tools button.cancel, .kasir-open-order-actions button.cancel { color: #a33; background: #fff5f4; } .kasir-cart-order-tools button:disabled { cursor: not-allowed; opacity: .55; } .kasir-promo-entry { display: grid; gap: 7px; margin: 0 0 12px; padding: 11px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; } .kasir-promo-entry > label { color: var(--kasir-ink); font-size: 12px; font-weight: 800; } .kasir-promo-code-form { display: flex; gap: 6px; } .kasir-promo-code-form input { min-width: 0; flex: 1; padding: 8px; border: 1px solid var(--kasir-border); border-radius: 7px; font: inherit; text-transform: uppercase; } .kasir-promo-code-form button, .kasir-promo-applied-heading button { padding: 7px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #f3f8f6; color: var(--kasir-primary-dark); cursor: pointer; font-size: 11px; font-weight: 800; } .kasir-promo-code-form button:disabled { cursor: not-allowed; opacity: .55; } .kasir-promo-message, .kasir-promo-gifts p { margin: 0; color: var(--kasir-primary-dark); font-size: 11px; line-height: 1.4; } .kasir-promo-message.error { color: #9f3430; } .kasir-promo-message button { margin-left: 4px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 800; text-decoration: underline; } .kasir-promo-applied { display: grid; gap: 6px; padding-top: 7px; border-top: 1px solid var(--kasir-border); } .kasir-promo-applied-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; color: var(--kasir-ink); font-size: 11px; } .kasir-promo-applied-heading button { flex: 0 0 auto; padding: 4px 7px; color: #9f3430; } .kasir-promo-gifts { display: grid; gap: 6px; } .kasir-promo-gifts label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--kasir-ink); font-size: 11px; } .kasir-promo-gifts input { width: 70px; padding: 5px; border: 1px solid var(--kasir-border); border-radius: 6px; background: #fff; font: inherit; } .kasir-promo-dialog { width: min(100%, 420px); max-height: min(90vh, 680px); overflow-y: auto; } .kasir-promo-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .kasir-promo-dialog-heading h2 { margin: 0; } .kasir-promo-dialog-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 20px; } .kasir-quantity { display: flex; align-items: center; gap: 8px; } .kasir-quantity button { width: 27px; height: 27px; border: 0; border-radius: 6px; background: var(--kasir-soft); color: var(--kasir-primary-dark); } .kasir-quantity button.remove { margin-left: auto; background: #f1dede; color: #a33; } .kasir-summary { max-height: 55%; margin-top: 15px; overflow-y: auto; padding: 14px; border-radius: 11px; background: #f3f8f6; } .kasir-summary-row { display: flex; justify-content: space-between; margin-bottom: 12px; color: #75675e; font-size: 13px; } .kasir-summary-row > span:first-child { min-width: 0; overflow-wrap: anywhere; } .kasir-summary-row > span:last-child { flex: 0 0 auto; white-space: nowrap; } .kasir-summary-row.kasir-promo-summary { color: #17684f; font-weight: 800; } .kasir-summary-row.total { margin: 0 0 15px; padding-top: 13px; border-top: 1px solid var(--kasir-border); color: var(--kasir-ink); font-size: 15px; } .kasir-summary-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 800; } .kasir-summary-toggle:hover { color: var(--kasir-primary-dark); } .kasir-summary-toggle:focus-visible { border-radius: 3px; outline: 2px solid var(--kasir-primary); outline-offset: 3px; } .kasir-summary-toggle-caret { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s ease; } .kasir-summary-toggle-caret.expanded { transform: rotate(180deg); } .kasir-summary-breakdown { display: grid; grid-template-rows: 1fr; opacity: 1; transform: translateY(0); transition: grid-template-rows .24s ease, opacity .2s ease, transform .24s ease; } .kasir-summary-breakdown-enter-from, .kasir-summary-breakdown-leave-to { grid-template-rows: 0fr; opacity: 0; transform: translateY(8px); } .kasir-summary-breakdown-inner { min-height: 0; overflow: hidden; } .kasir-summary .kasir-checkout { width: 100%; } .kasir-charge-error, .kasir-charge-loading { margin: 0 0 10px; font-size: 11px; } .kasir-charge-error { color: #9f3430; } .kasir-charge-retry { margin-left: 4px; padding: 2px 6px; border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit; font: inherit; font-weight: 700; } .kasir-charge-loading { color: var(--kasir-muted); } .kasir-subheading { margin-bottom: 18px; } .kasir-subheading p { margin-top: 5px; } .kasir-table-wrap { overflow-x: auto; border: 1px solid var(--kasir-border); border-radius: 10px; } .kasir-table { width: 100%; border-collapse: collapse; background: white; } .kasir-table th, .kasir-table td { padding: 12px; border-bottom: 1px solid var(--kasir-border); text-align: left; } .kasir-table th { background: #f3f8f6; font-size: 12px; } .kasir-date-filter, .kasir-setting-card label, .kasir-shift-start label, .kasir-shift-started label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-date-filter { width: min(100%, 260px); margin: 0 0 14px; } .kasir-date-filter input, .kasir-setting-card select, .kasir-shift-start input, .kasir-shift-started input { min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-shift-management { display: grid; gap: 14px; margin-bottom: 16px; } .kasir-shift-start, .kasir-shift-started { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 13px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; } .kasir-shift-start label, .kasir-shift-started label { min-width: 180px; } .kasir-shift-started { align-items: center; justify-content: space-between; } .kasir-shift-started strong { flex: 1 1 100%; } .kasir-shift-started p { flex: 1 1 100%; margin: 0; color: var(--kasir-muted); font-size: 13px; } .kasir-shift-started button, .kasir-shift-start button:not(.kasir-checkout) { min-height: 38px; padding: 8px 12px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-shift-history { display: grid; gap: 10px; } .kasir-shift-history-heading { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; } .kasir-shift-history-heading h3 { flex: 1 1 100%; margin: 0; font-size: 15px; } .kasir-shift-history-heading label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-shift-history-heading select, .kasir-shift-history-heading input { min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-shift-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; } .kasir-shift-option { display: grid; width: 100%; min-width: 0; gap: 10px; padding: 10px; border: 1px solid var(--kasir-border); border-radius: 8px; } .kasir-shift-option.selected { border-color: var(--kasir-primary); background: #fbfdfc; } .kasir-shift-option-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; } .kasir-shift-option-select { display: flex; min-width: 0; flex: 1 1 320px; align-items: center; gap: 8px; cursor: pointer; } .kasir-shift-option-select input[type="radio"] { width: 18px; height: 18px; min-height: 0; flex: 0 0 18px; margin: 0; padding: 0; accent-color: var(--kasir-primary); } .kasir-shift-option-select span { display: grid; min-width: 0; gap: 4px; } .kasir-shift-option-select small { color: var(--kasir-muted); } .kasir-shift-reprint { max-width: 100%; min-height: 34px; margin-left: auto; padding: 6px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; } .kasir-shift-reprint:disabled { cursor: not-allowed; opacity: .6; } .kasir-shift-option-details { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-shift-cash { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px; border-radius: 8px; background: var(--kasir-soft); font-size: 12px; } .kasir-shift-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; } .kasir-shift-stats > div { display: grid; gap: 6px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #f7faf8; } .kasir-shift-stats span { color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-shift-stats strong { color: var(--kasir-primary-dark); font-size: 23px; } .kasir-shift-stats-note { margin: -7px 0 0; color: var(--kasir-muted); font-size: 11px; } .kasir-shift-orders { display: grid; min-width: 0; gap: 8px; } .kasir-shift-orders h3 { margin: 0; font-size: 15px; } .kasir-saved-shift-report { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 10px; } .kasir-saved-shift-report h3, .kasir-end-shift-card h3 { margin: 0 0 12px; font-size: 15px; } .kasir-saved-shift-report .kasir-summary-row { margin-bottom: 8px; } .kasir-saved-shift-report small, .kasir-item-sales small { display: block; margin-top: 3px; color: var(--kasir-muted); font-size: 11px; font-weight: 400; } .kasir-saved-shift-report .kasir-summary-row.total { margin-top: 10px; } .kasir-saved-shift-report p { margin: 8px 0 0; font-size: 12px; font-weight: 700; } .kasir-saved-shift-report ul { margin: 0; padding-left: 18px; color: var(--kasir-ink); font-size: 13px; } .kasir-end-shift { display: grid; align-content: start; gap: 14px; } .kasir-end-shift .kasir-subheading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; } .kasir-end-shift-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 14px; } .kasir-end-shift-card { min-width: 0; padding: 16px; border: 1px solid var(--kasir-border); border-radius: 11px; background: #f7faf8; } .kasir-end-shift-card .kasir-summary-row { gap: 12px; margin-bottom: 10px; } .kasir-end-shift-card .kasir-summary-row.total { align-items: flex-start; } .kasir-end-shift-card .kasir-summary-row.total strong:first-child { max-width: 65%; } .kasir-end-shift-card label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-end-shift-card input { min-height: 42px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-currency-field { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; } .kasir-currency-field > span { flex: 0 0 auto; padding-left: 11px; color: var(--kasir-muted); font-weight: 800; } .kasir-currency-field input { width: 100%; min-width: 0; flex: 1 1 auto; border: 0 !important; border-radius: 8px; background: transparent !important; text-align: right; font-variant-numeric: tabular-nums; } .kasir-currency-field input:focus-visible { outline: none; } .kasir-currency-field:focus-within { border-color: var(--kasir-primary); box-shadow: 0 0 0 2px rgb(22 115 95 / 16%); } .kasir-cash-variance { margin: 10px 0 0; color: var(--kasir-primary-dark); font-size: 14px; font-weight: 800; } .kasir-cash-variance.positive { color: #28634e; } .kasir-cash-variance.negative { color: #a33; } .kasir-item-sales { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; } .kasir-item-sales li { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--kasir-border); font-size: 13px; } .kasir-end-shift-refund-note { grid-column: 1 / -1; margin: 0; color: var(--kasir-muted); font-size: 12px; } .kasir-end-shift-submit { grid-column: 1 / -1; justify-self: end; min-width: min(100%, 190px); } .kasir-settings { display: grid; align-content: start; gap: 14px; } .kasir-setting-card { display: grid; justify-items: start; gap: 10px; padding: 15px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f7faf8; } .kasir-setting-card h3, .kasir-setting-card p { margin: 0; } .kasir-setting-card p { color: var(--kasir-muted); font-size: 13px; } .kasir-setting-card label { display: grid; width: min(100%, 360px); gap: 6px; font-size: 13px; font-weight: 700; } .kasir-setting-card .kasir-preparation-setting { display: flex; width: auto; align-items: center; gap: 9px; color: var(--kasir-ink); cursor: pointer; } .kasir-preparation-setting input { display: block; box-sizing: border-box; position: relative; width: 44px; min-width: 44px; height: 26px; min-height: 26px; flex: 0 0 44px; margin: 0; padding: 0; appearance: none; border: 1px solid var(--kasir-border); border-radius: 999px; background: #d7dfdb; cursor: pointer; transition: background .18s ease, border-color .18s ease; } .kasir-preparation-setting input::before { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; content: ""; transition: transform .18s ease; } .kasir-preparation-setting input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); } .kasir-preparation-setting input:checked::before { transform: translateX(18px); } .kasir-preparation-setting input:focus-visible { outline: 2px solid var(--kasir-primary); outline-offset: 3px; } .kasir-preparation-setting input + span { min-width: 24px; color: var(--kasir-muted); font-weight: 700; } .kasir-preparation-setting input:checked + span { color: var(--kasir-primary); } .kasir-setting-card select { min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-setting-card button { min-height: 38px; padding: 8px 13px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-setting-card button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; } .kasir-setting-card button:disabled { cursor: not-allowed; opacity: .55; } .kasir-setting-card h4 { width: 100%; margin: 8px 0 0; font-size: 13px; } .kasir-printer-connected { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; } .kasir-printer-connected article { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #fff; } .kasir-printer-connected article > span { display: grid; min-width: 0; gap: 3px; } .kasir-printer-connected article strong { overflow-wrap: anywhere; } .kasir-printer-connected article small { color: var(--kasir-muted); } .kasir-setting-card .kasir-printer-connected article button { width: 42px; min-width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 22px; } .kasir-customer-qr-preview-footer img { display: block; width: min(100%, 148px); aspect-ratio: 1; margin-bottom: -4px; object-fit: contain; } .kasir-printer-preview-footer.kasir-customer-qr-preview-footer > strong { margin-top: 0; color: #23332d; font-size: 13px; letter-spacing: normal; } .kasir-customer-qr-preview-footer > p { margin: 0; color: #64746d; line-height: 1.4; } .kasir-customer-qr-preview-footer > b { margin-top: 10px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; } .kasir-printer-tests { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-printer-refresh { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; } .kasir-printer-refresh small { color: var(--kasir-muted); font-size: 11px; } .kasir-printer-aliases { display: grid; width: min(100%, 520px); gap: 8px; } .kasir-printer-aliases > div { display: grid; gap: 3px; } .kasir-printer-aliases > div small { color: var(--kasir-muted); font-size: 11px; } .kasir-printer-aliases input { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; font-weight: 400; } .kasir-printer-preview-tabs { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-printer-preview-tabs button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; } .kasir-printer-preview-paper { box-sizing: border-box; display: grid; width: min(100%, 310px); padding: 20px 17px; background: #fff; color: #23332d; box-shadow: 0 8px 26px rgb(26 55 42 / 10%); font-size: 12px; } .kasir-printer-settings-dialog { display: grid; width: min(100%, 1040px); max-height: 92vh; gap: 16px; overflow-y: auto; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); } .kasir-printer-settings-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .kasir-printer-settings-heading h2, .kasir-printer-settings-heading p { margin: 0; } .kasir-printer-settings-heading p { margin-top: 5px; color: var(--kasir-muted); font-size: 13px; } .kasir-printer-settings-heading button { width: 34px; min-width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; } .kasir-printer-settings-content { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr); align-items: start; gap: 20px; } .kasir-printer-settings-fields { display: grid; gap: 12px; } .kasir-printer-settings-fields label { display: grid; gap: 6px; color: var(--kasir-muted); font-size: 12px; font-weight: 700; } .kasir-printer-settings-fields input, .kasir-printer-settings-fields select { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-printer-settings-fields input:disabled { background: #f3f6f4; color: var(--kasir-muted); } .kasir-printer-copy-formats { display: grid; gap: 9px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-printer-copy-formats h3, .kasir-printer-copy-formats p { margin: 0; } .kasir-printer-copy-formats h3 { font-size: 13px; } .kasir-printer-copy-formats p { color: var(--kasir-muted); font-size: 12px; } .kasir-printer-settings-preview { min-width: 0; } .kasir-printer-settings-preview h3 { margin: 0 0 10px; font-size: 14px; } .kasir-printer-settings-preview .kasir-printer-preview-paper { max-width: 100%; margin: 0 auto; } .kasir-printer-output-section, .kasir-printer-delay-section { display: grid; width: 100%; gap: 14px; padding: 14px; border: 1px solid var(--kasir-border); border-radius: 12px; background: #f7faf8; } .kasir-printer-section-heading { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--kasir-border); } .kasir-printer-section-heading h3, .kasir-printer-section-heading p { margin: 0; } .kasir-printer-section-heading h3 { font-size: 15px; } .kasir-printer-section-heading p { color: var(--kasir-muted); font-size: 12px; } .kasir-printer-delay-note { margin: 0; color: var(--kasir-muted); font-size: 12px; } .kasir-printer-shift-section { display: grid; width: 100%; gap: 10px; grid-column: 1 / -1; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--kasir-border); } .kasir-printer-settings-actions { display: flex; justify-content: flex-end; gap: 8px; } .kasir-printer-settings-actions button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-printer-settings-actions button.kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; } .kasir-printer-preview-header { display: grid; justify-items: center; gap: 4px; padding-bottom: 12px; border-bottom: 1px dashed #b8c5bd; text-align: center; } .kasir-printer-preview-logo { display: block; width: min(100%, 150px); max-height: 76px; object-fit: contain; } .kasir-printer-preview-header strong { font-size: 15px; letter-spacing: 0.08em; } .kasir-printer-preview-crew-brand { gap: 2px; padding-bottom: 6px; } .kasir-printer-preview-crew-brand .kasir-printer-preview-logo { width: 42px; max-height: 28px; } .kasir-printer-preview-crew-brand strong { font-size: 11px; letter-spacing: normal; } .kasir-printer-preview-header span { color: #64746d; font-size: 10px; letter-spacing: 0.1em; } .kasir-printer-preview-header .kasir-printer-preview-address { max-width: 100%; font-size: 9px; letter-spacing: normal; line-height: 1.35; } .kasir-printer-preview-header b { font-size: 11px; } .kasir-printer-preview-meta { display: grid; gap: 7px; margin: 0; padding: 11px 0; border-bottom: 1px dashed #b8c5bd; } .kasir-printer-preview-meta div, .kasir-printer-preview-totals > div { display: flex; justify-content: space-between; gap: 10px; } .kasir-printer-preview-meta dt { color: #64746d; } .kasir-printer-preview-meta dd { margin: 0; font-weight: 650; text-align: right; } .kasir-printer-preview-items { display: grid; gap: 10px; padding: 12px 0; } .kasir-printer-preview-items article { display: grid; gap: 3px; } .kasir-printer-preview-items small { color: #64746d; white-space: pre-wrap; } .kasir-setting-card .kasir-printer-preview-crew-footer { margin: 32px 0 0; font-weight: 700; text-align: center; } .kasir-printer-preview-line { display: flex; justify-content: space-between; gap: 10px; } .kasir-printer-preview-line span { overflow-wrap: anywhere; } .kasir-printer-preview-crew-item { font-weight: 700; } .kasir-printer-preview-totals { display: grid; gap: 8px; padding-top: 11px; border-top: 1px dashed #b8c5bd; } .kasir-printer-preview-totals > div > span { min-width: 0; overflow-wrap: anywhere; } .kasir-printer-preview-totals > div > strong { flex: 0 0 auto; text-align: right; } .kasir-printer-preview-total { padding-top: 9px; border-top: 1px solid #dfe7e2; font-size: 14px; } .kasir-printer-preview-footer { display: grid; justify-items: center; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #b8c5bd; color: #64746d; font-size: 10px; font-weight: 700; text-align: center; } .kasir-printer-preview-footer strong { margin-top: 16px; color: #23332d; font-size: 12px; letter-spacing: 0.08em; } .kasir-printer-discovery-list { display: grid; width: min(100%, 520px); gap: 7px; } .kasir-printer-discovery-list article { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; } .kasir-printer-discovery-list article > span { display: grid; min-width: 0; gap: 3px; } .kasir-printer-discovery-list small { color: var(--kasir-muted); font-size: 11px; } .kasir-shift-print-heading { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--kasir-border); } .kasir-shift-print-heading h4, .kasir-shift-print-heading p { width: auto; margin: 0; } .kasir-shift-print-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; } .kasir-shift-print-toggles, .kasir-shift-print-fields { display: flex; flex-wrap: wrap; gap: 8px; } .kasir-shift-print-toggles button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; } .kasir-shift-print-content { display: grid; max-height: min(72vh, 760px); gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 8px 0; } .kasir-shift-print-fields label { width: min(100%, 220px); } .kasir-shift-print-fields select, .kasir-shift-print-fields input { box-sizing: border-box; width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; color: var(--kasir-ink); font: inherit; } .kasir-printer-delay-type { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; } .kasir-shift-preview-section { display: grid; width: 100%; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--kasir-border); } .kasir-shift-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; } .kasir-shift-preview-heading h4, .kasir-shift-preview-heading p { margin: 0; } .kasir-shift-preview-heading p { margin-top: 4px; color: var(--kasir-muted); font-size: 12px; } .kasir-shift-preview-heading button { flex: 0 0 auto; } .kasir-shift-preview-error { margin: 0; color: #a33 !important; } .kasir-open-orders-dialog { width: min(100%, 560px); max-height: 90vh; overflow-y: auto; } .kasir-open-orders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .kasir-open-orders-heading h2, .kasir-open-orders-heading p { margin: 0; } .kasir-open-orders-heading p { margin-top: 5px; } .kasir-open-orders-heading button { width: 34px; height: 34px; border: 1px solid var(--kasir-border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 20px; } .kasir-open-orders-primary-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; } .kasir-new-order { min-height: 40px; padding: 9px 13px; border: 1px solid var(--kasir-border); border-radius: 22px; background: #fff; color: var(--kasir-primary-dark); cursor: pointer; font-weight: 700; } .kasir-new-order:hover:not(:disabled) { background: var(--kasir-soft); } .kasir-new-order:disabled { cursor: not-allowed; opacity: .55; } .kasir-open-order { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--kasir-border); border-radius: 9px; } .kasir-open-order > div:first-child { display: grid; gap: 4px; } .kasir-open-order small { color: var(--kasir-muted); } .kasir-open-order-actions { display: flex; flex-wrap: wrap; gap: 6px; } .kasir-open-order-actions button { min-height: 32px; padding: 6px 9px; border: 1px solid var(--kasir-border); border-radius: 7px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-weight: 700; } .kasir-crew-print { display: none; } .kasir-crew-print-copy { width: 72mm; padding: 3mm; color: #111; background: #fff; font: 10pt/1.35 Arial, sans-serif; } .kasir-crew-print-brand { display: grid; justify-items: center; gap: 2px; margin-bottom: 5px; text-align: center; } .kasir-crew-print-brand img { width: 18mm; height: 12mm; object-fit: contain; } .kasir-crew-print-brand strong { font-size: 9pt; } .kasir-crew-print-copy h1 { margin: 0 0 6px; font-size: 14pt; text-align: center; } .kasir-crew-print-group h2 { margin: 8px 0 4px; font-size: 10pt; } .kasir-crew-print-group + .kasir-crew-print-group { margin-top: 12px; } .kasir-crew-print-meta { display: grid; gap: 3px; margin: 3px 0; font-size: 9pt; } .kasir-crew-print-meta > div { display: flex; justify-content: space-between; gap: 10px; } .kasir-crew-print-meta dd { margin: 0; text-align: right; } .kasir-crew-print-copy p { display: block; margin: 3px 0; font-size: 9pt; } .kasir-crew-print-item { display: grid; gap: 3px; margin: 8px 0; } .kasir-crew-print-item small { white-space: pre-wrap; } .kasir-crew-print-item-line { display: flex; justify-content: space-between; gap: 10px; } .kasir-crew-print-item-line strong:first-child { overflow-wrap: anywhere; } .kasir-crew-print-footer { margin-top: 32px !important; font-weight: 700; text-align: center; } .kasir-crew-print-items { display: block; } .kasir-crew-print-custom-text { margin-top: 8px !important; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; } .kasir-customization-overlay { --kasir-primary: #16735f; --kasir-primary-dark: #105d4d; --kasir-border: #dfe7e6; --kasir-ink: #172a33; --kasir-muted: #6b7b82; position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 30, 27, .48); } .kasir-customization-dialog { display: grid; width: min(100%, 380px); gap: 12px; padding: 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px rgba(0, 0, 0, .2); } .kasir-variant-list { display: grid; width: 100%; min-width: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); max-height: min(62vh, 520px); gap: 12px; overflow-x: hidden; overflow-y: auto; padding: 3px; } .kasir-variant-group-dialog { width: min(100%, 760px); max-height: 90vh; overflow-y: auto; } .kasir-variant-product { width: 100%; min-width: 0; min-height: 180px; aspect-ratio: auto; } .kasir-variant-product .kasir-product-info { min-width: 0; gap: 5px; padding: 10px; overflow-wrap: anywhere; } .kasir-variant-product .kasir-product-info h3 { font-size: 13px; } .kasir-variant-product .kasir-product-info p, .kasir-variant-product .kasir-product-info small { font-size: 11px; } .kasir-variant-product .kasir-variant-stock { font-size: 11px; line-height: 1.2; } .kasir-variant-product .kasir-product-stock-status { max-width: calc(100% - 16px); white-space: normal; text-align: center; } .kasir-variant-product:disabled { cursor: not-allowed; opacity: .65; } .kasir-variant-group-cancel { width: 100%; min-height: 42px; padding: 10px 14px; border: 1px solid var(--kasir-border); border-radius: 10px; background: #f8faf9; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; transition: background .15s ease, border-color .15s ease; } .kasir-variant-group-cancel:hover { border-color: var(--kasir-primary); background: #edf6f3; } .kasir-variant-group-cancel:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; } .kasir-popup-enter-active, .kasir-popup-leave-active { transition: opacity .18s ease; } .kasir-popup-enter-active .kasir-customization-dialog, .kasir-popup-leave-active .kasir-customization-dialog { transition: opacity .18s ease, transform .18s cubic-bezier(.2, .8, .2, 1); } .kasir-popup-enter-from, .kasir-popup-leave-to { opacity: 0; } .kasir-popup-enter-from .kasir-customization-dialog, .kasir-popup-leave-to .kasir-customization-dialog { opacity: 0; transform: translateY(12px) scale(.96); } .kasir-customization-dialog h2, .kasir-customization-dialog p { margin: 0; } .kasir-customization-dialog h2 { font-size: 18px; } .kasir-customization-dialog p { color: var(--kasir-muted); font-size: 13px; } .kasir-customization-choice-group { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 0; border: 0; } .kasir-customization-choice-group legend { margin-bottom: 2px; padding: 0; font-size: 13px; font-weight: 700; } .kasir-customization-modifier-section { display: grid; min-width: 0; gap: 8px; margin: 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--kasir-border); } .kasir-customization-modifier-section legend { padding: 0; font-size: 13px; font-weight: 700; } .kasir-customization-modifier-group { display: grid; gap: 8px; } .kasir-customization-option { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font-size: 14px; font-weight: 700; transition: background .15s ease, border-color .15s ease; } .kasir-customization-option.selected { border-color: var(--kasir-primary); background: #e8f4f0; color: var(--kasir-primary-dark); } .kasir-customization-option input { box-sizing: border-box; display: grid; width: 20px; min-width: 20px; height: 20px; min-height: 20px; flex: 0 0 20px; padding: 0; place-content: center; appearance: none; margin: 0; border: 2px solid #aebbb8; border-radius: 4px; background: #fff; cursor: pointer; } .kasir-customization-option input:checked { border-color: var(--kasir-primary); background: var(--kasir-primary); } .kasir-customization-option input:checked::after { content: "✓"; color: #fff; font-size: 14px; font-weight: 900; line-height: 1; } .kasir-customization-option input:focus-visible { outline: 3px solid rgb(22 115 95 / 25%); outline-offset: 2px; } .kasir-customization-option span { flex: 1; } .kasir-customization-note { display: grid; gap: 6px; font-size: 13px; font-weight: 700; } .kasir-customization-note input, .kasir-customization-note select { width: 100%; min-height: 40px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; background: #fff; font: inherit; font-weight: 400; } .kasir-customization-note textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 8px; font: inherit; } .kasir-choice-error { color: #b42318 !important; } .kasir-customer-order-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .kasir-customer-order-types button { min-height: 42px; padding: 9px; border: 1px solid var(--kasir-border); border-radius: 9px; background: #fff; color: var(--kasir-ink); cursor: pointer; font: inherit; font-weight: 700; } .kasir-customer-order-types button.active { border-color: var(--kasir-primary); background: var(--kasir-primary); color: #fff; } .kasir-customization-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; } .kasir-customization-actions button { min-height: 38px; padding: 8px 14px; border: 1px solid var(--kasir-border); border-radius: 20px; background: #fff; color: var(--kasir-ink); font-weight: 700; } .kasir-customization-actions button:disabled { cursor: not-allowed; opacity: .55; } .kasir-customization-actions .kasir-checkout { border: 0; background: var(--kasir-primary); color: #fff; } .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }  @media (prefers-reduced-motion: reduce) {   .kasir-popup-enter-active,   .kasir-popup-leave-active,   .kasir-popup-enter-active .kasir-customization-dialog,   .kasir-popup-leave-active .kasir-customization-dialog {     transition-duration: .01ms;   } }  @media (max-width: 900px) {   .kasir-layout { grid-template-columns: minmax(0, 1fr); }   .kasir-cart { min-height: 320px; } }  @media (min-width: 761px) {   .kasir-page.kasir-menu-view {     display: grid;     grid-template-columns: 92px minmax(0, 1fr);     height: 100vh;     height: 100dvh;     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-payment-view {     display: grid;     grid-template-columns: 92px minmax(0, 1fr);     height: 100vh;     height: 100dvh;     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-menu-view .kasir-sidebar,   .kasir-page.kasir-payment-view .kasir-sidebar {     min-height: 0;   }    .kasir-page.kasir-menu-view .kasir-main-content,   .kasir-page.kasir-payment-view .kasir-main-content {     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-menu-view .kasir-main-content {     padding-left: 8px;     padding-right: 8px;   }    .kasir-page.kasir-payment-view .kasir-payment-layout {     flex: 1 1 auto;   }    .kasir-page.kasir-menu-view .kasir-layout {     flex: 1 1 auto;     min-height: 0;     grid-template-columns: minmax(0, 1fr) clamp(330px, 35vw, 390px);   }    .kasir-page.kasir-menu-view .kasir-menu {     display: flex;     min-height: 0;     flex-direction: column;   }    .kasir-page.kasir-menu-view .kasir-search,   .kasir-page.kasir-menu-view .kasir-categories,   .kasir-page.kasir-menu-view .kasir-menu-title {     flex: 0 0 auto;   }    .kasir-page.kasir-menu-view .kasir-products {     min-height: 0;     flex: 1 1 auto;     align-content: start;     overflow-y: auto;     overscroll-behavior: contain;   }    .kasir-page.kasir-menu-view .kasir-cart {     min-height: 0;     overflow: hidden;   }    .kasir-page.kasir-menu-view .kasir-cart-items {     min-height: 110px;     flex: 1 1 0;     overflow-y: auto;     overscroll-behavior: contain;   } }  @media (min-width: 761px) and (max-width: 1300px) {   .kasir-page.kasir-menu-view .kasir-layout {     grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 340px);     gap: 8px;   }    .kasir-page.kasir-menu-view .kasir-menu,   .kasir-page.kasir-menu-view .kasir-cart {     padding: 10px;   }    .kasir-page.kasir-menu-view .kasir-reservation-context {     gap: 3px;     margin-bottom: 8px;     padding: 8px 10px;     font-size: 11px;   }    .kasir-page.kasir-menu-view .kasir-summary {     max-height: 45%;     margin-top: 8px;     padding: 10px;   }    .kasir-page.kasir-menu-view .kasir-summary-row {     margin-bottom: 8px;     font-size: 12px;   }    .kasir-page.kasir-menu-view .kasir-summary-row.total {     margin-bottom: 10px;     padding-top: 9px;   }    .kasir-page.kasir-menu-view .kasir-cart-items {     min-height: 110px;   }    .kasir-page.kasir-menu-view .kasir-products {     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));     column-gap: 14px;     row-gap: 24px;   }    .kasir-page.kasir-menu-view .kasir-product {     min-height: 160px;   }    .kasir-page.kasir-menu-view .kasir-product-info {     gap: 4px;     padding: 8px;   }    .kasir-page.kasir-menu-view .kasir-product-info h3 {     font-size: 12px;   }    .kasir-page.kasir-menu-view .kasir-product-info p,   .kasir-page.kasir-menu-view .kasir-product-info small {     font-size: 10px;     line-height: 1.2;   }    .kasir-page.kasir-menu-view .kasir-product-info strong {     font-size: 11px;   } }  @media (min-width: 1050px) {   .kasir-page.kasir-menu-view .kasir-products {     grid-template-columns: repeat(4, minmax(0, 1fr));   } }  @media (min-width: 1050px) and (max-width: 1400px) {   .kasir-page.kasir-menu-view .kasir-products {     grid-template-columns: repeat(4, minmax(0, 1fr));     column-gap: 18px;     row-gap: 24px;     justify-content: stretch;   }    .kasir-page.kasir-menu-view .kasir-product {     min-height: 0;     aspect-ratio: 1.2;   } }  @media (prefers-reduced-motion: reduce) {   .kasir-summary-toggle-caret, .kasir-summary-breakdown { transition: none; } }  @media (min-width: 761px) and (max-width: 900px) {   .kasir-page.kasir-menu-view {     height: auto;     min-height: 100vh;     min-height: 100dvh;     overflow: visible;   }    .kasir-page.kasir-menu-view .kasir-main-content {     min-height: 0;     overflow: visible;   }    .kasir-page.kasir-menu-view .kasir-layout {     flex: 0 0 auto;     grid-template-columns: minmax(0, 1fr);   }    .kasir-page.kasir-menu-view .kasir-products {     min-width: 0;     width: 100%;     grid-template-columns: repeat(4, minmax(0, 1fr));     column-gap: 18px;     row-gap: 24px;   }    .kasir-page.kasir-menu-view .kasir-product {     min-height: 0;     aspect-ratio: 1;   } }  @media (max-width: 760px) {   .kasir-page { grid-template-columns: 76px minmax(0, 1fr); }   .kasir-sidebar { gap: 10px; padding: 12px 7px; }   .kasir-sidebar-logo { width: 58px; height: 52px; }   .kasir-sidebar-nav { gap: 7px; }   .kasir-sidebar-link { min-height: 56px; font-size: 9px; }   .kasir-sidebar-icon { font-size: 17px; }   .kasir-sidebar-end-shift { min-height: 50px; font-size: 9px; }   .kasir-main-content { padding: 10px; } }  @media (max-width: 600px) {   .kasir-printer-settings-overlay { padding: 8px; }   .kasir-printer-settings-dialog { gap: 12px; padding: 14px; }   .kasir-printer-settings-content { grid-template-columns: minmax(0, 1fr); gap: 14px; }   .kasir-offline-notice { align-items: stretch; flex-direction: column; }   .kasir-offline-notice button { width: 100%; }   .kasir-subheading { align-items: flex-start; flex-direction: column; }   .kasir-logout { min-height: 32px; padding: 5px 9px; }   .kasir-menu, .kasir-cart, .kasir-orders { padding: 13px; }   .kasir-products { grid-template-columns: repeat(2, minmax(0, 1fr)); } }  @media (max-width: 420px) {   .kasir-page { grid-template-columns: 58px minmax(0, 1fr); }   .kasir-sidebar { gap: 8px; padding: 10px 4px; }   .kasir-sidebar-logo { width: 48px; height: 44px; }   .kasir-sidebar-link { min-height: 48px; padding: 4px 1px; }   .kasir-sidebar-link > span:last-child { display: none; }   .kasir-sidebar-end-shift { min-height: 44px; padding: 4px 1px; font-size: 8px; }   .kasir-main-content { padding: 8px; } }  @media print {   @page { margin: 4mm; }    :global(body.kasir-crew-printing *) {     visibility: hidden !important;   }    :global(body.kasir-crew-printing .kasir-crew-print),   :global(body.kasir-crew-printing .kasir-crew-print *) {     visibility: visible !important;   }    :global(body.kasir-crew-printing .kasir-crew-print) {     position: absolute;     top: 0;     left: 0;     display: block;     width: 72mm;     background: #fff;   }    .kasir-crew-print-copy { display: flex; flex-direction: column; page-break-after: always; }   .kasir-crew-print-copy:last-child { page-break-after: auto; } } .kasir-printer-actions { display: flex; align-items: center; gap: 7px; } .kasir-setting-card .kasir-printer-connected article button.kasir-printer-remove { border-color: #fecaca; background: #fff1f2; color: #b91c1c; font-size: 20px; } </style>
+
+<style scoped>
+.kasir-customization-overlay:has(.kasir-open-orders-dialog) {
+  background: color-mix(in srgb, var(--kasir-ink, #172a33) 58%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.kasir-open-orders-dialog {
+  width: min(calc(100% - 32px), 920px);
+  max-height: min(88vh, 760px);
+  gap: 14px;
+  padding: 26px 28px 22px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .72);
+  border-radius: 28px;
+  background: #f9f7f3;
+  box-shadow: 0 24px 80px rgba(23, 42, 51, .28);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.kasir-open-orders-heading {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 14px;
+  padding: 0 0 18px;
+  border-bottom: 1px solid #ddd9d2;
+}
+
+.kasir-open-orders-heading-icon {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  place-items: center;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--kasir-primary, #16735f) 78%, #fff);
+  color: #fff;
+}
+
+.kasir-open-orders-heading h2 {
+  margin: 0;
+  color: var(--kasir-ink, #172a33);
+  font-size: 21px;
+  line-height: 1.15;
+}
+
+.kasir-open-orders-heading p {
+  margin: 5px 0 0;
+  color: #766f67;
+  font-size: 13px;
+}
+
+.kasir-open-orders-heading button {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: #766f67;
+  cursor: pointer;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.kasir-open-orders-save {
+  justify-self: start;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--kasir-primary, #16735f) 35%, #fff);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--kasir-primary, #16735f) 10%, #fff);
+  color: var(--kasir-primary-dark, #105d4d);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.kasir-open-orders-save:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.kasir-open-orders-list {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 6px 2px 2px;
+}
+
+.kasir-open-order {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 14px;
+  padding: 20px 22px 18px;
+  border: 1px solid #dedbd5;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(23, 42, 51, .04);
+}
+
+.kasir-open-order:last-child {
+  margin-bottom: 0;
+}
+
+.kasir-open-order-topline {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.kasir-open-order-number,
+.kasir-open-order-type {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid #ded8cb;
+  border-radius: 9px;
+  background: #fffdf8;
+  color: #6a604f;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.kasir-open-order-type {
+  background: #f3eee4;
+  color: #736249;
+}
+
+.kasir-open-order-clock {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #7a746d;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kasir-open-order-customer {
+  color: var(--kasir-ink, #172a33);
+  font-size: 15px;
+}
+
+.kasir-open-order-items {
+  display: grid;
+  gap: 10px;
+  min-height: 62px;
+  padding: 16px 0;
+  border-top: 1px dashed #d5d0c8;
+  border-bottom: 1px dashed #d5d0c8;
+}
+
+.kasir-open-order-items > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  color: #2f2d29;
+  font-size: 14px;
+}
+
+.kasir-open-order-items strong {
+  color: #9c3f3a;
+  font-variant-numeric: tabular-nums;
+}
+
+.kasir-open-order-total {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--kasir-ink, #172a33);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.kasir-open-order-total strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kasir-open-order-actions {
+  display: grid;
+  grid-template-columns: auto auto minmax(180px, 1fr);
+  gap: 8px;
+}
+
+.kasir-open-order-actions button,
+.kasir-open-orders-footer button {
+  min-height: 42px;
+  padding: 9px 15px;
+  border-radius: 12px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 800;
+}
+
+.kasir-open-order-actions button.cancel {
+  border: 1px solid #edc8c5;
+  background: #fff;
+  color: #a83b35;
+}
+
+.kasir-open-order-actions .kasir-open-order-open-bill {
+  border: 1px solid #d8d3c9;
+  background: #fff;
+  color: var(--kasir-primary-dark, #105d4d);
+}
+
+.kasir-open-order-actions .kasir-open-order-resume {
+  border: 0;
+  background: var(--kasir-primary, #16735f);
+  color: #fff;
+}
+
+.kasir-open-order-actions .kasir-open-order-resume:hover {
+  background: var(--kasir-primary-dark, #105d4d);
+}
+
+.kasir-open-orders-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding-top: 14px;
+  border-top: 1px solid #dedbd5;
+}
+
+.kasir-open-orders-footer .kasir-new-order {
+  justify-self: start;
+  min-width: 260px;
+  border: 2px solid var(--kasir-primary-dark, #105d4d);
+  background: var(--kasir-primary, #16735f);
+  color: #fff;
+  border-radius: 14px;
+}
+
+.kasir-open-orders-footer .kasir-new-order:hover:not(:disabled),
+.kasir-open-orders-footer .kasir-new-order:active:not(:disabled),
+.kasir-open-orders-footer .kasir-new-order:focus-visible {
+  border: 2px solid #0d594a;
+  background: var(--kasir-primary-dark, #105d4d);
+  color: #fff;
+  box-shadow: 0 5px 14px rgb(20 118 95 / 24%);
+  opacity: 1;
+  transform: none;
+}
+
+.kasir-open-orders-footer .kasir-open-orders-close {
+  border: 1px solid #d8d3c9;
+  background: #fff;
+  color: var(--kasir-ink, #172a33);
+  border-radius: 14px;
+}
+
+@media (max-width: 640px) {
+  .kasir-open-orders-dialog {
+    width: calc(100% - 20px);
+    max-height: 92vh;
+    padding: 18px 16px 16px;
+    border-radius: 22px;
+  }
+
+  .kasir-open-orders-heading {
+    grid-template-columns: 44px minmax(0, 1fr) 34px;
+    gap: 10px;
+  }
+
+  .kasir-open-orders-heading-icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .kasir-open-order {
+    padding: 16px;
+  }
+
+  .kasir-open-order-topline {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .kasir-open-order-clock {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .kasir-open-order-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kasir-open-order-actions .kasir-open-order-resume {
+    grid-column: 1 / -1;
+  }
+
+  .kasir-open-orders-footer {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .kasir-open-orders-footer .kasir-new-order {
+    min-width: 0;
+  }
+}
+
+  .kasir-printer-settings-dialog {
+    display: flex;
+    width: min(100%, 1240px);
+    height: min(92vh, 900px);
+    max-height: 92vh;
+    flex-direction: column;
+    gap: 0;
+    overflow: hidden;
+    padding: 0;
+    border: 1px solid #e0e8e3;
+    border-radius: 18px;
+    background: #f7faf8;
+  }
+
+  .kasir-printer-settings-heading {
+    flex: 0 0 auto;
+    align-items: center;
+    padding: 20px 26px 16px;
+    border-bottom: 1px solid #e7ede9;
+    background: #fff;
+  }
+
+  .kasir-printer-settings-heading h2 {
+    color: #18372b;
+    font-size: 20px;
+    font-weight: 800;
+  }
+
+  .kasir-printer-settings-heading p {
+    margin-top: 6px;
+    font-size: 13px;
+  }
+
+  .kasir-printer-settings-heading button {
+    flex: 0 0 auto;
+    border-radius: 9px;
+    background: #f7faf8;
+    font-size: 22px;
+  }
+
+  .kasir-printer-settings-tabs {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 0 26px;
+    border-bottom: 1px solid #e1e9e4;
+    background: #fff;
+  }
+
+  .kasir-printer-settings-tabs button {
+    position: relative;
+    min-height: 52px;
+    flex: 0 0 auto;
+    padding: 0 14px;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    background: transparent;
+    color: #718078;
+    cursor: pointer;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .kasir-printer-settings-tabs button.active {
+    color: #12684f;
+  }
+
+  .kasir-printer-settings-tabs button.active::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 3px;
+    border-radius: 999px;
+    background: #168265;
+    content: "";
+  }
+
+  .kasir-printer-settings-tabs button:focus-visible,
+  .kasir-printer-settings-heading button:focus-visible,
+  .kasir-printer-settings-actions button:focus-visible {
+    outline: 3px solid rgb(22 130 101 / 24%);
+    outline-offset: 2px;
+  }
+
+  .kasir-printer-output-section,
+  .kasir-printer-reports-panel,
+  .kasir-printer-delay-section {
+    box-sizing: border-box;
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    align-content: start;
+    gap: 18px;
+    padding: 20px 26px;
+    border: 0;
+    border-radius: 0;
+    background: #f7faf8;
+  }
+
+  .kasir-printer-section-heading {
+    gap: 5px;
+    padding: 0 0 14px;
+    border-bottom: 1px solid #e2eae5;
+  }
+
+  .kasir-printer-section-heading h3 {
+    color: #19392c;
+    font-size: 17px;
+    font-weight: 800;
+  }
+
+  .kasir-printer-section-heading p {
+    font-size: 12px;
+  }
+
+  .kasir-printer-settings-content {
+    grid-template-columns: minmax(0, 1.25fr) minmax(260px, .75fr);
+    align-items: start;
+    gap: 20px;
+  }
+
+  .kasir-printer-settings-fields {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 14px 12px;
+    padding: 18px;
+    border: 1px solid #e2eae5;
+    border-radius: 14px;
+    background: #fff;
+  }
+
+  .kasir-printer-settings-fields > label:nth-child(1),
+  .kasir-printer-settings-fields > label:nth-child(2) {
+    grid-column: span 3;
+  }
+
+  .kasir-printer-setting-field {
+    grid-column: span 2;
+    min-width: 0;
+  }
+
+  .kasir-printer-settings-fields label,
+  .kasir-printer-setting-field > label {
+    color: #55675e;
+    font-size: 12px;
+  }
+
+  .kasir-printer-settings-fields input,
+  .kasir-printer-settings-fields select {
+    min-height: 42px;
+    border-color: #dce6df;
+    border-radius: 9px;
+    background-color: #fff;
+  }
+
+  .kasir-printer-copy-formats {
+    grid-column: 1 / -1;
+    gap: 12px;
+    margin-top: 2px;
+    padding-top: 16px;
+    border-top-color: #e5ece7;
+  }
+
+  .kasir-printer-copy-formats h3 {
+    color: #203b30;
+    font-size: 14px;
+  }
+
+  .kasir-crew-copy-groups {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin: 0;
+    padding: 9px 14px;
+    border: 1px solid #dce5ef;
+    border-radius: 14px;
+    background: #fff;
+    transition: background-color .15s ease, border-color .15s ease;
+  }
+
+  .kasir-crew-copy-groups-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 800;
+  }
+
+  .kasir-crew-copy-groups-options {
+    display: flex;
+    min-width: 0;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .kasir-crew-copy-groups-number {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #fff;
+    color: #475569;
+  }
+
+  .kasir-crew-copy-groups label {
+    position: relative;
+    display: block;
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .kasir-crew-copy-groups input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+
+  .kasir-crew-copy-groups label span {
+    display: inline-flex;
+    min-width: 102px;
+    min-height: 36px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 999px;
+    background: #fff;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+  }
+
+  .kasir-crew-copy-groups label span svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    stroke-width: 2;
+  }
+
+  .kasir-crew-copy-groups label.active span {
+    border-color: #059669;
+    background: #059669;
+    color: #fff;
+  }
+
+  .kasir-crew-copy-groups input:focus-visible + span {
+    outline: 3px solid rgb(22 130 101 / 24%);
+    outline-offset: 2px;
+  }
+
+  .kasir-printer-settings-preview {
+    padding: 16px;
+    border: 1px solid #e2eae5;
+    border-radius: 14px;
+    background: #fff;
+  }
+
+  .kasir-printer-settings-preview h3 {
+    margin-bottom: 14px;
+    color: #203b30;
+    font-size: 14px;
+    font-weight: 800;
+  }
+
+  .kasir-printer-settings-preview .kasir-printer-preview-paper {
+    max-height: 560px;
+    overflow-y: auto;
+    border: 1px solid #e5e9e6;
+    border-radius: 8px;
+    box-shadow: 0 6px 18px rgb(31 58 44 / 9%);
+  }
+
+  .kasir-printer-preview-paper.kasir-printer-customer-preview-paper {
+    padding-bottom: 72px;
+  }
+
+  .kasir-printer-report-previews :deep(.kasir-refund-receipt-preview) {
+    padding-bottom: 80px;
+  }
+
+  .kasir-printer-reports-panel,
+  .kasir-printer-delay-section {
+    display: grid;
+  }
+
+  .kasir-printer-shift-section,
+  .kasir-printer-delay-type {
+    display: grid;
+    gap: 14px;
+    padding: 18px;
+    border: 1px solid #e2eae5;
+    border-radius: 14px;
+    background: #fff;
+  }
+
+  .kasir-printer-settings-actions {
+    flex: 0 0 auto;
+    gap: 10px;
+    margin: 0;
+    padding: 14px 26px;
+    border-top: 1px solid #e3ebe6;
+    background: #fff;
+  }
+
+  .kasir-printer-settings-actions button {
+    min-width: 110px;
+    border-radius: 9px;
+  }
+
+  @media (max-width: 900px) {
+    .kasir-printer-settings-content {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .kasir-printer-settings-fields {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+
+  }
+
+  @media (max-width: 600px) {
+    .kasir-printer-settings-overlay {
+      padding: 0;
+    }
+
+    .kasir-printer-settings-dialog {
+      width: 100%;
+      height: 100vh;
+      max-height: 100vh;
+      border: 0;
+      border-radius: 0;
+    }
+
+    .kasir-printer-settings-heading {
+      padding: 16px;
+    }
+
+    .kasir-printer-settings-tabs {
+      gap: 0;
+      padding: 0 12px;
+    }
+
+    .kasir-printer-settings-tabs button {
+      padding: 0 10px;
+      font-size: 12px;
+    }
+
+    .kasir-printer-output-section,
+    .kasir-printer-reports-panel,
+    .kasir-printer-delay-section {
+      padding: 16px;
+    }
+
+    .kasir-printer-settings-fields {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      padding: 14px;
+    }
+
+    .kasir-crew-copy-groups label span {
+      min-width: 0;
+      padding: 6px 8px;
+    }
+
+    .kasir-printer-settings-fields > label:nth-child(1),
+    .kasir-printer-settings-fields > label:nth-child(2) {
+      grid-column: span 1;
+    }
+
+    .kasir-printer-setting-field {
+      grid-column: span 1;
+    }
+
+    .kasir-printer-settings-actions {
+      padding: 12px 16px;
+    }
+
+    .kasir-printer-settings-actions button {
+      flex: 1;
+    }
+  }
+
+  .kasir-printer-settings-dialog {
+    border-width: 2px;
+  }
+
+  .kasir-printer-settings-heading,
+  .kasir-printer-settings-tabs,
+  .kasir-printer-section-heading {
+    border-bottom-width: 2px;
+  }
+
+  .kasir-printer-settings-heading button,
+  .kasir-printer-settings-actions button,
+  .kasir-printer-settings-fields input:not([type="checkbox"]),
+  .kasir-printer-settings-fields select,
+  .kasir-crew-copy-groups,
+  .kasir-crew-copy-groups label span,
+  .kasir-printer-settings-fields,
+  .kasir-printer-settings-preview,
+  .kasir-printer-settings-preview .kasir-printer-preview-paper,
+  .kasir-printer-shift-section,
+  .kasir-printer-delay-type,
+  .kasir-printer-settings-dialog .kasir-shift-print-fields select,
+  .kasir-printer-settings-dialog .kasir-shift-print-toggles button {
+    border-width: 2px;
+  }
+
+  .kasir-printer-settings-tabs button.active {
+    border-bottom-width: 4px;
+  }
+
+  .kasir-printer-settings-actions {
+    border-top-width: 2px;
+  }
+
+  .kasir-printer-settings-dialog :deep(.printer-settings-select-trigger),
+  .kasir-printer-settings-dialog :deep(.printer-settings-select-menu) {
+    border-width: 2px;
+  }
+
+  .kasir-printer-settings-dialog :deep(.printer-settings-select-chevron) {
+    border-width: 2px;
+  }
+
+  .kasir-printer-output-section {
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .kasir-printer-settings-content {
+    min-height: auto;
+    flex: 0 0 auto;
+    grid-template-rows: auto;
+    overflow: visible;
+    align-items: start;
+  }
+
+  .kasir-printer-config-column {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    flex-direction: column;
+    gap: 14px;
+    overflow: visible;
+  }
+
+  .kasir-printer-config-column .kasir-printer-section-heading {
+    position: static;
+    flex: 0 0 auto;
+    background: #f7faf8;
+  }
+
+  .kasir-printer-settings-fields {
+    max-height: none;
+    flex: 0 0 auto;
+    overflow: visible;
+    align-content: start;
+  }
+
+  .kasir-printer-settings-preview {
+    position: sticky;
+    top: 0;
+    display: flex;
+    max-height: calc(92vh - 220px);
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    align-self: start;
+  }
+
+  .kasir-printer-settings-preview h3 {
+    margin: 0;
+  }
+
+  .kasir-printer-preview-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kasir-printer-preview-copy-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .kasir-printer-preview-copy-tabs button {
+    min-width: 36px;
+    min-height: 34px;
+    padding: 4px 7px;
+    border: 2px solid #dce6df;
+    border-radius: 8px;
+    background: #fff;
+    color: #54675c;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .kasir-printer-preview-copy-tabs button.active {
+    border-color: #168265;
+    background: #e9f6f0;
+    color: #11684e;
+  }
+
+  .kasir-printer-test-button {
+    min-height: 36px;
+    justify-self: end;
+    padding: 7px 10px;
+    border: 2px solid #168265;
+    border-radius: 8px;
+    background: #168265;
+    color: #fff;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .kasir-printer-test-button:disabled {
+    border-color: #cbd7d0;
+    background: #e8edea;
+    color: #819087;
+    cursor: not-allowed;
+  }
+
+  .kasir-printer-test-message {
+    margin: 0;
+    color: #12684f;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .kasir-printer-test-message.error {
+    color: #b42318;
+  }
+
+  .kasir-printer-settings-preview .kasir-printer-preview-paper {
+    min-height: 0;
+    max-height: min(560px, calc(100vh - 340px));
+    flex: 1 1 auto;
+  }
+
+  @media (max-width: 900px) {
+    .kasir-printer-output-section {
+      display: grid;
+      overflow-y: auto;
+    }
+
+    .kasir-printer-settings-content {
+      min-height: auto;
+      flex: 0 0 auto;
+      grid-template-rows: auto;
+      overflow: visible;
+    }
+
+    .kasir-printer-config-column {
+      max-height: none;
+      overflow: visible;
+    }
+
+    .kasir-printer-config-column .kasir-printer-section-heading {
+      position: static;
+    }
+
+    .kasir-printer-settings-fields {
+      max-height: none;
+      overflow: visible;
+    }
+
+    .kasir-printer-settings-preview {
+      z-index: 2;
+      max-height: none;
+      overflow: visible;
+      background: #fff;
+    }
+
+    .kasir-printer-settings-preview .kasir-printer-preview-paper {
+      max-height: min(560px, 60vh);
+    }
+  }
+
+  .kasir-printer-reports-panel {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .kasir-printer-reports-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(300px, .9fr);
+    align-items: start;
+    gap: 22px;
+  }
+
+  .kasir-printer-report-settings {
+    display: grid;
+    align-content: start;
+    gap: 16px;
+  }
+
+  .kasir-printer-report-card {
+    display: grid;
+    min-width: 0;
+    gap: 14px;
+    padding: 18px 20px;
+    border: 2px solid #dfe7ee;
+    border-radius: 16px;
+    background: #fff;
+  }
+
+  .kasir-printer-report-heading {
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .kasir-printer-report-heading h4,
+  .kasir-printer-report-heading p {
+    margin: 0;
+  }
+
+  .kasir-printer-report-heading h4 {
+    color: #172a33;
+    font-size: 15px;
+    font-weight: 800;
+  }
+
+  .kasir-printer-report-heading p {
+    margin-top: 3px;
+    color: #718078;
+    font-size: 12px;
+  }
+
+  .kasir-printer-report-icon {
+    display: grid;
+    width: 40px;
+    height: 40px;
+    place-items: center;
+    border: 2px solid #ffdf89;
+    border-radius: 12px;
+    background: #fff8e8;
+    color: #d97706;
+  }
+
+  .kasir-printer-report-icon svg {
+    width: 20px;
+    height: 20px;
+    stroke-width: 2;
+  }
+
+  .kasir-printer-report-icon.refund {
+    border-color: #ffc4ca;
+    background: #fff0f1;
+    color: #ef4444;
+  }
+
+  .kasir-printer-toggle {
+    position: relative;
+    display: inline-flex;
+    width: 46px;
+    height: 26px;
+    flex: 0 0 auto;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .kasir-printer-toggle input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+  }
+
+  .kasir-printer-toggle > span {
+    position: relative;
+    display: block;
+    width: 46px;
+    height: 26px;
+    border: 2px solid #cbd5e1;
+    border-radius: 999px;
+    background: #cbd5e1;
+    transition: background-color .16s ease, border-color .16s ease;
+  }
+
+  .kasir-printer-toggle > span::after {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgb(15 23 42 / 20%);
+    content: "";
+    transition: transform .16s ease;
+  }
+
+  .kasir-printer-toggle input:checked + span {
+    border-color: #059669;
+    background: #059669;
+  }
+
+  .kasir-printer-toggle input:checked + span::after {
+    transform: translateX(20px);
+  }
+
+  .kasir-printer-toggle input:focus-visible + span {
+    outline: 3px solid rgb(5 150 105 / 24%);
+    outline-offset: 2px;
+  }
+
+  .kasir-printer-toggle input:disabled + span {
+    cursor: not-allowed;
+    opacity: .65;
+  }
+
+  .kasir-printer-report-card .kasir-shift-preview-error {
+    margin: 0;
+    padding: 8px 12px;
+    border: 2px solid #ffd5dc;
+    border-radius: 9px;
+    background: #fff1f3;
+    color: #e11d48 !important;
+    font-size: 11px;
+  }
+
+  .kasir-printer-report-previews {
+    position: sticky;
+    top: 0;
+    display: grid;
+    min-width: 0;
+    max-height: 100%;
+    align-content: start;
+    gap: 12px;
+    overflow-y: auto;
+    padding: 16px;
+    border: 2px solid #dce5ef;
+    border-radius: 16px;
+    background: #f1f5f9;
+  }
+
+  .kasir-printer-report-preview-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px;
+  }
+
+  .kasir-printer-report-previews h4,
+  .kasir-printer-report-previews p {
+    margin: 0;
+  }
+
+  .kasir-printer-report-previews h4 {
+    color: #334155;
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  .kasir-printer-report-previews p {
+    margin-top: 3px;
+    color: #718096;
+    font-size: 11px;
+  }
+
+  .kasir-printer-report-preview-type-tabs button {
+    flex: 1 1 0;
+  }
+
+  .kasir-printer-report-preview-panel {
+    display: grid;
+    gap: 12px;
+  }
+
+  .kasir-printer-report-test-message {
+    margin: 0;
+    color: #12684f;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .kasir-printer-report-test-message.error {
+    color: #b42318;
+  }
+
+  @media (max-width: 900px) {
+    .kasir-printer-reports-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .kasir-printer-report-previews {
+      position: static;
+      max-height: none;
+      overflow: visible;
+    }
+
+    .kasir-printer-report-preview-heading {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .kasir-printer-output-section {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .kasir-printer-settings-content {
+    min-height: auto;
+    flex: 0 0 auto;
+    grid-template-rows: auto;
+    overflow: visible;
+    align-items: start;
+  }
+
+  .kasir-printer-config-column {
+    max-height: calc(100vh - 230px);
+  }
+
+  .kasir-printer-settings-preview {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .kasir-printer-settings-preview .kasir-printer-preview-paper {
+    max-height: none;
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .kasir-printer-report-previews {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  @media (max-width: 900px) {
+    .kasir-printer-config-column {
+      max-height: none;
+    }
+  }
+</style>

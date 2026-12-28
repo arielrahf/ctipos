@@ -305,12 +305,12 @@ test("crew ticket prints order notes without customer receipt prices", () => {
   };
   const ticket = formatCrewTicket(order);
 
-  assert.match(ticket, /^Nomor Pesanan\s+#8\nTanggal\s+22\/11\/26\nWaktu\s+11\.30\.00\nPelanggan\s+Rina\nJenis pesanan\s+Take Away/);
+  assert.match(ticket, /^ *#8\n *Take Away\n *Rina\n *22\/11\/26 11\.30\.00\n-+/);
   assert.doesNotMatch(ticket, /ORDER UNTUK CREW/);
   const itemLine = ticket.split("\n").find(line => line.startsWith("Kopi Susu"));
   assert.equal(itemLine.length, 32);
   assert.match(itemLine, /^Kopi Susu\s+x 1$/);
-  assert.match(ticket, /Catatan: Less ice, no sugar\n\n\n +\*\*INI BUKAN STRUK\*\*$/);
+  assert.match(ticket, /Catatan: Less ice, no sugar\n\n\n +\*\*INI BUKAN STRUK\*\*\n{4}$/);
   assert.doesNotMatch(ticket, /Catatan: Catatan:/);
   assert.doesNotMatch(ticket, /Rp18\.000/);
 });
@@ -364,8 +364,8 @@ test("reservation receipts combine reservation and customer names", () => {
 
   assert.match(formatCustomerReceipt(order), /Pelanggan\s+UII - Ariel/);
   assert.match(printableText(formatCustomerReceiptEscPos(order)), /Pelanggan\s+UII - Ariel/);
-  assert.match(formatCrewTicket(order), /Pelanggan\s+UII - Ariel/);
-  assert.match(printableText(formatCrewTicketEscPos(order)), /Pelanggan\s+UII - Ariel/);
+  assert.match(formatCrewTicket(order), /\n\s+UII - Ariel\n/);
+  assert.match(printableText(formatCrewTicketEscPos(order)), /\nUII - Ariel\n/);
   assert.match(printableText(formatRefundReceiptEscPos(order)), /Pelanggan\s+UII - Ariel/);
 });
 
@@ -418,6 +418,8 @@ test("customer ESC/POS receipt includes a raster logo, feedback QR, and styled p
   assert.ok(containsBytes(receipt, [0x1b, 0x45, 1]));
   assert.match(text, /NOTA PEMBAYARAN/);
   assert.match(text, /Nomor Pesanan: #7/);
+  assert.match(text, /Tanggal\s+22\/11\/26/);
+  assert.match(text, /Waktu\s+11\.30\.00/);
   assert.match(text, /Kopi Susu Gula Aren x 2/);
   assert.match(text, /@Rp 12\.000/);
   assert.match(text, /Subtotal\s+Rp 24\.000/);
@@ -495,6 +497,23 @@ test("refund receipt prints only refunded items and omits customer payment detai
   assert.ok(containsBytes(receipt, [
     0x1b, 0x61, 1, 0x1b, 0x4d, 0, 0x1b, 0x45, 1, 0x1d, 0x21, 0x11
   ]));
+});
+
+test("customer, refund, and shift receipts leave four tear-off feed lines", () => {
+  const customerText = printableText(formatCustomerReceiptEscPos({
+    displayOrderNumber: 1,
+    total: 0,
+    items: []
+  }));
+  const refundText = printableText(formatRefundReceiptEscPos({
+    displayOrderNumber: 1,
+    order_items: []
+  }));
+  const shiftText = printableText(formatShiftReceiptEscPos({}));
+
+  for (const text of [customerText, refundText, shiftText]) {
+    assert.equal(text.match(/\n+$/)?.[0].length, 5);
+  }
 });
 
 test("refund preview allocates each refunded item's taxes from the order charges", () => {
@@ -647,15 +666,18 @@ test("crew ESC/POS ticket keeps its order layout and does not print prices or a 
   });
   const text = printableText(ticket);
 
-  const orderNumberLine = text.split("\n").find(line => line.includes("Nomor Pesanan"));
-  assert.equal(orderNumberLine.length, 32);
-  assert.match(orderNumberLine, /^Nomor Pesanan\s+#8$/);
-  assert.match(text, /Pelanggan\s+Rina/);
+  const orderNumberLine = text.split("\n")[0];
+  assert.equal(orderNumberLine.trim(), "#8");
+  assert.match(text, /^ *#8\n *Take Away\n *Rina\n *22\/11\/26 11\.30\.00\n/);
+  assert.ok(containsBytes(ticket, [0x1d, 0x21, 0x11]));
+  assert.match(text, /\nRina\n/);
+  assert.doesNotMatch(text, /Nomor Pesanan|Tanggal|Waktu|Pelanggan|Jenis pesanan/);
   assert.match(text, /Minuman:/);
   assert.match(text, /Kopi Susu\s+x 1/);
   assert.match(text, /Catatan: Less ice/);
   assert.match(text, /Catatan: Less ice\n\n\n\n\*\*INI BUKAN STRUK\*\*/);
   assert.match(text, /\*\*INI BUKAN STRUK\*\*/);
+  assert.ok(text.endsWith("**INI BUKAN STRUK**\n\n\n\n\n"));
   assert.doesNotMatch(text, /Catatan: Catatan:|Rp18\.000|KoPinisi Coffee|ORDER UNTUK CREW/);
   assert.ok(!containsBytes(ticket, [0x1d, 0x76, 0x30, 0]));
 });
@@ -701,6 +723,29 @@ test("crew tickets group drinks before food regardless of cart order", () => {
     assert.ok(foodHeading < foodItem);
     assert.match(ticket, /Ice Chocolate +x 1\n\nMakanan:/);
   }
+});
+
+test("crew tickets preserve and filter dynamically configured menu groups", () => {
+  const order = {
+    items: [
+      { name: "Brownies", quantity: 1, menu_group: "Dessert" },
+      { name: "Roti Bakar", quantity: 1, menu_group: "Makanan" },
+      { name: "Americano", quantity: 1, menu_group: "Minuman" }
+    ]
+  };
+  const ticketFormats = [
+    formatCrewTicket(order),
+    printableText(formatCrewTicketEscPos(order))
+  ];
+
+  for (const ticket of ticketFormats) {
+    assert.ok(ticket.indexOf("Minuman:") < ticket.indexOf("Makanan:"));
+    assert.ok(ticket.indexOf("Makanan:") < ticket.indexOf("Dessert:"));
+  }
+  assert.deepEqual(
+    getCrewTicketItemsForGroups(order.items, ["Dessert"]).map(item => item.name),
+    ["Brownies"]
+  );
 });
 
 test("crew receipt copies can independently select food, drinks, or both", () => {
@@ -1042,8 +1087,9 @@ test("customer and crew order identity fields can be hidden independently", () =
   assert.match(customerReceipt, /Jenis\s+Dine In/);
 
   const crewReceipt = formatCrewTicket(order, 58, branding);
-  assert.ok(crewReceipt.includes("Nomor Pesanan"));
-  assert.ok(crewReceipt.includes("Pelanggan"));
+  assert.equal(crewReceipt.split("\n")[0].trim(), "#007");
+  assert.match(crewReceipt, /\n\s+Dina\n/);
+  assert.match(crewReceipt, /\n\s+22\/11\/26 11\.30\.00\n/);
   assert.ok(!crewReceipt.includes("Jenis pesanan"));
 });
 
@@ -1063,10 +1109,9 @@ test("receipt layouts adapt to the selected paper width", () => {
       orderType: "Take Away",
       items: [{ name: "Kopi Susu", quantity: 2 }]
     }, paperWidth));
-    const orderNumberLine = text.split("\n").find(line => line.includes("Nomor Pesanan"));
     const itemLine = text.split("\n").find(line => line.startsWith("Kopi Susu"));
 
-    assert.equal(orderNumberLine.length, columns);
+    assert.equal(text.split("\n")[0].trim(), "#8");
     assert.equal(itemLine.length, columns);
   }
 });

@@ -505,8 +505,14 @@ onUnmounted(() => {
           </span>
         </header>
         <div class="reservation-deposit">
-          <span>{{ translate("Minimal order") }} <strong>{{ formatRupiah(reservation.minimum_order) }}</strong></span>
-          <span>{{ translate("Pesanan") }} <strong>{{ formatRupiah(reservationProgress(reservation).orderValue) }}</strong></span>
+          <span class="reservation-summary-metric">
+            <span>{{ translate("Minimal order") }}</span>
+            <strong>{{ formatRupiah(reservation.minimum_order) }}</strong>
+          </span>
+          <span class="reservation-summary-metric">
+            <span>{{ translate("Pesanan") }}</span>
+            <strong>{{ formatRupiah(reservationProgress(reservation).orderValue) }}</strong>
+          </span>
           <span v-if="Number(reservation.deposit_balance) > 0">
             {{ translate("DP belum terselesaikan") }} <strong>{{ formatRupiah(reservation.deposit_balance) }}</strong>
           </span>
@@ -657,13 +663,15 @@ onUnmounted(() => {
 .reservations-section > h2 {
   margin: 0;
   font-size: 17px;
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .reservation-card {
   display: grid;
   gap: 15px;
   padding: 17px;
-  border: 1px solid #dce8e5;
+  border: 2px solid #cfe0dc;
   border-radius: 14px;
   background: #fff;
   box-shadow: 0 6px 20px rgb(22 57 51 / 5%);

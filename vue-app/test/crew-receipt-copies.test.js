@@ -29,3 +29,17 @@ test("crew receipt copy groups preserve per-copy selections and normalize invali
   assert.equal(isValidCrewReceiptCopyGroups([["Makanan"]]), false);
   assert.equal(isValidCrewReceiptCopyGroups(normalized), true);
 });
+
+test("crew receipt copy groups use dynamically configured menu groups", () => {
+  const menuGroups = ["Minuman", "Makanan", "Dessert"];
+  const defaults = createDefaultCrewReceiptCopyGroups(menuGroups);
+  const normalized = normalizeCrewReceiptCopyGroups(
+    [["Dessert", "Minuman", "Removed"]],
+    menuGroups
+  );
+
+  assert.deepEqual(defaults[0], menuGroups);
+  assert.deepEqual(normalized[0], ["Dessert", "Minuman"]);
+  assert.equal(isValidCrewReceiptCopyGroups(defaults, menuGroups), true);
+  assert.equal(isValidCrewReceiptCopyGroups(defaults, CREW_RECEIPT_MENU_GROUPS), false);
+});
