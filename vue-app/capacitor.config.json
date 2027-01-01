@@ -1,0 +1,13 @@
+{
+  "appId": "com.ctipos.app",
+  "appName": "CTI POS",
+  "webDir": "dist",
+  "server": {
+    "url": "https://ctipos.pages.dev"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}
