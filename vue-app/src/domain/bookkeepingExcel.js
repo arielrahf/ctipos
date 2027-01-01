@@ -737,7 +737,7 @@ async function injectLineCharts(buffer, charts) {
 export async function createBookkeepingWorkbookBuffer(report, outletName = "") {
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = "CTI POS";
+  workbook.creator = "DEVIEL";
   workbook.created = new Date();
   addReportSheets(workbook, report, outletName);
   const buffer = await workbook.xlsx.writeBuffer();
@@ -756,7 +756,7 @@ export async function createMonthlyBookkeepingWorkbookBuffer(reports, outletName
   }
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = "CTI POS";
+  workbook.creator = "DEVIEL";
   workbook.created = new Date();
   const chartAnchorRows = addMonthlyReportSheets(workbook, reports, ExcelJS, outletName);
   const chartData = workbook.addWorksheet("Data Grafik");

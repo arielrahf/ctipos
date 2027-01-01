@@ -1528,7 +1528,7 @@ const translations = {
     "nama@restoran.com": "name@restaurant.com",
     "Sembunyikan password": "Hide password",
     "Tampilkan password": "Show password",
-    "Contoh: CTI POS Setiabudi": "Example: CTI POS Setiabudi",
+    "Contoh: DEVIEL Setiabudi": "Example: DEVIEL Setiabudi",
     "Bahan tidak ditemukan.": "No ingredients found.",
     "Ketik nama bahan...": "Type an ingredient name...",
     "PENGELOLAAN OUTLET": "OUTLET MANAGEMENT",

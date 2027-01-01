@@ -1,4 +1,4 @@
-name: Deploy CTI POS to Cloudflare Pages
+name: Deploy DEVIEL to Cloudflare Pages
 
 on:
   push:

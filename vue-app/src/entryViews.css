@@ -39,7 +39,8 @@
 }
 
 .login-page .login-splash-logo {
-  height: clamp(86px, 10vw, 112px);
+  width: min(520px, calc(100vw - 36px));
+  height: clamp(120px, 12vw, 136px);
   filter: drop-shadow(0 10px 20px rgb(12 75 58 / 8%));
 }
 
@@ -573,7 +574,7 @@
   }
 
   .login-page .login-splash-logo {
-    height: 80px;
+    height: 96px;
   }
 
   .outlet-expired-page .login-card {

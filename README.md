@@ -1,6 +1,6 @@
-# CTI POS - Connected Transactions & Inventory Point Of Sales
+# DEVIEL - Connected Transactions & Inventory Point Of Sales
 
-CTI POS menghubungkan Point of Sales, inventory, resep, jadwal, absensi, dan laporan dalam satu aplikasi. Data operasional tersimpan di Supabase; draft inventory dan simulasi Testing tetap lokal di browser.
+DEVIEL menghubungkan Point of Sales, inventory, resep, jadwal, absensi, dan laporan dalam satu aplikasi. Data operasional tersimpan di Supabase; draft inventory dan simulasi Testing tetap lokal di browser.
 
 ## Tutorial penggunaan aplikasi
 

@@ -24,7 +24,7 @@ export function normalizeOutletBranding(value, outletName = "") {
   const logoUrl = defaultValue("logoUrl");
 
   return {
-    name: defaultValue("name", String(outletName).trim()) || String(outletName).trim() || "CTI POS",
+    name: defaultValue("name", String(outletName).trim()) || String(outletName).trim() || "DEVIEL",
     tagline: defaultValue("tagline", legacyOutlet ? LEGACY_OUTLET_BRANDING.tagline : ""),
     address: defaultValue("address", legacyOutlet ? LEGACY_OUTLET_BRANDING.address : ""),
     phone: defaultValue("phone", legacyOutlet ? LEGACY_OUTLET_BRANDING.phone : ""),

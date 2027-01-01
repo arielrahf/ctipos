@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "CTI POS",
-  "short_name": "CTI POS",
-  "description": "Aplikasi point of sale CTI",
+  "name": "DEVIEL",
+  "short_name": "DEVIEL",
+  "description": "Aplikasi point of sale DEVIEL",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

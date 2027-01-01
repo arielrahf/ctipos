@@ -28,7 +28,7 @@ messaging.onBackgroundMessage(payload => {
 
   const ticketId = data.page === "orders" ? data.preparation_order_id : "";
   return self.registration.showNotification(
-    notification.title || data.title || "CTI POS",
+    notification.title || data.title || "DEVIEL",
     {
       body: notification.body || data.body || "",
       icon: "/assets/favicon.png",

@@ -65,7 +65,7 @@ export async function printWebSerialBytes(port, bytes, copies = 1, copyDelaySeco
 
 function assertAndroidPrinterSupport() {
   if (!supportsBluetoothPrinting()) {
-    throw new Error("Cetak Bluetooth hanya tersedia di aplikasi Android CTI POS.");
+    throw new Error("Cetak Bluetooth hanya tersedia di aplikasi Android DEVIEL.");
   }
 }
 

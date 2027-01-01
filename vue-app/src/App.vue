@@ -3585,9 +3585,9 @@ onUnmounted(() => {
   >
     <section class="login-card">
       <header class="brand">
-        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
+        <img :src="loginLogoUrl" alt="DEVIEL" class="login-logo" />
         <div>
-          <strong>CTI POS</strong>
+          <strong>DEVIEL</strong>
           <small>{{ translate("Akses outlet") }}</small>
         </div>
       </header>
@@ -3622,9 +3622,9 @@ onUnmounted(() => {
   <main v-else-if="outletSelectionRequired" class="login-page outlet-selection-page">
     <section class="login-card outlet-selection-card">
       <header class="brand">
-        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
+        <img :src="loginLogoUrl" alt="DEVIEL" class="login-logo" />
         <div>
-          <strong>CTI POS</strong>
+          <strong>DEVIEL</strong>
           <small>{{ translate("Pilih outlet untuk melanjutkan") }}</small>
         </div>
       </header>
@@ -3742,7 +3742,7 @@ onUnmounted(() => {
                 type="text"
                 maxlength="100"
                 autocomplete="off"
-                :placeholder="translate('Contoh: CTI POS Setiabudi')"
+                :placeholder="translate('Contoh: DEVIEL Setiabudi')"
                 :disabled="outletCreatePending || outletSelectionPending"
                 required
                 autofocus
@@ -3775,9 +3775,9 @@ onUnmounted(() => {
   <main v-else-if="outletAssignmentMissing" class="login-page outlet-assignment-page">
     <section class="login-card">
       <header class="brand">
-        <img :src="loginLogoUrl" alt="CTI POS" class="login-logo" />
+        <img :src="loginLogoUrl" alt="DEVIEL" class="login-logo" />
         <div>
-          <strong>CTI POS</strong>
+          <strong>DEVIEL</strong>
           <small>{{ translate("Akses akun outlet") }}</small>
         </div>
       </header>
@@ -3809,12 +3809,12 @@ onUnmounted(() => {
       <a class="brand" href="#" @click.prevent="navigateTo(role === 'Kasir' ? 'kasir' : 'dashboard')">
         <img
           :src="outletProfile.logoUrl || logoUrl"
-          :alt="activeOutletName || 'CTI POS'"
+          :alt="activeOutletName || 'DEVIEL'"
           class="brand-logo"
           :class="{ 'brand-logo-default': !outletProfile.logoUrl }"
         />
         <span>
-          <strong>{{ activeOutletName || "CTI POS" }}</strong>
+          <strong>{{ activeOutletName || "DEVIEL" }}</strong>
         </span>
       </a>
       <div class="user-panel">
@@ -4508,7 +4508,7 @@ onUnmounted(() => {
         </section>
       </main>
     </div>
-    <footer class="app-footer">CTI POS v{{ appVersion }}</footer>
+    <footer class="app-footer">DEVIEL v{{ appVersion }}</footer>
     <Transition name="account-profile">
       <div
         v-if="accountProfileOpen"

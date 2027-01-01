@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { language, translate } from "../domain/language.js";
 import { getJakartaDate } from "../domain/bookkeeping.js";
 
@@ -13,8 +13,10 @@ const emit = defineEmits(["select", "clear"]);
 
 const today = getJakartaDate();
 const popoverId = useId();
+const pickerElement = ref(null);
 const isOpen = ref(false);
 const showCustomCalendar = ref(false);
+const popoverStyle = ref({});
 const selectedPreset = ref("");
 const draftStartDate = ref(props.startDate);
 const draftEndDate = ref(props.endDate);
@@ -54,12 +56,63 @@ const calendarDays = computed(() => {
   });
 });
 
+function updatePopoverPosition() {
+  if (!isOpen.value) return;
+  const trigger = pickerElement.value?.querySelector(".date-range-trigger");
+  const popover = document.getElementById(popoverId);
+  if (!trigger || !popover) return;
+
+  const triggerRect = trigger.getBoundingClientRect();
+  const popoverRect = popover.getBoundingClientRect();
+  const margin = 8;
+  const viewportWidth = document.documentElement.clientWidth;
+  const availableBelow = Math.max(0, window.innerHeight - triggerRect.bottom - margin);
+  const availableAbove = Math.max(0, triggerRect.top - margin);
+  const placeAbove = popover.scrollHeight > availableBelow && availableAbove > availableBelow;
+  const availableHeight = placeAbove ? availableAbove : availableBelow;
+  const left = Math.min(
+    Math.max(margin, triggerRect.left),
+    Math.max(margin, viewportWidth - popoverRect.width - margin)
+  );
+  const top = placeAbove
+    ? triggerRect.top - Math.min(popover.scrollHeight, availableHeight) - 6
+    : triggerRect.bottom + 6;
+
+  popoverStyle.value = {
+    top: `${Math.max(margin, top)}px`,
+    left: `${left}px`,
+    maxHeight: `${availableHeight}px`
+  };
+}
+
 watch(
   () => [props.startDate, props.endDate],
   ([startDate, endDate]) => {
     if (!startDate && !endDate) selectedPreset.value = "";
   }
 );
+
+watch(
+  [isOpen, showCustomCalendar],
+  async ([open]) => {
+    if (!open) {
+      popoverStyle.value = {};
+      return;
+    }
+    await nextTick();
+    updatePopoverPosition();
+  }
+);
+
+onMounted(() => {
+  window.addEventListener("resize", updatePopoverPosition);
+  document.addEventListener("scroll", updatePopoverPosition, true);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", updatePopoverPosition);
+  document.removeEventListener("scroll", updatePopoverPosition, true);
+});
 
 function formatDate(value) {
   const [year, month, day] = value.split("-");
@@ -167,7 +220,7 @@ function isCalendarDateSelected(date) {
 </script>
 
 <template>
-  <div class="date-range-picker" @keydown.esc="isOpen = false">
+  <div ref="pickerElement" class="date-range-picker" @keydown.esc="isOpen = false">
     <span class="date-range-label">{{ translate("Rentang tanggal") }}</span>
     <button
       type="button"
@@ -182,98 +235,102 @@ function isCalendarDateSelected(date) {
       <span aria-hidden="true">▾</span>
     </button>
     <span v-if="loading" class="date-range-loading" role="status">{{ translate("Memuat...") }}</span>
-    <div
-      v-if="isOpen"
-      :id="popoverId"
-      class="date-range-popover"
-      role="dialog"
-      :aria-label="translate('Pilih rentang tanggal')"
-      @click.stop
-    >
-      <div class="date-range-presets" :aria-label="translate('Pilihan rentang tanggal')">
-        <button
-          v-for="preset in datePresets"
-          :key="preset.value"
-          type="button"
-          class="date-range-preset"
-          :class="{ 'is-active': selectedPreset === preset.value }"
-          :disabled="loading"
-          @click="chooseDatePreset(preset.value)"
-        >
-          {{ translate(preset.label) }}
-        </button>
-        <button
-          type="button"
-          class="date-range-preset date-range-preset-custom"
-          :class="{ 'is-active': showCustomCalendar }"
-          :disabled="loading"
-          @click="openCustomCalendar"
-        >
-          {{ translate("Custom Tanggal") }}
-        </button>
-      </div>
-      <button
-        v-if="clearable"
-        type="button"
-        class="date-range-clear"
-        :disabled="loading || (!startDate && !endDate)"
-        @click="clearDateRange"
+    <Teleport to="body">
+      <div
+        v-if="isOpen"
+        :id="popoverId"
+        class="date-range-popover"
+        :style="popoverStyle"
+        role="dialog"
+        :aria-label="translate('Pilih rentang tanggal')"
+        @click.stop
+        @keydown.esc.stop="isOpen = false"
       >
-        {{ translate("Hapus filter tanggal") }}
-      </button>
+        <div class="date-range-presets" :aria-label="translate('Pilihan rentang tanggal')">
+          <button
+            v-for="preset in datePresets"
+            :key="preset.value"
+            type="button"
+            class="date-range-preset"
+            :class="{ 'is-active': selectedPreset === preset.value }"
+            :disabled="loading"
+            @click="chooseDatePreset(preset.value)"
+          >
+            {{ translate(preset.label) }}
+          </button>
+          <button
+            type="button"
+            class="date-range-preset date-range-preset-custom"
+            :class="{ 'is-active': showCustomCalendar }"
+            :disabled="loading"
+            @click="openCustomCalendar"
+          >
+            {{ translate("Custom Tanggal") }}
+          </button>
+        </div>
+        <button
+          v-if="clearable"
+          type="button"
+          class="date-range-clear"
+          :disabled="loading || (!startDate && !endDate)"
+          @click="clearDateRange"
+        >
+          {{ translate("Hapus filter tanggal") }}
+        </button>
 
-      <div v-if="showCustomCalendar" class="date-range-calendar">
-        <div class="date-range-calendar-heading">
-          <button
-            type="button"
-            :aria-label="translate('Bulan sebelumnya')"
-            :disabled="calendarMonth <= '2000-01'"
-            @click="moveCalendarMonth(-1)"
-          >
-            ‹
-          </button>
-          <strong>{{ calendarMonthLabel }}</strong>
-          <button
-            type="button"
-            :aria-label="translate('Bulan berikutnya')"
-            :disabled="calendarMonth >= today.slice(0, 7)"
-            @click="moveCalendarMonth(1)"
-          >
-            ›
-          </button>
+        <div v-if="showCustomCalendar" class="date-range-calendar">
+          <div class="date-range-calendar-heading">
+            <button
+              type="button"
+              :aria-label="translate('Bulan sebelumnya')"
+              :disabled="calendarMonth <= '2000-01'"
+              @click="moveCalendarMonth(-1)"
+            >
+              ‹
+            </button>
+            <strong>{{ calendarMonthLabel }}</strong>
+            <button
+              type="button"
+              :aria-label="translate('Bulan berikutnya')"
+              :disabled="calendarMonth >= today.slice(0, 7)"
+              @click="moveCalendarMonth(1)"
+            >
+              ›
+            </button>
+          </div>
+          <p class="date-range-calendar-instruction">
+            {{ translate(draftEndDate ? "Klik tanggal untuk mulai memilih rentang baru" : "Pilih tanggal akhir") }}
+          </p>
+          <div class="date-range-calendar-weekdays" aria-hidden="true">
+            <span v-for="day in ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min']" :key="day">
+              {{ translate(day) }}
+            </span>
+          </div>
+          <div class="date-range-calendar-days">
+            <button
+              v-for="(day, index) in calendarDays"
+              :key="`${calendarMonth}-${index}`"
+              type="button"
+              class="date-range-calendar-day"
+              :class="{
+                'is-in-range': isCalendarDateInRange(day.date),
+                'is-selected': isCalendarDateSelected(day.date)
+              }"
+              :disabled="loading || !day.date || day.date > today"
+              :aria-pressed="isCalendarDateSelected(day.date)"
+              @click="selectCalendarDate(day.date)"
+            >
+              {{ day.day }}
+            </button>
+          </div>
+          <p class="date-range-calendar-selection" aria-live="polite">
+            {{ draftStartDate ? formatDate(draftStartDate) : translate("Pilih tanggal mulai") }}
+            <span> - </span>
+            {{ draftEndDate ? formatDate(draftEndDate) : translate("Pilih tanggal akhir") }}
+          </p>
         </div>
-        <p class="date-range-calendar-instruction">
-          {{ translate(draftEndDate ? "Klik tanggal untuk mulai memilih rentang baru" : "Pilih tanggal akhir") }}
-        </p>
-        <div class="date-range-calendar-weekdays" aria-hidden="true">
-          <span v-for="day in ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min']" :key="day">
-            {{ translate(day) }}
-          </span>
-        </div>
-        <div class="date-range-calendar-days">
-          <button
-            v-for="(day, index) in calendarDays"
-            :key="`${calendarMonth}-${index}`"
-            type="button"
-            class="date-range-calendar-day"
-            :class="{
-              'is-in-range': isCalendarDateInRange(day.date),
-              'is-selected': isCalendarDateSelected(day.date)
-            }"
-            :disabled="loading || !day.date || day.date > today"
-            :aria-pressed="isCalendarDateSelected(day.date)"
-            @click="selectCalendarDate(day.date)"
-          >
-            {{ day.day }}
-          </button>
-        </div>
-        <p class="date-range-calendar-selection" aria-live="polite">
-          {{ draftStartDate ? formatDate(draftStartDate) : translate("Pilih tanggal mulai") }}
-          <span> - </span>
-          {{ draftEndDate ? formatDate(draftEndDate) : translate("Pilih tanggal akhir") }}
-        </p>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
@@ -285,7 +342,7 @@ function isCalendarDateSelected(date) {
 .date-range-trigger span:last-child { color: #64746d; }
 .date-range-trigger:disabled, .date-range-preset:disabled { cursor: wait; opacity: .6; }
 .date-range-loading { color: #64746d; font-size: 11px; }
-.date-range-popover { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: min(320px, calc(100vw - 32px)); max-height: min(80vh, 560px); overflow-y: auto; padding: 10px; border: 1px solid #d5dfda; border-radius: 10px; background: #fff; box-shadow: 0 10px 24px rgb(22 46 36 / 16%); }
+.date-range-popover { position: fixed; z-index: 1000; width: min(320px, calc(100vw - 32px)); max-height: min(80vh, 560px); overflow-y: auto; padding: 10px; border: 1px solid #d5dfda; border-radius: 10px; background: #fff; box-shadow: 0 10px 24px rgb(22 46 36 / 16%); }
 .date-range-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .date-range-preset { min-height: 32px; padding: 6px 8px; border: 1px solid #d5dfda; border-radius: 8px; background: #fff; color: #36544a; cursor: pointer; font: inherit; font-size: 12px; }
 .date-range-preset.is-active { border-color: #176b58; background: #eaf4ef; color: #176b58; }

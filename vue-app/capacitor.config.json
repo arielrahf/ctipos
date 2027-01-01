@@ -1,6 +1,6 @@
 {
   "appId": "com.ctipos.app",
-  "appName": "CTI POS",
+  "appName": "DEVIEL",
   "webDir": "dist",
   "server": {
     "url": "https://ctipos.pages.dev"
