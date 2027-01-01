@@ -1216,7 +1216,7 @@ const translations = {
     "Kategori": "Category",
     "Penjualan kotor termasuk pajak; penjualan bersih dan refund tidak termasuk pajak.": "Gross sales include tax; net sales and refunds exclude tax.",
     "Kelompok Menu": "Menu Group",
-    "Jumlah Transaksi": "Transaction Count",
+    "Item bersih terjual": "Net Items Sold",
     "Penjualan Kotor": "Gross Sales",
     "setelah refund": "after refunds",
     "Nominal Bersih Sebelum Refund": "Net Amount Before Refund",

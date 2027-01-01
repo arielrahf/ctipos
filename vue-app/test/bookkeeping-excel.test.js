@@ -98,7 +98,7 @@ test("bookkeeping Excel includes period summaries and a native daily line chart"
     report.totals.netSalesBeforeRefund
   );
   const categoryHeaderRow = findRowWithLabel(summary, "Kelompok Menu");
-  assert.equal(summary.getCell(`B${categoryHeaderRow}`).value, "Jumlah Transaksi");
+  assert.equal(summary.getCell(`B${categoryHeaderRow}`).value, "Item bersih terjual");
   assert.equal(
     summary.getCell(`C${categoryHeaderRow}`).value,
     "Penjualan Kotor"
@@ -187,7 +187,7 @@ test("bookkeeping Excel omits the payment sales-minus-refund column when no refu
   const categoryHeaderRow = findRowWithLabel(summary, "Kelompok Menu");
   assert.deepEqual(summary.getRow(categoryHeaderRow).values.slice(1, 6), [
     "Kelompok Menu",
-    "Jumlah Transaksi",
+    "Item bersih terjual",
     "Penjualan Kotor",
     "Nominal Refund Bersih",
     "Penjualan Bersih (tanpa pajak)"

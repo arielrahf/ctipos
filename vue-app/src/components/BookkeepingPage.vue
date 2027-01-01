@@ -112,6 +112,9 @@ const totalItemSalesAmount = computed(() =>
 const totalCategoryGrossSales = computed(() =>
   report.value.categorySalesRows.reduce((total, row) => total + row.grossSales, 0)
 );
+const totalCategoryNetItemsSold = computed(() =>
+  report.value.categorySalesRows.reduce((total, row) => total + row.netItemsSold, 0)
+);
 const totalCategoryNetBeforeRefund = computed(() =>
   report.value.categorySalesRows.reduce((total, row) => total + row.netSalesBeforeRefund, 0)
 );
@@ -934,7 +937,7 @@ onMounted(() => {
           <thead>
             <tr>
               <th>{{ translate("Kelompok Menu") }}</th>
-              <th>{{ translate("Jumlah Transaksi") }}</th>
+              <th>{{ translate("Item bersih terjual") }}</th>
               <th>{{ translate("Penjualan Kotor") }}</th>
               <th
                 v-for="taxColumn in report.taxColumns"
@@ -950,7 +953,7 @@ onMounted(() => {
           <tbody>
             <tr v-for="row in report.categorySalesRows" :key="row.menuGroup">
               <td>{{ row.menuGroup }}</td>
-              <td>{{ row.transactionCount }}</td>
+              <td>{{ row.netItemsSold }}</td>
               <td>{{ formatCurrency(row.grossSales) }}</td>
               <td
                 v-for="(taxColumn, index) in report.taxColumns"
@@ -966,7 +969,7 @@ onMounted(() => {
           <tfoot>
             <tr>
               <th>{{ translate("Total") }}:</th>
-              <th>{{ report.categoryTransactionCount }}</th>
+              <th>{{ totalCategoryNetItemsSold }}</th>
               <th>{{ formatCurrency(totalCategoryGrossSales) }}</th>
               <th v-for="(taxColumn, index) in report.taxColumns" :key="taxColumn.key">
                 {{ formatCurrency(report.taxTotals[index]) }}

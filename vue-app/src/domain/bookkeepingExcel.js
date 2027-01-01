@@ -200,11 +200,13 @@ function addReportSheets(workbook, report, outletName = "") {
   summary.addRow(["Metrik", "Total"]);
   styleHeader(summary.getRow(6));
   const categoryTotals = report.categorySalesRows.reduce((totals, row) => ({
+    netItemsSold: totals.netItemsSold + row.netItemsSold,
     grossSales: totals.grossSales + row.grossSales,
     netSalesBeforeRefund: totals.netSalesBeforeRefund + row.netSalesBeforeRefund,
     refundAmount: totals.refundAmount + row.refundAmount,
     netSales: totals.netSales + row.netSales
   }), {
+    netItemsSold: 0,
     grossSales: 0,
     netSalesBeforeRefund: 0,
     refundAmount: 0,
@@ -237,7 +239,7 @@ function addReportSheets(workbook, report, outletName = "") {
   categorySectionTitle.getCell(1).font = { bold: true, size: 13 };
   const categoryHeaderRow = summary.addRow([
     "Kelompok Menu",
-    "Jumlah Transaksi",
+    "Item bersih terjual",
     "Penjualan Kotor",
     ...(hasRefunds ? ["Nominal Bersih Sebelum Refund"] : []),
     "Nominal Refund Bersih",
@@ -247,7 +249,7 @@ function addReportSheets(workbook, report, outletName = "") {
   report.categorySalesRows.forEach(row => {
     summary.addRow([
       row.menuGroup,
-      row.transactionCount,
+      row.netItemsSold,
       row.grossSales,
       ...(hasRefunds ? [row.netSalesBeforeRefund] : []),
       row.refundAmount,
@@ -256,7 +258,7 @@ function addReportSheets(workbook, report, outletName = "") {
   });
   const categoryTotalsRow = summary.addRow([
     "Total:",
-    report.categoryTransactionCount,
+    categoryTotals.netItemsSold,
     categoryTotals.grossSales,
     ...(hasRefunds ? [categoryTotals.netSalesBeforeRefund] : []),
     categoryTotals.refundAmount,

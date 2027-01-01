@@ -247,7 +247,7 @@ test("bookkeeping groups category sales by menu group instead of subcategory", (
   assert.deepEqual(report.categorySalesRows, [
     {
       menuGroup: "Makanan",
-      transactionCount: 1,
+      netItemsSold: 1,
       grossSales: 329,
       refundAmount: 90,
       netSalesBeforeRefund: 290,
@@ -256,7 +256,7 @@ test("bookkeeping groups category sales by menu group instead of subcategory", (
     },
     {
       menuGroup: "Minuman",
-      transactionCount: 1,
+      netItemsSold: 1,
       grossSales: 55,
       refundAmount: 0,
       netSalesBeforeRefund: 50,
@@ -265,7 +265,7 @@ test("bookkeeping groups category sales by menu group instead of subcategory", (
     },
     {
       menuGroup: "Tidak diketahui",
-      transactionCount: 1,
+      netItemsSold: 1,
       grossSales: 27.5,
       refundAmount: 0,
       netSalesBeforeRefund: 25,
@@ -273,10 +273,13 @@ test("bookkeeping groups category sales by menu group instead of subcategory", (
       taxAmounts: [2.5]
     }
   ]);
-  assert.equal(report.categoryTransactionCount, 1);
+  assert.equal(
+    report.categorySalesRows.reduce((total, row) => total + row.netItemsSold, 0),
+    report.totals.quantitySold - report.totals.quantityRefunded
+  );
 });
 
-test("bookkeeping counts each distinct order once per menu group", () => {
+test("bookkeeping counts net items by menu group instead of subcategory", () => {
   const report = buildBookkeepingReport([
     {
       id: 1,
@@ -285,17 +288,17 @@ test("bookkeeping counts each distinct order once per menu group", () => {
         {
           product_id: 1,
           product_name: "Roti",
-          quantity: 1,
+          quantity: 2,
           price: 90,
-          subtotal: 90,
+          subtotal: 180,
           product: { category: { name: "Bakery", menu_group: "Makanan" } }
         },
         {
           product_id: 2,
           product_name: "Cake",
-          quantity: 1,
+          quantity: 3,
           price: 200,
-          subtotal: 200,
+          subtotal: 600,
           product: { category: { name: "Dessert", menu_group: "Makanan" } }
         }
       ]
@@ -315,9 +318,9 @@ test("bookkeeping counts each distinct order once per menu group", () => {
         {
           product_id: 4,
           product_name: "Kopi",
-          quantity: 1,
+          quantity: 2,
           price: 50,
-          subtotal: 50,
+          subtotal: 100,
           product: { category: { name: "Kopi", menu_group: "Minuman" } }
         }
       ]
@@ -325,10 +328,13 @@ test("bookkeeping counts each distinct order once per menu group", () => {
   ], [], "2026-11-11", "2026-11-11");
 
   assert.deepEqual(
-    report.categorySalesRows.map(row => [row.menuGroup, row.transactionCount]),
-    [["Makanan", 2], ["Minuman", 1]]
+    report.categorySalesRows.map(row => [row.menuGroup, row.netItemsSold]),
+    [["Makanan", 6], ["Minuman", 2]]
   );
-  assert.equal(report.categoryTransactionCount, 2);
+  assert.equal(
+    report.categorySalesRows.reduce((total, row) => total + row.netItemsSold, 0),
+    8
+  );
 });
 
 test("bookkeeping reports manually created Kasir menu groups", () => {

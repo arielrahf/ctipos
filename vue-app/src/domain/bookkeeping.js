@@ -344,8 +344,7 @@ function addItemRow(items, item, {
   taxAmount = 0,
   taxDetails = [],
   refundedItemValue = 0,
-  refundTaxDetails = [],
-  soldOrderId
+  refundTaxDetails = []
 } = {}) {
   const details = productDetails(item);
   if (!details.name) return;
@@ -359,8 +358,7 @@ function addItemRow(items, item, {
     taxAmount: 0,
     refundAmount: 0,
     taxAmounts: new Map(),
-    refundTaxAmounts: new Map(),
-    soldOrderIds: new Set()
+    refundTaxAmounts: new Map()
   };
   current.quantitySold += sold;
   current.quantityRefunded += refunded;
@@ -368,7 +366,6 @@ function addItemRow(items, item, {
   current.discountAmount += discountAmount;
   current.taxAmount += taxAmount;
   current.refundAmount += refundedItemValue;
-  if (soldOrderId !== undefined) current.soldOrderIds.add(soldOrderId);
   for (const detail of taxDetails) {
     if (!detail?.key) continue;
     current.taxAmounts.set(
@@ -559,8 +556,7 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       const grossItemValue = originalItemValue + itemDiscount;
       addItemRow(items, item, {
         taxAmount: allocatedTax,
-        taxDetails: itemRecapCharges,
-        soldOrderId: order.id ?? order
+        taxDetails: itemRecapCharges
       });
       itemRecapCharges.forEach((charge, chargeIndex) => {
         addTaxAmount(
@@ -727,7 +723,6 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
         discountAmount,
         refundTaxAmounts,
         taxAmounts,
-        soldOrderIds,
         ...publicItem
       } = item;
       delete publicItem.menuGroup;
@@ -759,25 +754,21 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     );
   const categoryItems = [...items.values()];
   const buildCategorySalesRow = (menuGroup, groupItems) => {
-    const transactionIds = new Set(
-      groupItems.flatMap(item => [...item.soldOrderIds])
-    );
     const totals = groupItems.reduce((totals, item) => ({
       menuGroup,
-      transactionCount: totals.transactionCount,
+      netItemsSold: totals.netItemsSold + item.quantitySold - item.quantityRefunded,
       grossSales: totals.grossSales + item.grossItemSalesAmount + item.taxAmount,
       refundAmount: totals.refundAmount + item.refundAmount,
       netSalesBeforeRefund: totals.netSalesBeforeRefund + item.grossItemSalesAmount - item.discountAmount,
       netSales: totals.netSales + item.grossItemSalesAmount - item.discountAmount - item.refundAmount
     }), {
       menuGroup,
-      transactionCount: 0,
+      netItemsSold: 0,
       grossSales: 0,
       refundAmount: 0,
       netSalesBeforeRefund: 0,
       netSales: 0
     });
-    totals.transactionCount = transactionIds.size;
     return taxColumns.length
       ? { ...totals, taxAmounts: sumTaxAmounts(groupItems, taxColumns) }
       : totals;
@@ -803,9 +794,6 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
       buildCategorySalesRow("Tidak diketahui", unknownGroupItems)
     );
   }
-  const categoryTransactionCount = new Set(
-    categoryItems.flatMap(item => [...item.soldOrderIds])
-  ).size;
   transactionRows.sort((left, right) =>
     left.date.localeCompare(right.date) ||
     String(left.time).localeCompare(String(right.time)) ||
@@ -898,7 +886,6 @@ export function buildBookkeepingReport(orders, refunds, startDate, endDate) {
     days,
     itemRows,
     categorySalesRows,
-    categoryTransactionCount,
     paymentRows,
     transactionRows,
     taxColumns,
